@@ -1308,13 +1308,8 @@ Result Engine::route(const wr::RoutingRequest& r,
               speedHint,
               c.speedThroughWaterKnots +
                   wr::vectorMagnitudeKnots(weather.snapshot.current.velocity));
-    const auto accept = [&](const std::pmr::deque<Label>& labels,
-                            std::uint32_t id) {
-      auto before = Clock::now();
-      auto legs = reconstruct(labels, id, r, env, performance, work,
-                              result.diagnostics);
-      d.reconstructionMs += milliseconds(before);
-      before = Clock::now();
+    const auto acceptLegs = [&](std::vector<wr::RouteLeg> legs) {
+      const auto before = Clock::now();
       ++d.validationCandidates;
       auto valid = wr::RouteValidator{}.validate(r, env, performance, legs,
                                                  &result.diagnostics);
@@ -1361,6 +1356,14 @@ Result Engine::route(const wr::RoutingRequest& r,
       }
       return true;
     };
+    const auto accept = [&](const std::pmr::deque<Label>& labels,
+                            std::uint32_t id) {
+      const auto before = Clock::now();
+      auto legs = reconstruct(labels, id, r, env, performance, work,
+                              result.diagnostics);
+      d.reconstructionMs += milliseconds(before);
+      return acceptLegs(std::move(legs));
+    };
     in::MotionState root;
     root.position = r.start;
     root.time = r.departure;
@@ -1371,6 +1374,17 @@ Result Engine::route(const wr::RoutingRequest& r,
     // A direct boundary-value solve is a candidate, not an optimality proof.
     // Keep searching geography/weather alternatives even when it succeeds.
     std::vector<wr::GeoPoint> seeds;
+    if (r.departureGuide) seeds = r.departureGuide->checkpoints;
+    if (o.coastalIncumbent && o.coastalIncumbent->validation.passed &&
+        !o.coastalIncumbent->legs.empty() && acceptLegs(o.coastalIncumbent->legs)) {
+      result.message = "Complete (Atlas, replayed coastal incumbent from " +
+                       o.coastalIncumbent->engineIdentity + ")";
+      const auto& legs = o.coastalIncumbent->legs;
+      const auto stride = std::max<std::size_t>(1, (legs.size() + 30) / 31);
+      for (std::size_t i = 0; i + 1 < legs.size(); i += stride)
+        seeds.push_back(legs[i].end);
+      if (o.improvementAttempts == 0) return finish();
+    }
     {
       std::pmr::deque<Label> labels(&memory);
       appendLabel(labels, {root}, work);
@@ -1723,7 +1737,14 @@ Result Engine::route(const wr::RoutingRequest& r,
         // A new incumbent should not displace its finite set of graph nodes.
       }
     }
-    if (o.weatherFirstPilot && !field.value.empty()) {
+    if (o.weatherFirstPilot && (r.departureGuide || !field.value.empty())) {
+      const auto pilotScore = [&](const in::MotionState& state) {
+        if (r.departureGuide && r.departureGuide->heading(state.position))
+          return r.departureGuide->remainingNm(state.position) * 3600 / speedHint;
+        return field.value.empty()
+            ? wr::distanceNm(state.position, r.destination) * 3600 / speedHint
+            : field.sample(state, r);
+      };
       // Feedback extraction is a different candidate architecture from label
       // search: follow a coarse weather value function with a single physical
       // lineage. It can provide an incumbent before any detailed roadmap is
@@ -1761,8 +1782,10 @@ Result Engine::route(const wr::RoutingRequest& r,
           const auto e =
               in::resolveEnvironment(r, env, from.position, from.time);
           if (e.failureStatus != wr::RoutingStatus::Complete) break;
-          auto step = wr::Duration{
-              static_cast<long>(std::clamp(field.step * scale, 120., 3600.))};
+          const bool coastal = r.departureGuide &&
+                               r.departureGuide->heading(from.position).has_value();
+          auto step = wr::Duration{static_cast<long>(
+              coastal ? 1800 * scale : std::clamp(field.step * scale, 120., 3600.))};
           step = std::min(
               step, r.departure + r.limits.maximumRouteDuration - from.time);
           struct Control {
@@ -1790,7 +1813,7 @@ Result Engine::route(const wr::RoutingRequest& r,
               predicted.position = wr::destinationPoint(
                   from.position, wr::vectorDirectionToDegrees(v),
                   wr::vectorMagnitudeKnots(v) * step.count() / 3600);
-              auto score = field.sample(predicted, r);
+              auto score = pilotScore(predicted);
               if (!std::isfinite(score) || score > 1e8) continue;
               controls.push_back(
                   {score +
@@ -1805,7 +1828,7 @@ Result Engine::route(const wr::RoutingRequest& r,
           double bestScore = INFINITY;
           for (unsigned reduction = 0; reduction < 4 && !best; ++reduction) {
             for (std::size_t i = 0;
-                 i < std::min<std::size_t>(4, controls.size()); ++i) {
+                 i < std::min<std::size_t>(coastal ? 10 : 4, controls.size()); ++i) {
               work.edge();
               ++d.shootingIntegrations;
               wr::RoutingStatus failure = wr::RoutingStatus::Complete;
@@ -1814,7 +1837,7 @@ Result Engine::route(const wr::RoutingRequest& r,
                   std::chrono::minutes{5}, result.diagnostics, &failure);
               for (auto& m : moves) {
                 const auto score =
-                    field.sample(m.state, r) +
+                    pilotScore(m.state) +
                     .01 * wr::distanceNm(m.state.position, r.destination) *
                         3600 / speedHint;
                 if (score < bestScore) {
@@ -1827,6 +1850,8 @@ Result Engine::route(const wr::RoutingRequest& r,
               step = wr::Duration{std::max<std::int64_t>(30, step.count() / 2)};
           }
           if (!best) break;
+          if (coastal && bestScore > pilotScore(from) + 240. && iteration > 12)
+            break;
           if (pilot.size() >= maxLabels)
             throw Stop{wr::RoutingStatus::ResourceLimitReached,
                        "Atlas pilot label allowance"};
@@ -1897,6 +1922,10 @@ Result Engine::route(const wr::RoutingRequest& r,
           if (!std::isfinite(h))
             h = wr::distanceNm(g.vertices[to].point, r.destination);
           auto heuristic = h * 3600 / speedHint;
+          if (r.departureGuide &&
+              wr::distanceNm(r.start, g.vertices[to].point) < 24.)
+            heuristic = std::max(heuristic,
+                r.departureGuide->remainingNm(g.vertices[to].point) * 3600 / speedHint);
           if (!field.value.empty() && !authoritativePass) {
             auto predicted = n.state;
             predicted.position = g.vertices[to].point;

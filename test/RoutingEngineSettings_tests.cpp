@@ -51,9 +51,55 @@ TEST(RoutingEngineSettings, EightAdvancedTitlesKeepStableSavedIds) {
   EXPECT_EQ(wr::EngineFromSelection(-1), wr::RoutingEngine::Unsupported);
   EXPECT_EQ(wr::EngineFromSelection(8), wr::RoutingEngine::Meridian);
   EXPECT_EQ(wr::EngineFromSelection(9), wr::RoutingEngine::Corridor);
-  EXPECT_EQ(wr::EngineFromSelection(10), wr::RoutingEngine::Unsupported);
+  EXPECT_EQ(wr::EngineFromSelection(10), wr::RoutingEngine::ProfessionalOld);
+  EXPECT_EQ(wr::EngineFromSelection(11), wr::RoutingEngine::Quick2Old);
+  EXPECT_EQ(wr::EngineFromSelection(12), wr::RoutingEngine::AtlasOld);
+  EXPECT_EQ(wr::EngineFromSelection(13), wr::RoutingEngine::Unsupported);
   settings.SetEngineId("alternative");
   EXPECT_EQ(settings.engine, wr::RoutingEngine::Alternative);
+}
+TEST(RoutingEngineSettings, PromotedEnginesRetainTheirIdsAndLegacyChoicesRoundTrip) {
+  using Engine = wr::RoutingEngine;
+  struct Case {
+    Engine current, old;
+    const char* id;
+    const char* experimentalId;
+    const char* oldId;
+    const char* oldTitle;
+    unsigned bit;
+  };
+  const Case cases[] = {
+      {Engine::Main, Engine::ProfessionalOld, "main", "vprofessional",
+       "professional_old", "Professional_old", 16},
+      {Engine::Quick2, Engine::Quick2Old, "quick2", "vquick2",
+       "quick2_old", "Quick2_old", 2},
+      {Engine::Atlas, Engine::AtlasOld, "atlas", "vatlas",
+       "atlas_old", "Atlas_old", 32},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.id);
+    wr::RoutingEngineSettings settings;
+    for (const auto* id : {c.id, c.experimentalId}) {
+      settings.SetEngineId(id);
+      EXPECT_EQ(settings.engine, c.current);
+      EXPECT_EQ(settings.EngineId(), c.id);
+      EXPECT_TRUE(wr::HasCoastalRecovery(settings.engine));
+      EXPECT_EQ(wr::EngineBit(settings.engine), c.bit);
+    }
+    settings.SetEngineId(c.oldId);
+    EXPECT_EQ(settings.engine, c.old);
+    EXPECT_EQ(wr::EngineFamily(settings.engine), c.current);
+    EXPECT_EQ(wr::EngineBit(settings.engine), 0U);
+    EXPECT_FALSE(wr::HasCoastalRecovery(settings.engine));
+    EXPECT_STREQ(wr::EngineTitle(settings.engine), c.oldTitle);
+    TiXmlElement xml("Configuration");
+    wr::WriteRoutingEngineSettings(settings, xml);
+    EXPECT_EQ(wr::ReadRoutingEngineSettings(xml), settings);
+    wxStringInputStream input("");
+    wxFileConfig profile(input);
+    wr::WriteRoutingEngineSettings(settings, profile);
+    EXPECT_EQ(wr::ReadRoutingEngineSettings(profile), settings);
+  }
 }
 TEST(RoutingEngineSettings, SavedEngineBitsAppendCorridor) {
   wr::RoutingEngineSettings settings;
@@ -605,4 +651,11 @@ TEST(RoutingEngineSettings, CorridorUpgradeKeepsInstalledDataAndExamples) {
   EXPECT_TRUE(wr::CanSkipBundledDataUpdate(211, 2, 12));
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(0, 1, 45));
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(0, 2, 12));
+}
+
+TEST(RoutingEngineSettings, CoastalEngineUpgradeKeepsInstalledDataAndExamples) {
+  for (int installed = 138; installed <= 145; ++installed)
+    EXPECT_TRUE(wr::CanSkipBundledDataUpdate(installed, 1, 46));
+  EXPECT_FALSE(wr::CanSkipBundledDataUpdate(137, 1, 46));
+  EXPECT_FALSE(wr::CanSkipBundledDataUpdate(0, 1, 46));
 }
