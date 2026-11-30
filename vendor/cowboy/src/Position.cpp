@@ -26,6 +26,7 @@
 #include "georef.h"
 #include "ocpn_plugin.h"
 #include "../include/CowboyHost.h"
+#include "MotionKernel.h"
 
 namespace cowboy_legacy {
 
@@ -90,6 +91,7 @@ Position::Position(const Position* p)
       parent_heading(p->parent_heading),
       parent_bearing(p->parent_bearing),
       parent(p->parent),
+      incomingMotion(p->incomingMotion),
       propagated(p->propagated),
       copied(true),
       propagation_error(p->propagation_error) {
@@ -250,11 +252,12 @@ bool Position::Propagate(IsoRouteList& routelist,
     bearing2 = heading_resolve(parent_bearing + configuration.MaxSearchAngle);
   }
 
-  for (auto it = configuration.DegreeSteps.begin();
-       it != configuration.DegreeSteps.end(); it++) {
+  const auto& headings = configuration.UseMotor && AllowMotorHeadings(*this, configuration)
+      ? configuration.MotorDegreeSteps : configuration.DegreeSteps;
+  for (double angle : headings) {
     if (!AdmitProposal()) break;
     double timeseconds = configuration.UsedDeltaTime;
-    double twa = heading_resolve(*it);
+    double twa = heading_resolve(angle);
     double ctw =
         weather_data.twdOverWater + twa; /* rotated relative to true wind */
 
@@ -280,6 +283,24 @@ bool Position::Propagate(IsoRouteList& routelist,
           continue;
         }
       }
+    }
+
+    if (configuration.UseMotor) {
+      auto motion = CheckContourMotion(*this, configuration, ctw);
+      if (!motion) continue;
+      const auto& leg = motion->leg;
+      double lon = leg.end.longitude;
+      if (configuration.positive_longitudes && lon < 0) lon += 360;
+      if (!ConstraintChecker::CheckMaxCourseAngleConstraint(configuration, leg.end.latitude, lon) ||
+          !ConstraintChecker::CheckMaxDivertedCourse(configuration, leg.end.latitude, lon))
+        continue;
+      const bool changedSail = polar >= 0 && leg.sailPlan >= 0 && polar != leg.sailPlan;
+      rp = new Position(leg.end.latitude, lon, this, twa, leg.headingDegrees,
+                        leg.sailPlan, tacks + leg.tackTransition, jibes + leg.gybeTransition,
+                        sail_plan_changes + changedSail, data_mask,
+                        configuration.grib_is_data_deficient);
+      rp->incomingMotion = std::move(motion);
+      goto add_position;
     }
 
     {

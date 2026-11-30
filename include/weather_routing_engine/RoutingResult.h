@@ -38,6 +38,7 @@ struct RetainedRouteReport {
   wxString id, engine, shoreline, searchVariant;
   int shorelineResolution{};
   long elapsedSeconds{};
+  long motorSeconds{};
   double distanceNm{};
   double processingMilliseconds{};
   weather_routing::RouteComfort comfort, windOnlyComfort;

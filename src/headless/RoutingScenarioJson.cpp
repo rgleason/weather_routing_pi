@@ -586,6 +586,7 @@ bool SaveRoutingResultJson(const wxString& path,
         entry["engine"] = r.engine.ToStdString();
         entry["searchVariant"] = r.searchVariant.ToStdString();
         entry["elapsedSeconds"] = Json::Int64(r.elapsedSeconds);
+        entry["motorSeconds"] = Json::Int64(r.motorSeconds);
         entry["distanceNm"] = r.distanceNm;
         entry["finalSafety"] = "pass";
         entry["shoreline"]["resolution"] = r.shorelineResolution;

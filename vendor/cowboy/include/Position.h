@@ -26,6 +26,7 @@
 #include "RoutePoint.h"
 #include "IsoRoute.h"
 #include "ConstraintChecker.h"
+#include "CowboyHost.h"
 
 namespace cowboy_legacy {
 
@@ -154,6 +155,8 @@ public:
 
   Position* parent;      /* previous position in time */
   Position *prev, *next; /* doubly linked circular list of positions */
+
+  std::shared_ptr<const CheckedMotion> incomingMotion;
 
   bool propagated;
   bool drawn, copied;

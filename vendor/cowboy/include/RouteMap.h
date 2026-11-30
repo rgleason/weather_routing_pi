@@ -582,6 +582,7 @@ struct RouteMapConfiguration {
    * more calculations.
    */
   std::list<double> DegreeSteps;
+  std::list<double> MotorDegreeSteps;
   /** The latitude of the starting position, in decimal degrees. */
   double StartLat;
   /** The longitude of the starting position, in decimal degrees. */
