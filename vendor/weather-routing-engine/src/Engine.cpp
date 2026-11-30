@@ -1996,6 +1996,8 @@ SearchArtifacts forwardSearch(const RoutingRequest& request,
       return result;
     }
   }
+  if (!result.retained.empty() && result.nodes[result.retained.front()].time >= deadline)
+    request.notePassageDurationBoundary();
   if (dataFailure != RoutingStatus::Complete) {
     result.failure = dataFailure;
     result.reason = "environmental coverage ended during search";
@@ -2841,7 +2843,8 @@ SearchArtifacts graphSearch(const RoutingRequest& request,
     open.pop();
     const Node from = result.nodes[entry.node];
     const auto routeDeadline=request.departure+request.limits.maximumRouteDuration;
-    if (context.sanity() && from.time>routeDeadline)continue;
+    if ((context.sanity() || request.passageDurationLimit) &&
+        !request.withinPassageTime(from.time)) continue;
     if (localGraphDeadline && from.time >= *localGraphDeadline) continue;
     const double remaining = distanceNm(from.position, request.destination);
     if (remaining < closestExpandedNm) {
@@ -2922,7 +2925,11 @@ SearchArtifacts graphSearch(const RoutingRequest& request,
                 remaining <= std::max(10.0, request.options.spatialCellNm * 5.0)
             ? request.options.minimumTimeStep
             : step;
-    if (context.sanity())
+    if (request.passageDurationLimit && from.time >= routeDeadline) {
+      request.notePassageDurationBoundary();
+      continue;
+    }
+    if (context.sanity() || request.passageDurationLimit)
       expansionStep=std::min(expansionStep,std::chrono::duration_cast<Duration>(routeDeadline-from.time));
     bool movementGenerated = false;
     std::optional<ResolvedEnvironment> fanWeather;

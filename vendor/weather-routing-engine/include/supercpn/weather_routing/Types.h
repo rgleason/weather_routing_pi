@@ -278,6 +278,10 @@ struct RoutingOptions {
   bool forceReverseFailureForTesting{};
 };
 
+// Internal finite stand-in for no calendar cutoff. Work and state limits
+// terminate propagation long before this value, which fits 32-bit seconds.
+inline constexpr Duration kNoPassageDurationLimit{std::numeric_limits<int>::max()};
+
 struct ResourceLimits {
   Duration maximumRouteDuration{std::chrono::hours{24 * 30}};
   // Stage-specific limits are preferred by production callers. Zero retains
@@ -386,6 +390,23 @@ struct RoutingRequest {
   // Optional failed-search capture. Never used as a search incumbent, seed,
   // constraint or acceptance criterion. The caller owns the archive.
   std::shared_ptr<PartialRouteArchive> partials;
+
+  // Shared across engines/retries for one calculation. A shorter internal
+  // refinement deadline must not register as the user's passage limit.
+  struct PassageDurationLimit {
+    Duration duration{};
+    std::atomic_bool reached{false};
+  };
+  std::shared_ptr<PassageDurationLimit> passageDurationLimit;
+  void notePassageDurationBoundary() const {
+    if (passageDurationLimit && limits.maximumRouteDuration == passageDurationLimit->duration)
+      passageDurationLimit->reached.store(true, std::memory_order_relaxed);
+  }
+  [[nodiscard]] bool withinPassageTime(TimePoint time) const {
+    if (time <= departure + limits.maximumRouteDuration) return true;
+    notePassageDurationBoundary();
+    return false;
+  }
 
   // Advisory departure geometry for an experimental search. It orders
   // candidates and supplies roadmap vertices before physical edge evaluation.

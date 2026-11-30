@@ -293,6 +293,10 @@ struct RouteMapConfiguration {
   // Missing attributes on existing/imported routes preserve manual behavior.
   // New-passage policy is applied explicitly by WeatherRouting.
   bool AutomaticAdaptiveSettings{false};
+  static constexpr int kDefaultPassageDurationDays = 30;
+  static constexpr int kMaximumPassageDurationDays = 366;
+  bool LimitPassageDuration{false};
+  int PassageDurationDays{kDefaultPassageDurationDays};
   std::uint64_t adaptive_chart_cache_mib{}; // Main-thread runtime snapshot only.
   // Saved per-route optional search controls.
   bool ExploreComfortAlternatives{false};

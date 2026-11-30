@@ -147,10 +147,13 @@ Weather samples are cached at 15-minute and 0.01-degree keys, which remain
 finer than the 0.025-degree Irish Sea acceptance GRIB. Up to 512 copied GRIB
 timeline frames retain a rolling 128-hour working set. This is a memory bound,
 not a route-duration bound: later frames remain requestable, and an evicted
-frame is fetched again if a search revisits it. The routing engine's separate
-maximum duration remains 30 days. Beyond the valid GRIB range, weather either
-comes from configured climatology/data-deficient policy or the route fails for
-lack of weather; cache eviction does not select that policy. Exact
+frame is fetched again if a search revisits it. Set **Limit passage duration**
+under **Configuration > Advanced** to cap the number of simulated days from
+departure. The checkbox defaults to off and remembers the user's choice and
+day count. Saved routes retain their own settings. A search that hits the
+configured limit reports it in the routing state and diagnostic report.
+Beyond the valid GRIB range, wind availability follows the configured weather
+and fallback settings. Search state and memory budgets continue to apply. Exact
 route-to-cursor lineages are capped at 48 evenly distributed traces per layer
 to bound memory on long passages while keeping finer resolution than practical
 cursor selection.

@@ -666,8 +666,7 @@ QuickRoutingResult QuickRoutingEngine::route(
         for (auto id : frontier) {
           const Label parent = pool.labels[id];
           const auto from = pool.unpack(parent);
-          if (from.time + step >
-              request.departure + request.limits.maximumRouteDuration)
+          if (!request.withinPassageTime(from.time + step))
             continue;
           std::array<double, 80> angles{};
           std::size_t count = 0;

@@ -201,7 +201,11 @@ wr::RoutingResult search(const wr::RoutingRequest& request,
   referenceSpeed = std::clamp(referenceSpeed * .65, 2., 20.);
   const auto expand = [&](unsigned id) {
     const auto& state = nodes[id].state;
-    if (state.time >= horizon || request.cancellation.cancelled()) return;
+    if (request.cancellation.cancelled()) return;
+    if (state.time >= horizon) {
+      request.notePassageDurationBoundary();
+      return;
+    }
     auto cap = std::min(schedule(state.position), horizon - state.time);
     // Resolve the final tacks instead of stepping past a small destination.
     const auto destinationDistance = wr::distanceNm(state.position, request.destination);

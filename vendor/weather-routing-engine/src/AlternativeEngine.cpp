@@ -236,8 +236,7 @@ AlternativeRoutingResult AlternativeRoutingEngine::route(
     std::optional<Candidate> closest;
     bool withinDuration = false;
     for (const auto& parent : frontier) {
-      if (parent->state.time + options.timeStep >
-          request.departure + request.limits.maximumRouteDuration)
+      if (!request.withinPassageTime(parent->state.time + options.timeStep))
         continue;
       withinDuration = true;
       const double bearing = initialBearingDegrees(parent->state.position,

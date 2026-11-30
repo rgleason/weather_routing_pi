@@ -587,7 +587,7 @@ std::vector<in::MotionCandidate> shoot(const wr::RoutingRequest& r,
       const auto duration = wr::Duration{
           static_cast<std::int64_t>(std::max(1., std::round(seconds)))};
       if (duration > opt.maximumEdgeDuration ||
-          from.time + duration > r.departure + r.limits.maximumRouteDuration)
+          !r.withinPassageTime(from.time + duration))
         break;
       wr::RoutingStatus failure = wr::RoutingStatus::Complete;
       ++work.d.shootingIntegrations;
@@ -1756,7 +1756,10 @@ Result Engine::route(const wr::RoutingRequest& r,
           work.check();
           const auto parent = static_cast<std::uint32_t>(pilot.size() - 1);
           const auto from = pilot.back().state;
-          if (from.time >= r.departure + r.limits.maximumRouteDuration) break;
+          if (from.time >= r.departure + r.limits.maximumRouteDuration) {
+            r.notePassageDurationBoundary();
+            break;
+          }
           const auto remaining = wr::distanceNm(from.position, r.destination);
           if (remaining < std::max(20., field.cell * 2)) {
             auto last = shoot(r, env, performance, from, r.destination, o, work,

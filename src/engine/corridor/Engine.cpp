@@ -340,7 +340,11 @@ SearchResult searchPass(const wr::RoutingRequest& request,
 
   const auto expand = [&](std::size_t node) {
     const auto& state = nodes[node].state;
-    if (state.time >= horizon || request.cancellation.cancelled()) return;
+    if (request.cancellation.cancelled()) return;
+    if (state.time >= horizon) {
+      request.notePassageDurationBoundary();
+      return;
+    }
     auto duration = std::min(steps(state.position), horizon - state.time);
     const auto gate = checkpoint();
     if (gate && wr::distanceNm(state.position, *gate) < 22.)
@@ -464,9 +468,13 @@ SearchResult searchPass(const wr::RoutingRequest& request,
     }
     for (auto& motion : motions) {
       if (nodes.size() >= nodeLimit) break;
-      if (!valid(motion.state.position) || motion.state.time >= horizon ||
+      if (!valid(motion.state.position) ||
           wr::distanceNm(request.start, motion.state.position) > request.limits.maximumExplorationDistanceNm)
         continue;
+      if (motion.state.time >= horizon) {
+        request.notePassageDurationBoundary();
+        continue;
+      }
       const auto fine = steps(motion.state.position) <= wr::Duration{1800};
       auto& alternatives = seen[meridian_routing::key(motion.state, request.departure, fine)];
       if (std::any_of(alternatives.begin(), alternatives.end(), [&](auto other) {
@@ -725,11 +733,6 @@ void recoverConnectedWater(const wr::RoutingRequest& request,
       std::min<std::uint64_t>(retry.limits.maximumGeneratedStates, 1800000);
   retry.cancellation = request.cancellation.bounded(
       Clock::now() + std::chrono::seconds{35}, {});
-  if (distance > 3000. && options.oceanRecoveryHorizon &&
-      request.environment.climatology != wr::ClimatologyFallbackPolicy::Disallow) {
-    retry.limits.maximumRouteDuration = std::max(retry.limits.maximumRouteDuration,
-                                                *options.oceanRecoveryHorizon);
-  }
   const auto bearing = wr::initialBearingDegrees(retry.start, retry.destination);
   const bool departureBlocked = land->segmentForbidden(retry.start,
       wr::destinationPoint(retry.start, bearing, 20.), retry.constraints.landSafetyMarginNm);
@@ -766,8 +769,6 @@ void recoverConnectedWater(const wr::RoutingRequest& request,
     recovered.route.diagnostics.stageStopReasons.emplace_back("Connected-water recovery replayed a checked departure exit");
   if (widerDeparture)
     recovered.route.diagnostics.stageStopReasons.emplace_back("Connected-water recovery widened the default diverted course for a blocked departure");
-  if (retry.limits.maximumRouteDuration > request.limits.maximumRouteDuration)
-    recovered.route.diagnostics.stageStopReasons.emplace_back("Connected-water recovery used an extended ocean search horizon");
   if (recovered.route.validation.passed && !request.cancellation.cancelled()) {
     if (recovered.firstValidSeconds) *recovered.firstValidSeconds += offset;
     combineWork(recovered, baseline);

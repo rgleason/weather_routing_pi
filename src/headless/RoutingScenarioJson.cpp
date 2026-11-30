@@ -273,6 +273,22 @@ bool LoadRoutingScenarioJson(const wxString& path,
       scenario.route.automaticAdaptiveSettings = bool_value;
       scenario.route.hasAutomaticAdaptiveSettings = true;
     }
+    if (route.isMember("limitPassageDuration")) {
+      if (!JsonBool(route, "limitPassageDuration", bool_value)) {
+        error = "route.limitPassageDuration must be a boolean";
+        return false;
+      }
+      scenario.route.limitPassageDuration = bool_value;
+      scenario.route.hasLimitPassageDuration = true;
+    }
+    if (route.isMember("passageDurationDays")) {
+      if (!JsonInt(route, "passageDurationDays", scenario.route.passageDurationDays) ||
+          scenario.route.passageDurationDays < 1 || scenario.route.passageDurationDays > 366) {
+        error = "route.passageDurationDays must be an integer from 1 to 366";
+        return false;
+      }
+      scenario.route.hasPassageDurationDays = true;
+    }
     if (JsonInt(route, "timeStepSeconds", int_value)) {
       scenario.route.timeStepSeconds = int_value;
       scenario.route.hasTimeStepSeconds = true;

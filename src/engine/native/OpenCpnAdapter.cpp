@@ -1390,7 +1390,14 @@ wr::RoutingRequest BuildRequest(RouteMapOverlay& overlay,
     request.options.useGraphFallback = false;
     request.options.retryStages = 1;
   }
-  request.limits.maximumRouteDuration = wr::Duration{30 * 24 * 3600};
+  request.limits.maximumRouteDuration = wr::kNoPassageDurationLimit;
+  if (configuration.LimitPassageDuration) {
+    request.limits.maximumRouteDuration = std::chrono::days{
+        std::clamp(configuration.PassageDurationDays, 1,
+                   RouteMapConfiguration::kMaximumPassageDurationDays)};
+    request.passageDurationLimit = std::make_shared<wr::RoutingRequest::PassageDurationLimit>();
+    request.passageDurationLimit->duration = request.limits.maximumRouteDuration;
+  }
   request.limits.maximumExplorationDistanceNm =
       std::max(500.0, routeDistance * 5.0);
   request.cancellation = wr::CancellationToken(overlay.CancellationFlag());
@@ -1524,8 +1531,6 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     options.recoverCoastal = true;
     options.exploreWeatherCorridors = refine;
     options.recoverPassage = refine;
-    if (refine && selected.ClimatologyType > RouteMapConfiguration::CURRENTS_ONLY)
-      options.oceanRecoveryHorizon = wr::Duration{40 * 24 * 3600};
     if (selected.DetectLand && selected.shoreline_dataset)
       options.geography = std::make_shared<meridian_routing::ShorelineHints>(selected.shoreline_dataset);
     return options;
@@ -1650,6 +1655,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       quickConfiguration.EngineSettings.original.memoryBudgetMiB =
           static_cast<int>(quickMemory.effectiveMiB);
       wr::RoutingRequest quickRequest = BuildRequest(overlay, quickConfiguration);
+      quickRequest.passageDurationLimit = solveRequest.passageDurationLimit;
       quickRequest.partials = solveRequest.partials;
       // Professional's contour candidate uses the same configured nominal
       // timestep as standalone Quick, including its endpoint reductions.
@@ -2146,6 +2152,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         EnableStepWorkers(overlay, candidateConfiguration, methodStop, candidateEnvironment, candidateWeather->SharedCache());
         auto candidateRequest = BuildRequest(overlay, candidateConfiguration);
         candidateRequest.departure = solveRequest.departure;
+        candidateRequest.passageDurationLimit = solveRequest.passageDurationLimit;
         if (methodStop)
           candidateRequest.cancellation = solveRequest.cancellation.bounded(
               MethodClock::time_point::max(), methodStop);
@@ -3086,6 +3093,11 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     candidate.result = std::move(captured);
   }
   overlay.SetRetainedCandidates(std::move(retainedCandidates));
+  if (!Complete(result.status) && result.status != wr::RoutingStatus::Cancelled &&
+      request.passageDurationLimit &&
+      request.passageDurationLimit->reached.load(std::memory_order_relaxed))
+    overlay.AddDiagnostic(weather_routing::PassageDurationLimitDiagnostic(
+        configuration.PassageDurationDays));
   overlay.InstallModernNativeResult(result);
   if (Complete(result.status) || result.status == wr::RoutingStatus::Cancelled ||
       request.cancellation.cancelled()) partialCandidates.clear();

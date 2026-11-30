@@ -149,6 +149,11 @@ RouteValidationResult validateRoute(const RoutingRequest& request,
                                 candidate.estimatedPolarWind;
   };
   if (legs.empty()) return fail(std::move(result), "route contains no legs");
+  if (request.passageDurationLimit &&
+      legs.back().endTime > request.departure + request.passageDurationLimit->duration) {
+    request.passageDurationLimit->reached.store(true, std::memory_order_relaxed);
+    return fail(std::move(result), "candidate exceeds the configured passage duration limit");
+  }
   if (environment.landAndBoundaries)
     environment.landAndBoundaries->prepareValidationRoute(
         legs, request.constraints.landSafetyMarginNm);

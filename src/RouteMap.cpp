@@ -542,6 +542,18 @@ bool RouteMap::Propagate() {
 
   //
   RouteMapConfiguration configuration = m_Configuration;
+  const auto passageDeadline = configuration.LimitPassageDuration
+      ? configuration.StartTime + wxTimeSpan::Days(configuration.PassageDurationDays)
+      : wxDateTime{};
+  if (passageDeadline.IsValid() && !origin.empty() &&
+      origin.back()->time >= passageDeadline) {
+    m_bFinished = true;
+    m_bNeedsGrib = false;
+    Unlock();
+    AddDiagnostic(weather_routing::PassageDurationLimitDiagnostic(
+        configuration.PassageDurationDays));
+    return false;
+  }
   configuration.polar_status = POLAR_SPEED_SUCCESS;
   configuration.wind_data_status = wxEmptyString;
   configuration.boundary_crossing = false;
@@ -597,8 +609,12 @@ bool RouteMap::Propagate() {
 
   // Request the next GRIB while propagation uses the current record.
   delta = DetermineDeltaTime();
+  if (passageDeadline.IsValid())
+    delta = std::min(delta, std::max(0.0,
+        static_cast<double>((passageDeadline - time).GetSeconds().GetValue())));
   m_NewTime += wxTimeSpan(0, 0, delta);
-  m_bNeedsGrib = configuration.UseGrib;
+  m_bNeedsGrib = configuration.UseGrib &&
+      (!passageDeadline.IsValid() || time < passageDeadline);
 
   Unlock();
 

@@ -308,8 +308,7 @@ public:
             m.prior,   m.modeDuration, m.motorTime, m.fuel, m.waitDuration};
   }
   std::optional<Motion> wait(const State& s, wr::Duration duration) {
-    if (duration <= wr::Duration{} || s.time + duration >
-        request.departure + request.limits.maximumRouteDuration) return {};
+    if (duration <= wr::Duration{} || !request.withinPassageTime(s.time + duration)) return {};
     wr::internal::MotionState from;
     from.position = s.point;
     from.time = s.time;
@@ -497,8 +496,7 @@ public:
       bool precise, bool checkLand = true,
       const wr::EnvironmentalSnapshot* cached = nullptr) {
     if (duration <= wr::Duration::zero() ||
-        s.time + duration >
-            request.departure + request.limits.maximumRouteDuration)
+        !request.withinPassageTime(s.time + duration))
       return {};
     std::optional<wr::EnvironmentalSnapshot> sampled;
     if (!cached) {
@@ -1547,7 +1545,8 @@ wr::RoutingResult Engine::route(const wr::RoutingRequest& request,
         request.options.timeStep < wr::Duration(60) ||
         request.limits.maximumRouteDuration <= wr::Duration::zero() ||
         request.options.timeStep > std::chrono::hours(24 * 7) ||
-        request.limits.maximumRouteDuration > std::chrono::hours(24 * 366) ||
+        (request.limits.maximumRouteDuration > std::chrono::days{366} &&
+         request.limits.maximumRouteDuration != wr::kNoPassageDurationLimit) ||
         !bounded(request.constraints.minimumTrueWindAngleDegrees, 0, 180) ||
         !bounded(request.constraints.maximumTrueWindAngleDegrees, 0, 180) ||
         request.constraints.minimumTrueWindAngleDegrees >

@@ -74,6 +74,10 @@ struct RoutingScenarioRouteSettings {
   bool hasRoutingEngine{false};
   bool automaticAdaptiveSettings{false};
   bool hasAutomaticAdaptiveSettings{false};
+  bool limitPassageDuration{false};
+  bool hasLimitPassageDuration{false};
+  int passageDurationDays{30};
+  bool hasPassageDurationDays{false};
   unsigned autoEngineMask{23}, allEngineMask{31};
   bool hasAutoEngineMask{false}, hasAllEngineMask{false};
   int quickOffshoreStepMinutes{180};
