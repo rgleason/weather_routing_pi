@@ -22,6 +22,21 @@ if [ "${CIRCLECI_LOCAL,,}" = "true" ]; then
     fi
 fi
 
+# CircleCI's region-specific Ubuntu mirror can return transient errors during
+# package downloads. Keep the same signed archive over HTTPS and retry fetches.
+if [ -n "$CI" ]; then
+    for source in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+        if [ -f "$source" ]; then
+            sudo sed -E -i \
+                -e 's@http://([a-z0-9-]+\.ec2\.)?archive\.ubuntu\.com/ubuntu@https://archive.ubuntu.com/ubuntu@g' \
+                -e 's@http://security\.ubuntu\.com/ubuntu@https://security.ubuntu.com/ubuntu@g' \
+                -e 's@http://ports\.ubuntu\.com/ubuntu-ports@https://ports.ubuntu.com/ubuntu-ports@g' \
+                "$source"
+        fi
+    done
+    printf '%s\n' 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-circleci-retries >/dev/null
+fi
+
 # Install extra build libs
 ME=$(echo ${0##*/} | sed 's/\.sh//g')
 EXTRA_LIBS=./ci/extras/extra_libs.txt
