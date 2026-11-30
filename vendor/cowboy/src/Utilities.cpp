@@ -99,7 +99,7 @@ wxString calculateTimeDelta(wxDateTime startTime, wxDateTime endTime) {
     int seconds = (double)span.GetSeconds().ToLong();
 
     timeStr =
-        (days ? wxString::Format("%dd ", days) : "") +
+        (days ? wxString::Format("%dd ", days) : wxString{}) +
         (hours || days
              ? wxString::Format("%02d:%02d", hours, (int)round(minutes))
              : wxString::Format("%02d %02d", (int)floor(minutes), seconds));
