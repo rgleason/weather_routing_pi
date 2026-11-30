@@ -36,6 +36,7 @@ wxString UtcText(const wxDateTime& time) {
 wxString EngineTitle(const std::string& engine) {
   if (engine == "original") return _("Quick");
   if (engine == "quick2") return _("Quick2");
+  if (engine == "cowboy") return _("Cowboy");
   if (engine == "quick3") return _("Quick3 recovery");
   if (engine == "quick") return _("Standard");
   if (engine == "main") return _("Professional");

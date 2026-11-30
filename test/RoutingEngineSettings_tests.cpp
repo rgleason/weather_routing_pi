@@ -54,7 +54,8 @@ TEST(RoutingEngineSettings, EightAdvancedTitlesKeepStableSavedIds) {
   EXPECT_EQ(wr::EngineFromSelection(10), wr::RoutingEngine::ProfessionalOld);
   EXPECT_EQ(wr::EngineFromSelection(11), wr::RoutingEngine::Quick2Old);
   EXPECT_EQ(wr::EngineFromSelection(12), wr::RoutingEngine::AtlasOld);
-  EXPECT_EQ(wr::EngineFromSelection(13), wr::RoutingEngine::Unsupported);
+  EXPECT_EQ(wr::EngineFromSelection(13), wr::RoutingEngine::Cowboy);
+  EXPECT_EQ(wr::EngineFromSelection(14), wr::RoutingEngine::Unsupported);
   settings.SetEngineId("alternative");
   EXPECT_EQ(settings.engine, wr::RoutingEngine::Alternative);
 }
@@ -111,12 +112,16 @@ TEST(RoutingEngineSettings, SavedEngineBitsAppendCorridor) {
   EXPECT_EQ(settings.allEngines & 64U, 0U);
   settings.autoEngines |= 64U;
   settings.allEngines = 64U;
-  EXPECT_EQ(wr::kSequenceEngines.size(), 8U);
+  EXPECT_EQ(wr::kSequenceEngines.size(), 9U);
   settings.SetEngineId("corridor");
   EXPECT_EQ(settings.engine, wr::RoutingEngine::Corridor);
   EXPECT_EQ(settings.EngineId(), "corridor");
   EXPECT_EQ(wr::EngineBit(settings.engine), 128U);
   settings.allEngines |= 128U;
+  settings.SetEngineId("cowboy");
+  EXPECT_EQ(wr::EngineBit(settings.engine), 256U);
+  settings.autoEngines |= 256U;
+  settings.allEngines |= 256U;
   const auto saved = settings;
   TiXmlElement xml("Configuration");
   wr::WriteRoutingEngineSettings(settings, xml);

@@ -12,7 +12,7 @@
 #include "supercpn/weather_routing/Engine.h"
 
 namespace weather_routing::native {
-enum class SequenceEngine { Original, Quick2, Quick, Alternative, Main, Atlas, Meridian, Corridor };
+enum class SequenceEngine { Original, Quick2, Quick, Alternative, Main, Atlas, Meridian, Corridor, Cowboy };
 inline RoutingEngine SequenceRoutingEngine(SequenceEngine engine) {
   switch (engine) {
     case SequenceEngine::Original: return RoutingEngine::Original;
@@ -23,6 +23,7 @@ inline RoutingEngine SequenceRoutingEngine(SequenceEngine engine) {
     case SequenceEngine::Atlas: return RoutingEngine::Atlas;
     case SequenceEngine::Meridian: return RoutingEngine::Meridian;
     case SequenceEngine::Corridor: return RoutingEngine::Corridor;
+    case SequenceEngine::Cowboy: return RoutingEngine::Cowboy;
   }
   return RoutingEngine::Unsupported;
 }
@@ -44,6 +45,8 @@ inline const char* SequenceEngineId(SequenceEngine engine) {
       return "meridian";
     case SequenceEngine::Corridor:
       return "corridor";
+    case SequenceEngine::Cowboy:
+      return "cowboy";
   }
   return "";
 }
@@ -65,6 +68,8 @@ inline const char* SequenceEngineTitle(SequenceEngine engine) {
       return "Meridian";
     case SequenceEngine::Corridor:
       return "Corridor";
+    case SequenceEngine::Cowboy:
+      return "Cowboy";
   }
   return "";
 }
@@ -93,7 +98,7 @@ inline bool AcceptedRoute(
 inline constexpr std::array kMethodOrder{
     SequenceEngine::Original, SequenceEngine::Quick2, SequenceEngine::Atlas,
     SequenceEngine::Meridian, SequenceEngine::Quick, SequenceEngine::Corridor,
-    SequenceEngine::Alternative, SequenceEngine::Main};
+    SequenceEngine::Alternative, SequenceEngine::Main, SequenceEngine::Cowboy};
 
 // Run serially inside the existing routing worker; no additional worker or
 // host-service concurrency. Equal ETAs keep the earlier engine
