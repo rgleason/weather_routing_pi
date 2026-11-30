@@ -177,6 +177,57 @@ bool WeatherRouting::RunRouteLifecycleContract(RouteMapOverlay* route) {
   list->EnsureVisible(selectedRow);
   OnWeatherRouteSelected();
 
+#ifndef __OCPN__ANDROID__
+  wxCommandEvent tableEvent;
+  OnWeatherTable(tableEvent);
+  wxYield();
+  auto* manager = GetFrameAuiManager();
+  auto& pane = manager->GetPane(m_RoutingTablePanel);
+  if (!pane.IsOk() || !pane.frame) return false;
+  const wxSize defaultSize = pane.frame->GetSize();
+  pane.FloatingSize(defaultSize.x, pane.frame->FromDIP(260));
+  manager->Update();
+  wxYield();
+  const wxSize userSize = pane.frame->GetSize();
+  OnWeatherTable(tableEvent);
+  wxYield();
+  check(userSize.y < defaultSize.y && pane.frame->GetSize() == userSize,
+        "weather_table_preserves_usable_size");
+
+  // Simulate a caption-only size retained by the docking manager.
+  const wxPoint floatingPosition = pane.frame->GetPosition();
+  const int captionHeight = pane.frame->FromDIP(35);
+  pane.FloatingSize(userSize.x, captionHeight);
+  OnWeatherTable(tableEvent);
+  wxYield();
+  auto* grid = m_RoutingTablePanel->m_gridWeatherTable;
+  check(pane.frame->GetSize().y > userSize.y &&
+            pane.frame->GetSize().x == userSize.x &&
+            pane.frame->GetPosition() == floatingPosition &&
+            grid->GetNumberRows() > 0 &&
+            grid->GetGridWindow()->GetClientSize().y >= grid->GetRowSize(0),
+        "weather_table_restores_collapsed_floating_height");
+
+  pane.Hide();
+  manager->Update();
+  pane.FloatingSize(userSize.x, captionHeight);
+  OnWeatherTable(tableEvent);
+  wxYield();
+  check(pane.IsShown() && pane.frame && pane.frame->GetSize().y > userSize.y,
+        "weather_table_recovers_collapsed_height_when_reopened");
+
+  pane.Bottom().Dock().MinSize(wxDefaultSize);
+  manager->Update();
+  OnWeatherTable(tableEvent);
+  wxYield();
+  check(pane.IsDocked() &&
+            m_RoutingTablePanel->GetClientSize().y >=
+                m_RoutingTablePanel->FromDIP(150),
+        "weather_table_restores_minimum_for_older_docked_layout");
+  pane.Float().Hide();
+  manager->Update();
+#endif
+
   // Measure actual pixels, so a successful flag change cannot mask a
   // selection-driven redraw which still paints the hidden route.
   PlugIn_ViewPort vp{};
