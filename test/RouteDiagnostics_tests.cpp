@@ -445,3 +445,28 @@ TEST(RouteDiagnostics, ForecastEndDoesNotInvalidateACompletedRoute) {
   EXPECT_FALSE(report.HasErrors());
   EXPECT_TRUE(Find(report, "provider.forecast_ended"));
 }
+
+TEST(RouteDiagnostics, PassageDurationReportsOnlyTheConfiguredBoundary) {
+  wr::RoutingRequest request;
+  request.departure = wr::TimePoint{wr::Duration{1782367200}};
+  request.limits.maximumRouteDuration = wr::kNoPassageDurationLimit;
+  EXPECT_TRUE(request.withinPassageTime(request.departure + std::chrono::days{45}));
+
+  request.passageDurationLimit = std::make_shared<wr::RoutingRequest::PassageDurationLimit>();
+  request.passageDurationLimit->duration = std::chrono::days{42};
+  request.limits.maximumRouteDuration = std::chrono::days{12};
+  EXPECT_FALSE(request.withinPassageTime(request.departure + std::chrono::days{13}));
+  EXPECT_FALSE(request.passageDurationLimit->reached.load());
+
+  request.limits.maximumRouteDuration = request.passageDurationLimit->duration;
+  EXPECT_TRUE(request.withinPassageTime(request.departure + std::chrono::days{42}));
+  EXPECT_FALSE(request.withinPassageTime(request.departure + std::chrono::days{43}));
+  ASSERT_TRUE(request.passageDurationLimit->reached.load());
+
+  RouteDiagnosticReport report;
+  report.Add(weather_routing::PassageDurationLimitDiagnostic(42));
+  report.Add({"result.wind_forecast_required", DiagnosticSeverity::Error, "Usable wind required"});
+  EXPECT_EQ(report.Summary(), "Passage duration limit reached");
+  EXPECT_NE(report.Text().Find("42 simulated days"), wxNOT_FOUND);
+  EXPECT_NE(Find(report, "result.wind_forecast_required"), nullptr);
+}

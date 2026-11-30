@@ -5227,6 +5227,10 @@ void WeatherRouting::RunHeadlessRouteTestFromEnv() {
           if (scenario.route.hasAllEngineMask) configuration.EngineSettings.allEngines = scenario.route.allEngineMask;
           if (scenario.route.hasAutomaticAdaptiveSettings)
             configuration.AutomaticAdaptiveSettings = scenario.route.automaticAdaptiveSettings;
+          if (scenario.route.hasLimitPassageDuration)
+            configuration.LimitPassageDuration = scenario.route.limitPassageDuration;
+          if (scenario.route.hasPassageDurationDays)
+            configuration.PassageDurationDays = scenario.route.passageDurationDays;
           if (scenario.route.hasComfortAlternatives) {
             configuration.ExploreComfortAlternatives = scenario.route.comfortAlternativesEnabled;
             configuration.ComfortAdditionalPercent = scenario.route.comfortAdditionalPercent;
@@ -9392,23 +9396,23 @@ void WeatherRouting::AddRoutingPanel() {
   std::list<RouteMapOverlay*> currentroutemaps = CurrentRouteMaps(true);
   if (currentroutemaps.empty()) return;
 
-  if (!m_RoutingTablePanel) {
-    // Create the panel if it doesn't exist yet
-    wxWindow* parent = m_weather_routing_pi.GetParentWindow();
+  wxWindow* parent = m_weather_routing_pi.GetParentWindow();
+  wxAuiManager* manager = ::GetFrameAuiManager();
+#ifndef __OCPN__ANDROID__
+  const wxSize defaultFloatingSize = parent->FromDIP(wxSize(700, 400));
+  const int minimumHeight = parent->FromDIP(150);
+#endif
 
-    // Create the panel directly with the updated RoutingTablePanel
+  if (!m_RoutingTablePanel) {
     m_RoutingTablePanel =
         new RoutingTablePanel(parent, *this, currentroutemaps.front());
 
-    // Add the panel to the AUI manager
-    wxAuiManager* pauimgr = ::GetFrameAuiManager();
     wxAuiPaneInfo pane = wxAuiPaneInfo()
                              .Name(_T("Weather Routing Table"))
                              .Caption(_T("Weather Routing Table"))
                              .CaptionVisible(true)
                              .Float()
                              .FloatingPosition(100, 100)
-                             .FloatingSize(700, 400)
                              .Dockable(true)
                              .Movable(true)
                              .CloseButton(true);
@@ -9419,9 +9423,12 @@ void WeatherRouting::AddRoutingPanel() {
         .Movable(false)
         .FloatingPosition(30, 10)
         .FloatingSize(display.x - 60, display.y - 260);
+#else
+    pane.FloatingSize(defaultFloatingSize)
+        .MinSize(wxDefaultCoord, minimumHeight);
 #endif
 
-    pauimgr->AddPane(m_RoutingTablePanel, pane);
+    manager->AddPane(m_RoutingTablePanel, pane);
 
 #if OCPN_API_VERSION_MAJOR > 1 || \
     (OCPN_API_VERSION_MAJOR == 1 && OCPN_API_VERSION_MINOR >= 20)
@@ -9430,17 +9437,36 @@ void WeatherRouting::AddRoutingPanel() {
     ((RoutingTablePanel*)m_RoutingTablePanel)->SetColorScheme(cs);
 #endif
 
-    pauimgr->Update();
+    manager->Update();
   } else {
-    // Update data in existing panel
     m_RoutingTablePanel->SetRouteMap(currentroutemaps.front());
 
-    // Show the panel if it's hidden
-    wxAuiManager* pauimgr = ::GetFrameAuiManager();
-    wxAuiPaneInfo& pane = pauimgr->GetPane(m_RoutingTablePanel);
-    if (!pane.IsShown()) {
-      pane.Show(true);
-      pauimgr->Update();
+    wxAuiPaneInfo& pane = manager->GetPane(m_RoutingTablePanel);
+    bool updateLayout = !pane.IsShown();
+#ifndef __OCPN__ANDROID__
+    // A floating pane can already be visible with only its caption showing.
+    // Restore its height and retain its position and width.
+    wxSize& floatingSize =
+#if wxCHECK_VERSION(3, 3, 1)
+        pane.floating_client_size != wxDefaultSize ? pane.floating_client_size
+                                                   : pane.floating_size;
+#else
+        pane.floating_size;
+#endif
+    if (pane.IsFloating() && floatingSize.y < minimumHeight) {
+      if (floatingSize.x <= 0) floatingSize.x = defaultFloatingSize.x;
+      floatingSize.y = defaultFloatingSize.y;
+      updateLayout = true;
+    }
+    // An older saved perspective can replace the dock's minimum size.
+    if (pane.IsDocked() && pane.min_size.y < minimumHeight) {
+      pane.MinSize(pane.min_size.x, minimumHeight);
+      updateLayout = true;
+    }
+#endif
+    if (updateLayout) {
+      pane.Show();
+      manager->Update();
     }
   }
 }
@@ -10098,6 +10124,11 @@ bool WeatherRouting::OpenXML(wxString filename, bool reportfailure) {
                        e, "DepartureTimeOptimizationConcurrentRoutes", 0)));
         configuration.EngineSettings = weather_routing::ReadRoutingEngineSettings(*e);
         configuration.AutomaticAdaptiveSettings = AttributeBool(e, "AutomaticAdaptiveSettings", false);
+        configuration.LimitPassageDuration = AttributeBool(e, "LimitPassageDuration", false);
+        configuration.PassageDurationDays = std::clamp(
+            AttributeInt(e, "PassageDurationDays",
+                         RouteMapConfiguration::kDefaultPassageDurationDays),
+            1, RouteMapConfiguration::kMaximumPassageDurationDays);
         configuration.ExploreComfortAlternatives = AttributeBool(
             e, "ExploreComfortAlternatives",
             configuration.EngineSettings.engine == weather_routing::RoutingEngine::All &&
@@ -10331,6 +10362,8 @@ void WeatherRouting::SaveXML(wxString filename) {
                     configuration.DepartureTimeOptimizationConcurrentRoutes);
     weather_routing::WriteRoutingEngineSettings(configuration.EngineSettings, *c);
     c->SetAttribute("AutomaticAdaptiveSettings", configuration.AutomaticAdaptiveSettings);
+    c->SetAttribute("LimitPassageDuration", configuration.LimitPassageDuration);
+    c->SetAttribute("PassageDurationDays", configuration.PassageDurationDays);
     c->SetAttribute("ExploreComfortAlternatives", configuration.ExploreComfortAlternatives);
     c->SetAttribute("ComfortAdditionalPercent", configuration.ComfortAdditionalPercent);
     c->SetAttribute("ComfortMaximumSeconds", configuration.ComfortMaximumSeconds);
@@ -13277,6 +13310,9 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
   setupDiagnostics.context += wxString::Format(
       _("\nAutomatic adaptive settings: %s. Time step and heading step above are configured inputs; effective automatic choices are calculation-local."),
       configuration.AutomaticAdaptiveSettings ? _("on") : _("off"));
+  setupDiagnostics.context += "\n" + (configuration.LimitPassageDuration
+      ? wxString::Format(_("Maximum passage duration: %d days"), configuration.PassageDurationDays)
+      : _("Maximum passage duration: off"));
   setupDiagnostics.context += "\n" + _("Selected passage shoreline: ") +
       weather_routing::PassageShorelineSummary(
           configuration.SelectedShorelineResolution(), configuration.DetectLand);
@@ -14099,6 +14135,8 @@ void WeatherRouting::SaveLastUsedConfigurationDefaults(
   pConf->Write(_T("MaxApparentWindKnots"), configuration.MaxApparentWindKnots);
   pConf->Write(_T("MaxSwellMeters"), configuration.MaxSwellMeters);
   pConf->Write(_T("RequireWaveCoverage"), configuration.RequireWaveCoverage);
+  pConf->Write("LimitPassageDuration", configuration.LimitPassageDuration);
+  pConf->Write("PassageDurationDays", configuration.PassageDurationDays);
   pConf->Write(_T("MaxLatitude"), configuration.MaxLatitude);
   pConf->Write(_T("TackingTime"), configuration.TackingTime);
   pConf->Write(_T("JibingTime"), configuration.JibingTime);
@@ -14188,6 +14226,10 @@ void WeatherRouting::ApplyLastUsedConfigurationDefaults(
   pConf->Read(_T("MaxApparentWindKnots"), &configuration.MaxApparentWindKnots,
               configuration.MaxApparentWindKnots);
   pConf->Read(_T("RequireWaveCoverage"), &configuration.RequireWaveCoverage, false);
+  configuration.LimitPassageDuration = pConf->ReadBool("LimitPassageDuration", false);
+  configuration.PassageDurationDays = static_cast<int>(std::clamp(
+      pConf->ReadLong("PassageDurationDays", RouteMapConfiguration::kDefaultPassageDurationDays),
+      1L, static_cast<long>(RouteMapConfiguration::kMaximumPassageDurationDays)));
   pConf->Read(_T("MaxSwellMeters"), &configuration.MaxSwellMeters,
               configuration.MaxSwellMeters);
   pConf->Read(_T("MaxLatitude"), &configuration.MaxLatitude,

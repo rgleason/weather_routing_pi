@@ -29,6 +29,7 @@ struct RouteDiagnosticReport {
 };
 
 void RefineForecastWindFailure(RouteDiagnosticReport& report);
+RouteDiagnostic PassageDurationLimitDiagnostic(int days);
 RouteDiagnosticReport DescribeRoutingResult(
     const supercpn::weather_routing::RoutingResult& result,
     bool waveLimitEnabled = true);

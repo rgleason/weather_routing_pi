@@ -460,6 +460,17 @@ void RefineForecastWindFailure(RouteDiagnosticReport& report) {
   report.items.erase(wind);
 }
 
+RouteDiagnostic PassageDurationLimitDiagnostic(int days) {
+  return {"result.passage_duration_limit", DiagnosticSeverity::Error,
+      _("Passage duration limit reached"),
+      wxString::Format(wxPLURAL(
+          "The search reached the configured limit of %d simulated day from departure before finding a validated arrival.",
+          "The search reached the configured limit of %d simulated days from departure before finding a validated arrival.",
+          days), days),
+      _("Increase the limit or turn off Limit passage duration in Configuration > Advanced."),
+      {}, true};
+}
+
 RouteDiagnosticReport DescribeRoutingResult(const wr::RoutingResult& result,
                                            bool waveLimitEnabled) {
   RouteDiagnosticReport report;

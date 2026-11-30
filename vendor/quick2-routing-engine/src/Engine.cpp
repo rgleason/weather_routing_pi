@@ -482,8 +482,7 @@ static Result search(const wr::RoutingRequest& request,
               options.objective == Objective::Comfortable ? exposure : 1;
           const auto step = wr::Duration{std::max<std::int64_t>(
               60, static_cast<std::int64_t>(nodeBase.count() / costRate))};
-          if (s.time + step >
-              request.departure + request.limits.maximumRouteDuration)
+          if (!request.withinPassageTime(s.time + step))
             continue;
           const auto position = wr::destinationPoint(
               s.position, wr::vectorDirectionToDegrees(ground),

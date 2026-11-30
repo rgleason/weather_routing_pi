@@ -170,6 +170,8 @@ private:
   void UpdateEngineControls();
   void OnAdaptiveSettings(wxCommandEvent& event);
   wxCheckBox* m_cbAutomaticAdaptiveSettings = nullptr;
+  wxCheckBox* m_cbLimitPassageDuration = nullptr;
+  wxSpinCtrl* m_sPassageDurationDays = nullptr;
   bool HandleEngineEdit(wxObject* control);
   void RefreshEnginePresetStatus();
 

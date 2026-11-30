@@ -3514,6 +3514,14 @@ retry_reverse_destination_time:
   std::vector<int> accepted_chain;
   wxString last_validation_failure;
 
+  if (configuration.LimitPassageDuration &&
+      nodes[0].time > configuration.StartTime +
+          wxTimeSpan::Days(configuration.PassageDurationDays)) {
+    AddDiagnostic(weather_routing::PassageDurationLimitDiagnostic(
+        configuration.PassageDurationDays));
+    return false;
+  }
+
   for (int candidate_node : connection_candidates) {
     std::vector<int> chain;
     for (int node = candidate_node; node >= 0; node = nodes[node].successor) {
@@ -3967,6 +3975,10 @@ void RouteMapOverlay::UpdateDestination() {
       for (std::vector<IsoRouteDestinationCandidate>::const_iterator it =
                destination_candidates.begin();
            it != destination_candidates.end(); ++it) {
+        const auto arrival = it->isochron_time + wxTimeSpan::Milliseconds(1000 * it->dt);
+        if (configuration.LimitPassageDuration &&
+            arrival > configuration.StartTime + wxTimeSpan::Days(configuration.PassageDurationDays))
+          continue;
         RouteMapConfiguration validation_configuration = configuration;
         delete destination_position;
         destination_position = new Position(
@@ -3975,7 +3987,7 @@ void RouteMapOverlay::UpdateDestination() {
             it->endp->tacks + it->tacked, it->endp->jibes + it->jibed,
             it->endp->sail_plan_changes + it->sail_plan_changed, it->data_mask);
 
-        m_EndTime = it->isochron_time + wxTimeSpan::Milliseconds(1000 * it->dt);
+        m_EndTime = arrival;
         last_destination_position = destination_position;
         clear_destination_plotdata = true;
         SetFinished(true);

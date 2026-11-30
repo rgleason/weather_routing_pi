@@ -296,6 +296,28 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
   adaptiveSizer->Add(m_cbAutomaticAdaptiveSettings, 0, wxEXPAND | wxALL, 4);
   m_cbAutomaticAdaptiveSettings->Bind(wxEVT_CHECKBOX,
       &ConfigurationDialog::OnAdaptiveSettings, this);
+  auto* duration = new wxBoxSizer(wxHORIZONTAL);
+  m_cbLimitPassageDuration = new wxCheckBox(m_pAdvanced, wxID_ANY,
+      _("Limit passage duration"), wxDefaultPosition, wxDefaultSize, wxCHK_3STATE);
+  m_sPassageDurationDays = new wxSpinCtrl(m_pAdvanced, wxID_ANY,
+      wxEmptyString, wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 1,
+      RouteMapConfiguration::kMaximumPassageDurationDays,
+      RouteMapConfiguration::kDefaultPassageDurationDays);
+  m_cbLimitPassageDuration->SetToolTip(
+      _("Stop extending the route after this many simulated days from departure."));
+  m_sPassageDurationDays->SetToolTip(_("Maximum simulated days from departure"));
+  m_sPassageDurationDays->Disable();
+  duration->Add(m_cbLimitPassageDuration, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+  duration->Add(m_sPassageDurationDays, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+  duration->Add(new wxStaticText(m_pAdvanced, wxID_ANY, _("days")),
+                0, wxALIGN_CENTER_VERTICAL);
+  m_pAdvanced->GetSizer()->Insert(0, duration, 0, wxEXPAND | wxALL, 6);
+  m_cbLimitPassageDuration->Bind(wxEVT_CHECKBOX,
+      [this](wxCommandEvent& event) { HandleEngineEdit(event.GetEventObject()); });
+  m_sPassageDurationDays->Bind(wxEVT_SPINCTRL,
+      [this](wxSpinEvent& event) { HandleEngineEdit(event.GetEventObject()); });
+  m_sPassageDurationDays->Bind(wxEVT_TEXT,
+      [this](wxCommandEvent& event) { HandleEngineEdit(event.GetEventObject()); });
   m_cShorelineResolution->Bind(wxEVT_CHOICE,
       [this](wxCommandEvent& event) {
         const int selection = m_cShorelineResolution->GetSelection();
@@ -403,11 +425,16 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
     // wxQt does not always emit a spin update when a value is typed with the
     // Android keyboard. Commit the visible editor values before closing.
     bool typedSpinValue = false;
+    bool typedPassageDuration = false;
     for (auto* spin : GetHandle()->findChildren<QAbstractSpinBox*>()) {
-      if (auto* editor = spin->findChild<QLineEdit*>())
+      if (auto* editor = spin->findChild<QLineEdit*>()) {
         typedSpinValue |= editor->isModified();
+        if (static_cast<QWidget*>(spin) == m_sPassageDurationDays->GetHandle())
+          typedPassageDuration = editor->isModified();
+      }
       spin->interpretText();
     }
+    if (typedPassageDuration) HandleEngineEdit(m_sPassageDurationDays);
     // Display choices use their own presentation setter. An unchanged Done
     // must not apply all hidden controls (including rounded/clamped values)
     // and invalidate an already computed departure candidate.
@@ -1094,6 +1121,15 @@ void ConfigurationDialog::SetConfigurations(
       [&](const auto& c) { return c.AutomaticAdaptiveSettings == firstAdaptive; });
   m_cbAutomaticAdaptiveSettings->Set3StateValue(!sameAdaptive ? wxCHK_UNDETERMINED :
       firstAdaptive ? wxCHK_CHECKED : wxCHK_UNCHECKED);
+  const bool sameDurationLimit = std::all_of(configurations.begin(), configurations.end(),
+      [&](const auto& c) { return c.LimitPassageDuration == it->LimitPassageDuration; });
+  m_cbLimitPassageDuration->Set3StateValue(!sameDurationLimit ? wxCHK_UNDETERMINED :
+      it->LimitPassageDuration ? wxCHK_CHECKED : wxCHK_UNCHECKED);
+  const bool sameDurationDays = std::all_of(configurations.begin(), configurations.end(),
+      [&](const auto& c) { return c.PassageDurationDays == it->PassageDurationDays; });
+  m_sPassageDurationDays->SetValue(it->PassageDurationDays);
+  m_sPassageDurationDays->SetForegroundColour(sameDurationDays
+      ? wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT) : wxColour(150, 110, 0));
   bool sameEngine = true;
   for (const auto& config : configurations)
     sameEngine = sameEngine && config.EngineSettings.engine == firstEngine;
@@ -1394,10 +1430,13 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
       control == m_sMaxSearchAngle || control == m_cbUseReverseReachabilityRecovery;
   const bool quickField = control == m_sQuickOffshoreStepMinutes ||
       control == m_sQuickHeadingStepDegrees || control == m_sQuickMaximumSearchAngle;
+  const bool durationField = control == m_cbLimitPassageDuration ||
+      control == m_sPassageDurationDays;
   bool memberField = false;
   for (unsigned i = 0; i < m_cbAutoEngines.size(); ++i)
     memberField |= control == m_cbAutoEngines[i] || control == m_cbAllEngines[i];
-  if (!mainField && !quickField && !memberField && control != m_cBasicRoutingMode && control != m_cRoutingEngine &&
+  if (!mainField && !quickField && !memberField && !durationField &&
+      control != m_cBasicRoutingMode && control != m_cRoutingEngine &&
       control != m_sQuickMemoryBudgetMiB && control != m_cbExploreComfortAlternatives &&
       control != m_sComfortAdditionalPercent && control != m_sComfortMaximumSeconds &&
       control != m_sMainGribTimelineCacheMiB && control != m_sQuickGribTimelineCacheMiB &&
@@ -1413,6 +1452,16 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
   for (auto* route : m_WeatherRouting.CurrentRouteMaps(false)) {
     if (route->Running()) continue;
     auto config = route->GetConfiguration();
+    if (control == m_cbLimitPassageDuration) {
+      if (m_cbLimitPassageDuration->Get3StateValue() == wxCHK_UNDETERMINED)
+        continue;
+      config.LimitPassageDuration = m_cbLimitPassageDuration->IsChecked();
+    }
+    if (control == m_sPassageDurationDays) {
+      config.PassageDurationDays = m_sPassageDurationDays->GetValue();
+      m_sPassageDurationDays->SetForegroundColour(
+          wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT));
+    }
     if (control == m_cShorelineResolution) {
       const int selection = m_cShorelineResolution->GetSelection();
       if (selection < 0 || selection >=
@@ -1629,6 +1678,9 @@ void ConfigurationDialog::UpdateEngineControls() {
       engine == weather_routing::RoutingEngine::Original ||
       engine == weather_routing::RoutingEngine::Quick2);
   m_cbAutomaticAdaptiveSettings->Enable(!running && nativeSettings && !fixedSearchPolicy);
+  m_cbLimitPassageDuration->Enable(!running);
+  m_sPassageDurationDays->Enable(!running &&
+      m_cbLimitPassageDuration->Get3StateValue() == wxCHK_CHECKED);
   m_sTimeStepHours->Enable(!running && !atlas && !managedStep);
   m_sTimeStepMinutes->Enable(!running && !atlas && !managedStep);
   m_sMaxSearchAngle->Enable(!running && !atlas && !fixedSearchPolicy);
@@ -2291,6 +2343,34 @@ bool ConfigurationDialog::RunEngineHostContract() {
   passed &= routes.front()->GetConfiguration().EngineSettings.EngineId() == "atlas" &&
             (routes.front()->GetConfiguration().EngineSettings.autoEngines & 32U) &&
             !m_sByDegrees->IsEnabled() && !m_sTimeStepHours->IsEnabled();
+
+  bool durationPassed = !m_cbLimitPassageDuration->IsChecked() &&
+                        !m_sPassageDurationDays->IsEnabled();
+  tick(m_cbLimitPassageDuration, true);
+  m_sPassageDurationDays->SetValue(42);
+  wxSpinEvent durationEdit(wxEVT_SPINCTRL, m_sPassageDurationDays->GetId());
+  durationEdit.SetEventObject(m_sPassageDurationDays);
+  m_sPassageDurationDays->GetEventHandler()->ProcessEvent(durationEdit);
+  const auto limited = routes.front()->GetConfiguration();
+  SetConfigurations({limited});
+  durationPassed &= limited.LimitPassageDuration && limited.PassageDurationDays == 42 &&
+      m_cbLimitPassageDuration->IsChecked() && m_sPassageDurationDays->IsEnabled() &&
+      m_sPassageDurationDays->GetValue() == 42;
+  if (auto* config = GetOCPNConfigObject()) {
+    durationPassed &= config->ReadBool(
+        "/PlugIns/WeatherRouting/LastUsedConfiguration/LimitPassageDuration", false);
+    durationPassed &= config->ReadLong(
+        "/PlugIns/WeatherRouting/LastUsedConfiguration/PassageDurationDays", 0) == 42;
+  } else {
+    durationPassed = false;
+  }
+  tick(m_cbLimitPassageDuration, false);
+  durationPassed &= !routes.front()->GetConfiguration().LimitPassageDuration &&
+      routes.front()->GetConfiguration().PassageDurationDays == 42 &&
+      !m_sPassageDurationDays->IsEnabled();
+  passed &= durationPassed;
+  wxLogMessage("WR_PASSAGE_DURATION_CONFIGURATION_CONTRACT passed=%d",
+               durationPassed ? 1 : 0);
 
   const auto engineBeforeCumulative = routes.front()->GetConfiguration().EngineSettings;
   choose(m_cClimatologyType, RouteMapConfiguration::MOST_LIKELY);

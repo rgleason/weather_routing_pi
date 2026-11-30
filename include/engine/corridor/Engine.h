@@ -20,7 +20,6 @@ struct Options {
   bool recoverPassage{};
   // The host can offer a longer search horizon on a failed ocean passage.
   // It applies only to a separate recovery request.
-  std::optional<wr::Duration> oceanRecoveryHorizon;
   unsigned additionalMotions{1024};
   // Cheap shoreline guidance may be supplied separately from authoritative
   // motion, chart, depth and final validation providers.
