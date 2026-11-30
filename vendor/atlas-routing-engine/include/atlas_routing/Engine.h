@@ -42,6 +42,10 @@ struct Options {
   // edges, vertex admission and validation retain the original provider. An
   // unsuccessful guided pass falls back to original geography.
   std::shared_ptr<const wr::LandAndBoundaryProvider> geographyGuidance;
+  // Optional physical route. Atlas replays all legs before keeping it or
+  // using its turning points as advisory roadmap anchors.
+  const wr::RoutingResult* coastalIncumbent{};
+
   // Called synchronously for each strictly improving, independently validated
   // incumbent. Copy the result to retain it after the callback. Exceptions are
   // isolated, like the shared progress/preview observers.

@@ -44,6 +44,7 @@
 #include "engine/adaptive/NativeFeedback.h"
 #include "engine/adaptive/Quick2.h"
 #include "engine/corridor/Engine.h"
+#include "../corridor/DepartureGuide.h"
 #include "engine/meridian/Engine.h"
 #include "engine/meridian/ShorelineHints.h"
 #include "engine/adaptive/StandardRecovery.h"
@@ -841,7 +842,7 @@ public:
         !configuration_.UseChartSafetyForPropagation && configuration_.shoreline_dataset)
       return configuration_.shoreline_dataset->CrossesLand(
           point.latitude, point.longitude, point.latitude, point.longitude);
-    if (configuration_.EngineSettings.engine == weather_routing::RoutingEngine::Atlas &&
+    if (weather_routing::EngineFamily(configuration_.EngineSettings.engine) == weather_routing::RoutingEngine::Atlas &&
         configuration_.DetectLand && !configuration_.chart_safety_runtime_enforced &&
         configuration_.shoreline_dataset)
       return configuration_.shoreline_dataset->CrossesLand(
@@ -995,7 +996,7 @@ public:
   }
 
   double distanceToForbiddenNm(wr::GeoPoint point) const override {
-    if (configuration_.EngineSettings.engine == weather_routing::RoutingEngine::Atlas &&
+    if (weather_routing::EngineFamily(configuration_.EngineSettings.engine) == weather_routing::RoutingEngine::Atlas &&
         configuration_.DetectLand && !configuration_.chart_safety_runtime_enforced &&
         configuration_.shoreline_dataset) {
       // Spatial planning needs geographical clearance, rather than the host's
@@ -1531,7 +1532,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
   };
   auto solveSingleImplementation = [&](const wr::RoutingRequest& solveRequest,
                          const wr::RoutingEnvironment& solveEnvironment,
-                         const RouteMapConfiguration& selectedConfiguration) {
+                         const RouteMapConfiguration& selectedConfiguration,
+                         const wr::RoutingResult* coastalIncumbent = nullptr) {
     if (selectedConfiguration.EngineSettings.engine == weather_routing::RoutingEngine::Corridor) {
       auto labeled = solveRequest;
       labeled.progress = [&overlay, generation = overlay.ModernProgressGeneration()](const auto& progress) {
@@ -1576,6 +1578,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     }
     if (selectedConfiguration.EngineSettings.engine == weather_routing::RoutingEngine::Atlas) {
       atlas_routing::Options options;
+      options.coastalIncumbent = coastalIncumbent;
       if(AtlasUsesGeographyHints() && selectedConfiguration.DetectLand && selectedConfiguration.chart_safety_runtime_enforced &&
           selectedConfiguration.shoreline_dataset)
         options.geographyGuidance=std::make_shared<AtlasShorelineHints>(selectedConfiguration.shoreline_dataset);
@@ -1628,6 +1631,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     }
     if (selectedConfiguration.EngineSettings.engine ==
         weather_routing::RoutingEngine::Main) {
+      if (coastalIncumbent)
+        return wr::ProfessionalEngine{}.route(solveRequest, solveEnvironment, coastalIncumbent);
       if (selectedConfiguration.chart_safety_scout_preview)
         return wr::ProfessionalEngine{}.route(solveRequest, solveEnvironment);
       // Quick here is the original contour engine. The class named
@@ -1990,10 +1995,101 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
   const auto partialBytes = static_cast<std::size_t>(std::clamp(
       configuration.EngineSettings.quick.memoryBudgetMiB / 64, 1, 16)) * 1024 * 1024;
   const auto partialEngineCount = std::max(1, std::popcount(configuration.EngineSettings.SelectedEngines()));
+  auto solveSelected = [&](const wr::RoutingRequest& solveRequest,
+                           const wr::RoutingEnvironment& solveEnvironment,
+                           const RouteMapConfiguration& settings,
+                           const weather_routing::native::MethodStop& methodStop = {},
+                           const std::function<void()>& onRepair = {}) {
+    using namespace weather_routing;
+    const auto selected = settings.EngineSettings.engine;
+    const auto family = EngineFamily(selected);
+    if (family != selected) {
+      auto originalSettings = settings;
+      originalSettings.EngineSettings.engine = family;
+      auto original = solveAdaptive(solveRequest, solveEnvironment, originalSettings,
+                                    methodStop, onRepair);
+      original.engineIdentity = settings.EngineSettings.EngineId();
+      return original;
+    }
+
+    auto regular = solveAdaptive(solveRequest, solveEnvironment, settings, methodStop, onRepair);
+    if (!HasCoastalRecovery(selected) || settings.chart_safety_scout_preview ||
+        settings.TimeMode == RouteMapConfiguration::ROUTE_BY_ARRIVAL_TIME ||
+        !settings.DetectLand || !settings.shoreline_dataset ||
+        solveRequest.cancellation.cancelled())
+      return regular;
+
+    const auto title = wxGetTranslation(weather_routing::EngineTitle(selected));
+    overlay.SetModernNativeProgress({wr::RoutingProgressStage::Preflight},
+                                    overlay.ModernProgressGeneration(), title);
+    const auto coast = std::make_shared<meridian_routing::ShorelineHints>(
+        settings.shoreline_dataset);
+    auto guidedRequest = solveRequest;
+    guidedRequest.cancellation = solveRequest.cancellation.bounded(
+        std::chrono::steady_clock::now() + std::chrono::seconds{90}, {});
+    guidedRequest.departureGuide =
+        corridor_routing::BuildDepartureGuide(guidedRequest, coast.get());
+    if (!guidedRequest.departureGuide &&
+        (weather_routing::native::AcceptedRoute(regular) ||
+         !corridor_routing::BlockedCoastalDeparture(guidedRequest, coast.get())))
+      return regular;
+    if (onRepair && !weather_routing::native::AcceptedRoute(regular)) onRepair();
+    if (selected != weather_routing::RoutingEngine::Atlas) {
+      guidedRequest.options.timeStep = std::clamp(
+          guidedRequest.options.timeStep, wr::Duration{900}, wr::Duration{3600});
+    }
+    guidedRequest.progress =
+        [&overlay, generation = overlay.ModernProgressGeneration(), title](const auto& progress) {
+          overlay.SetModernNativeProgress(progress, generation, title);
+        };
+    auto coastal = corridor_routing::CoastalIncumbent(guidedRequest, solveEnvironment, coast);
+    const bool coastalAccepted = AcceptAdaptiveGeometry(settings, guidedRequest, coastal);
+    auto guided = std::move(coastal);
+    if (selected != weather_routing::RoutingEngine::Quick2 &&
+        !guidedRequest.cancellation.cancelled()) {
+      // Preserve the validated sailing candidate if refinement exhausts
+      // its time or its own search allowance.
+      auto refinement = guidedRequest;
+      if (coastalAccepted)
+        refinement.cancellation = guidedRequest.cancellation.bounded(
+            std::chrono::steady_clock::now() + std::chrono::seconds{12}, {});
+      auto refined = solveSingleImplementation(
+          refinement, solveEnvironment, settings, coastalAccepted ? &guided : nullptr);
+      const auto refinedStatus = wr::toString(refined.status);
+      if (AcceptAdaptiveGeometry(settings, guidedRequest, refined) &&
+          corridor_routing::PreferGuidedDeparture(refined, guided)) {
+        guided = std::move(refined);
+      } else if (!coastalAccepted) {
+        guided = std::move(refined);
+      } else {
+        guided.diagnostics.stageStopReasons.push_back(
+            "Kept the coastal " + guided.engineIdentity +
+            " incumbent after refinement (" + refinedStatus + ")");
+      }
+    }
+    AcceptAdaptiveGeometry(settings, solveRequest, regular);
+    const bool improved = !solveRequest.cancellation.cancelled() &&
+        corridor_routing::PreferGuidedDeparture(guided, regular);
+    overlay.AppendDiagnosticContext(wxString::Format(
+        "\n%s coastal search %s. Original engine %s. Coastal attempt %s (%s). Generated states %llu / %llu.",
+        title, improved ? _("selected") : _("kept original result"),
+        wxString::FromUTF8(wr::toString(regular.status).c_str()),
+        wxString::FromUTF8(wr::toString(guided.status).c_str()),
+        wxString::FromUTF8(guided.engineIdentity.c_str()),
+        static_cast<unsigned long long>(regular.diagnostics.generatedStates),
+        static_cast<unsigned long long>(guided.diagnostics.generatedStates)));
+    if (!improved) return regular;
+    guided.engineIdentity = settings.EngineSettings.EngineId();
+    if (guided.searchVariant != "coastal-quick2-incumbent" &&
+        guided.searchVariant != "coastal-corridor-incumbent")
+      guided.searchVariant = "connected-water-departure";
+    weather_routing::UseValidatedSourceReporting(guided);
+    return guided;
+  };
   auto solve = [&](const wr::RoutingRequest& solveRequest,
                    const wr::RoutingEnvironment& solveEnvironment) {
     if (!weather_routing::IsCombinedEngine(configuration.EngineSettings.engine))
-      return solveAdaptive(solveRequest, solveEnvironment, configuration);
+      return solveSelected(solveRequest, solveEnvironment, configuration);
     using namespace weather_routing::native;
     using weather_routing::RoutingEngine;
     // Sharing is limited to the methods for this one departure/service
@@ -2085,8 +2181,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
                                 .route(candidateRequest, candidateEnvironment)
                                 .route;
         else
-          candidateResult = solveAdaptive(candidateRequest, candidateEnvironment,
-                                        candidateConfiguration, methodStop, onRepair);
+          candidateResult = solveSelected(candidateRequest, candidateEnvironment,
+                                          candidateConfiguration, methodStop, onRepair);
         weather_routing::UseValidatedSourceReporting(candidateResult);
         {
         std::lock_guard<std::mutex> lock(sequenceMetadata);
@@ -2583,10 +2679,11 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
                 progress, generation,
                 wxString::Format(_("First valid route secured; comfort alternatives")));
           };
+          const auto family = weather_routing::EngineFamily(c.EngineSettings.engine);
           auto solver = [&](const wr::RoutingRequest& r, const wr::RoutingEnvironment& e,
                             bool directed) {
             std::vector<wr::RoutingResult> results;
-            if (c.EngineSettings.engine == weather_routing::RoutingEngine::Atlas ||
+            if (family == weather_routing::RoutingEngine::Atlas ||
                 base.result->engineIdentity == "atlas") {
               atlas_routing::Options limits;
               if(AtlasUsesGeographyHints() && c.DetectLand && c.chart_safety_runtime_enforced && c.shoreline_dataset)
@@ -2594,16 +2691,16 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
               limits.maximumEdgeAttempts = std::min<std::uint64_t>(limits.maximumEdgeAttempts, options.maximumGeneratedStates);
               limits.maximumWeatherQueries = options.maximumWeatherCalls;
               results.push_back(atlas_routing::Engine{}.route(r, e, limits).route);
-            } else if (c.EngineSettings.engine == weather_routing::RoutingEngine::Corridor) {
+            } else if (family == weather_routing::RoutingEngine::Corridor) {
               results.push_back(corridor_routing::search(r, e, corridorOptions(c, false)).route);
             } else if (base.result->engineIdentity == "alternative") {
               results.push_back(wr::AlternativeRoutingEngine{}.route(r, e).route);
-            } else if (c.EngineSettings.engine == weather_routing::RoutingEngine::Original) {
+            } else if (family == weather_routing::RoutingEngine::Original) {
               original_routing::Options limits;
               limits.maximumWeatherQueries = options.maximumWeatherCalls;
               limits.maximumValidatedCandidates = 24;
               results.push_back(original_routing::Engine{}.route(r, e, limits));
-            } else if (c.EngineSettings.engine == weather_routing::RoutingEngine::Quick2) {
+            } else if (family == weather_routing::RoutingEngine::Quick2) {
               quick2_routing::Options limits;
               limits.step = std::clamp(r.options.timeStep, wr::Duration{60}, wr::Duration{21600});
               limits.maximumProposals = options.maximumGeneratedStates;
@@ -2611,7 +2708,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
               if (directed) limits.objective = quick2_routing::Objective::Comfortable;
               limits.comfortWindOnly = options.windOnly;
               results.push_back(quick2_routing::Engine{}.route(r, e, limits).route);
-            } else if (c.EngineSettings.engine == weather_routing::RoutingEngine::Quick) {
+            } else if (family == weather_routing::RoutingEngine::Quick) {
               wr::QuickRoutingOptions limits;
               limits.memoryBudgetMiB = std::min(64, c.EngineSettings.quick.memoryBudgetMiB);
               limits.maximumGeneratedStates =
@@ -2641,8 +2738,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
           auto perEngine = options;
           perEngine.deadline = deadline;
           perEngine.nativeComfortLanes =
-              c.EngineSettings.engine == weather_routing::RoutingEngine::Quick ||
-              c.EngineSettings.engine == weather_routing::RoutingEngine::Quick2;
+              family == weather_routing::RoutingEngine::Quick ||
+              family == weather_routing::RoutingEngine::Quick2;
           perEngine.maximumGeneratedStates = options.maximumGeneratedStates - generatedUsed;
           perEngine.maximumWeatherCalls = options.maximumWeatherCalls - weatherUsed;
           perEngine.maximumAlternatives = 4 - totalAccepted;

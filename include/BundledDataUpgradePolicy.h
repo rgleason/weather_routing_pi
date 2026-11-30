@@ -30,6 +30,8 @@ inline bool CanSkipBundledDataUpdate(int installed, int major, int minor) {
   // Corridor extends routing choices while retaining installed data.
   if (major == 1 && minor == 45) return installed >= 138 && installed <= 144;
   if (major == 2 && minor == 12) return installed >= 205 && installed <= 211;
+  // Coastal engine recovery ships the same boats, polars and examples.
+  if (major == 1 && minor == 46) return installed >= 138 && installed <= 145;
   return installed >= 124 && installed <= 132 && major == 1 &&
          minor >= 25 && minor <= 33;
 }

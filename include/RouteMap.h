@@ -251,11 +251,11 @@ struct RouteMapConfiguration {
         IsQuick() ? QuickGribTimelineCacheMiB : MainGribTimelineCacheMiB;
   }
   int& FastGribTimelineCacheMiB() {
-    return IsOriginal() || EngineSettings.engine == weather_routing::RoutingEngine::Main
+    return IsOriginal() || weather_routing::EngineFamily(EngineSettings.engine) == weather_routing::RoutingEngine::Main
         ? EngineSettings.originalGribTimelineCacheMiB : QuickGribTimelineCacheMiB;
   }
   int FastGribTimelineCacheMiB() const {
-    return IsOriginal() || EngineSettings.engine == weather_routing::RoutingEngine::Main
+    return IsOriginal() || weather_routing::EngineFamily(EngineSettings.engine) == weather_routing::RoutingEngine::Main
         ? EngineSettings.originalGribTimelineCacheMiB : QuickGribTimelineCacheMiB;
   }
   int& FastShorelineResolution() {

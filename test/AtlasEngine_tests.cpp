@@ -70,6 +70,26 @@ TEST(AtlasEngine, AuthoritativeReplayCanRejectOtherwiseOpenWater) {
   EXPECT_TRUE(result.route.legs.empty());
 }
 
+TEST(AtlasEngine, ReplaysCoastalIncumbentWithTheActualLandProvider) {
+  auto f = quick2_fixtures::make("short");
+  const auto seed = quick2_routing::Engine{}.route(f.request, f.environment).route;
+  ASSERT_TRUE(seed.validation.passed);
+  atlas_routing::Options options;
+  options.coastalIncumbent = &seed;
+  options.improvementAttempts = 0;
+  auto result = atlas_routing::Engine{}.route(f.request, f.environment, options);
+  ASSERT_TRUE(result.route.validation.passed);
+  EXPECT_EQ(result.route.metrics.elapsed, seed.metrics.elapsed);
+  EXPECT_EQ(result.atlas.edgeAttempts, 0U);
+
+  const auto strict = std::make_shared<AtlasStrictReplay>();
+  f.environment.landAndBoundaries = strict;
+  result = atlas_routing::Engine{}.route(f.request, f.environment, options);
+  EXPECT_GT(strict->prepared, 0U);
+  EXPECT_FALSE(result.route.validation.passed);
+  EXPECT_TRUE(result.route.legs.empty());
+}
+
 TEST(AtlasEngine, RepeatedSolvePreservesArrivalGeometryAndWork) {
   auto f = quick2_fixtures::make("short");
   const auto a = atlas_routing::Engine{}.route(f.request, f.environment);

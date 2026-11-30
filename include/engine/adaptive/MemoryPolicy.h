@@ -13,7 +13,7 @@ inline int EstimatedWorkerMiB(const RoutingEngineSettings& settings) {
   const auto includes = [&](RoutingEngine e) {
     return IsCombinedEngine(settings.engine)
                ? (settings.SelectedEngines() & EngineBit(e)) != 0
-               : settings.engine == e;
+               : EngineFamily(settings.engine) == e;
   };
   if (includes(RoutingEngine::Original))
     search = std::max(search, settings.original.memoryBudgetMiB);

@@ -2,6 +2,7 @@
 #include "Quick2Fixtures.h"
 #include "../src/engine/corridor/ArrivalGuide.h"
 #include "../src/engine/corridor/ConnectedWaterGuide.h"
+#include "../src/engine/corridor/DepartureGuide.h"
 #include "engine/corridor/Engine.h"
 
 #include <gtest/gtest.h>
@@ -48,6 +49,16 @@ TEST(CorridorEngine, ConnectedWaterRecognisesAnExitAwayFromTheDestination) {
   EXPECT_LT(estimate({0, -.12}), estimate({0, .12}));
   EXPECT_GT(estimate(fixture.request.start),
             wr::distanceNm(fixture.request.start, fixture.request.destination));
+  const auto departure =
+      corridor_routing::BuildDepartureGuide(fixture.request, &land);
+  ASSERT_TRUE(departure);
+  const auto heading = departure->heading(fixture.request.start);
+  ASSERT_TRUE(heading);
+  EXPECT_LT(std::abs(wr::angularDifferenceDegrees(*heading, 270)), 20);
+  EXPECT_LT(departure->remainingNm({0, -.12}), departure->remainingNm({0, .12}));
+
+  fixture.request.destination = {0, -2.5};
+  EXPECT_FALSE(corridor_routing::BuildDepartureGuide(fixture.request, &land));
 }
 
 TEST(CorridorEngine, RecoveryPreservesAnAlreadyValidatedOffshoreRoute) {

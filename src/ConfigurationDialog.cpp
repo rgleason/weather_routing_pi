@@ -1531,7 +1531,8 @@ void ConfigurationDialog::OnAdaptiveSettings(wxCommandEvent&) {
 }
 
 void ConfigurationDialog::UpdateEngineControls() {
-  const auto engine = weather_routing::EngineFromSelection(m_cRoutingEngine->GetSelection());
+  const auto engine = weather_routing::EngineFamily(
+      weather_routing::EngineFromSelection(m_cRoutingEngine->GetSelection()));
   const bool combined = weather_routing::IsCombinedEngine(engine);
   const int climatology = m_cClimatologyType->GetSelection();
   [[maybe_unused]] const bool warningChanged = m_tCumulativeClimatologyWarning->Show(
@@ -1707,7 +1708,8 @@ void ConfigurationDialog::UpdateEngineControls() {
 
 void ConfigurationDialog::RefreshEnginePresetStatus() {
   wxString status;
-  const auto engine = weather_routing::EngineFromSelection(m_cRoutingEngine->GetSelection());
+  const auto engine = weather_routing::EngineFamily(
+      weather_routing::EngineFromSelection(m_cRoutingEngine->GetSelection()));
   const bool combined = weather_routing::IsCombinedEngine(engine);
   for (auto* route : m_WeatherRouting.CurrentRouteMaps(false)) {
     const auto config = route->GetConfiguration();
@@ -1735,7 +1737,8 @@ void ConfigurationDialog::RefreshEnginePresetStatus() {
 }
 
 void ConfigurationDialog::OnResetAdvanced(wxCommandEvent&) {
-  const auto engine = weather_routing::EngineFromSelection(m_cRoutingEngine->GetSelection());
+  const auto engine = weather_routing::EngineFamily(
+      weather_routing::EngineFromSelection(m_cRoutingEngine->GetSelection()));
   const bool combined = weather_routing::IsCombinedEngine(engine);
   if (m_bBlockUpdate || engine == weather_routing::RoutingEngine::Unsupported ||
       engine == weather_routing::RoutingEngine::Atlas ||

@@ -387,6 +387,14 @@ struct RoutingRequest {
   // constraint or acceptance criterion. The caller owns the archive.
   std::shared_ptr<PartialRouteArchive> partials;
 
+  // Advisory departure geometry for an experimental search. It orders
+  // candidates and supplies roadmap vertices before physical edge evaluation.
+  struct DepartureGuide {
+    std::function<double(GeoPoint)> remainingNm;
+    std::function<std::optional<double>(GeoPoint)> heading;
+    std::vector<GeoPoint> checkpoints;
+  };
+  std::shared_ptr<const DepartureGuide> departureGuide;
 };
 
 enum class RequiredUserAction {
@@ -414,7 +422,8 @@ enum class RoutingWarningCode {
   SearchPruned,
   SearchIncomplete,
   EnsembleMemberFailed,
-  CoastalEndpointLeeway
+  CoastalEndpointLeeway,
+  ProlongedLocalSailing
 };
 
 struct RoutingWarning {

@@ -206,14 +206,10 @@ bool LoadRoutingScenarioJson(const wxString& path,
     if (route.isMember("routingEngine")) {
       scenario.route.routingEngine = JsonString(route, "routingEngine");
       scenario.route.hasRoutingEngine = true;
-      if (scenario.route.routingEngine != "main" &&
-          scenario.route.routingEngine != "professional2" &&
-          scenario.route.routingEngine != "quick" &&
-          scenario.route.routingEngine != "original" && scenario.route.routingEngine != "auto" &&
-          scenario.route.routingEngine != "all" && scenario.route.routingEngine != "quick2" &&
-          scenario.route.routingEngine != "alternative" && scenario.route.routingEngine != "atlas" &&
-          scenario.route.routingEngine != "meridian" && scenario.route.routingEngine != "corridor") {
-        error = "routingEngine must be auto, original (Quick), quick2, quick (Standard), alternative, main (Professional), atlas, meridian, corridor, or all";
+      weather_routing::RoutingEngineSettings parsed;
+      parsed.SetEngineId(scenario.route.routingEngine.ToStdString());
+      if (parsed.engine == weather_routing::RoutingEngine::Unsupported) {
+        error = "Unknown routingEngine " + scenario.route.routingEngine;
         return false;
       }
     }

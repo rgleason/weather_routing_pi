@@ -984,6 +984,17 @@ CellKey stateCell(const RoutingRequest& request, const Node& node, double cellNm
           preserveContinuation && node.departureEgressActive};
 }
 
+double orderedDistance(const RoutingRequest& request, GeoPoint point) {
+  return request.departureGuide ? request.departureGuide->remainingNm(point)
+                                : distanceNm(point, request.destination);
+}
+
+double searchBearing(const RoutingRequest& request, GeoPoint point) {
+  if (request.departureGuide)
+    if (const auto heading = request.departureGuide->heading(point)) return *heading;
+  return initialBearingDegrees(point, request.destination);
+}
+
 std::vector<Node> pruneLayer(const RoutingRequest& request,
                              const RoutingEnvironment& environment,
                              std::vector<Node> candidates, unsigned labelCap,
@@ -1005,7 +1016,7 @@ std::vector<Node> pruneLayer(const RoutingRequest& request,
                               node.risk,
                               node.motorDuration.count(),
                               node.manoeuvres,
-                              distanceNm(node.position, request.destination),
+                              orderedDistance(request, node.position),
                               node.position.latitude,
                               node.position.longitude};
           };
@@ -1079,10 +1090,10 @@ std::vector<Node> pruneLayer(const RoutingRequest& request,
   }
   std::stable_sort(
       retained.begin(), retained.end(), [&](const Node& a, const Node& b) {
-        return std::tuple{distanceNm(a.position, request.destination),
+        return std::tuple{orderedDistance(request, a.position),
                           stateCost(request, a), a.position.latitude,
                           a.position.longitude, a.incomingHeading} <
-               std::tuple{distanceNm(b.position, request.destination),
+               std::tuple{orderedDistance(request, b.position),
                           stateCost(request, b), b.position.latitude,
                           b.position.longitude, b.incomingHeading};
       });
@@ -1136,10 +1147,10 @@ std::vector<Node> pruneLayer(const RoutingRequest& request,
     retained = std::move(balanced);
     std::stable_sort(
         retained.begin(), retained.end(), [&](const Node& a, const Node& b) {
-          return std::tuple{distanceNm(a.position, request.destination),
+          return std::tuple{orderedDistance(request, a.position),
                             stateCost(request, a), a.position.latitude,
                             a.position.longitude, a.incomingHeading} <
-                 std::tuple{distanceNm(b.position, request.destination),
+                 std::tuple{orderedDistance(request, b.position),
                             stateCost(request, b), b.position.latitude,
                             b.position.longitude, b.incomingHeading};
         });
@@ -1464,7 +1475,7 @@ SearchArtifacts forwardSearch(const RoutingRequest& request,
       order.reserve(candidates.size());
       for (std::size_t i = 0; i < candidates.size(); ++i) order.push_back(i);
       const auto rank = [&](std::size_t i) {
-        return std::tuple{distanceNm(candidates[i].position, request.destination),
+        return std::tuple{orderedDistance(request, candidates[i].position),
                           stateCost(request, candidates[i]), i};
       };
       const auto count = std::min<std::size_t>(64, order.size());
@@ -1552,7 +1563,7 @@ SearchArtifacts forwardSearch(const RoutingRequest& request,
       const Node& from = result.nodes[index];
       const std::size_t candidatesBefore = candidates.size();
       const double bearing =
-          initialBearingDegrees(from.position, request.destination);
+          searchBearing(request, from.position);
       std::optional<ResolvedEnvironment> fanWeather;
       const auto fanHeadings = headings(layerHeadingStep, bearing,
           request.options.adaptiveHeadings, request.options.refinedHeadingStepDegrees,
@@ -1711,12 +1722,10 @@ SearchArtifacts forwardSearch(const RoutingRequest& request,
         std::stable_sort(fringe.begin(), fringe.end(),
                          [&](const Node& a, const Node& b) {
                            return std::tuple{
-                                      distanceNm(a.position,
-                                                 request.destination),
+                                      orderedDistance(request, a.position),
                                       stateCost(request, a), a.predecessor} <
                                   std::tuple{
-                                      distanceNm(b.position,
-                                                 request.destination),
+                                      orderedDistance(request, b.position),
                                       stateCost(request, b), b.predecessor};
                          });
         if (context.sanity() && context.options.refillSafeFringe) {
@@ -1796,7 +1805,7 @@ SearchArtifacts forwardSearch(const RoutingRequest& request,
         if (generatedLimitReached) break;
         const Node& from = result.nodes[index];
         const double bearing =
-            initialBearingDegrees(from.position, request.destination);
+            searchBearing(request, from.position);
         std::optional<ResolvedEnvironment> fanWeather;
         for (double heading : headings(
                  request.options.refinedHeadingStepDegrees, bearing,
@@ -2670,7 +2679,7 @@ SearchArtifacts graphSearch(const RoutingRequest& request,
           distanceNm(result.nodes[index].position, request.destination) /
           request.options.heuristicMaximumSpeedKnots * 3600.0;
     open.push({cost + heuristic, cost,
-               distanceNm(result.nodes[index].position, request.destination),
+               orderedDistance(request, result.nodes[index].position),
                serial++, index});
   };
   GeoPoint closestExpanded = request.start;
@@ -2907,7 +2916,7 @@ SearchArtifacts graphSearch(const RoutingRequest& request,
       }
     }
     const double bearing =
-        initialBearingDegrees(from.position, request.destination);
+        searchBearing(request, from.position);
     Duration expansionStep =
         request.options.adaptiveTimeStep &&
                 remaining <= std::max(10.0, request.options.spatialCellNm * 5.0)

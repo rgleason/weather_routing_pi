@@ -18,7 +18,9 @@ from extract_timings import extract
 
 ENGINES = {'quick': 'original', 'quick2': 'quick2', 'alternative': 'alternative',
            'standard': 'quick', 'professional': 'main',
-           'auto': 'auto', 'all': 'all', 'atlas': 'atlas'}
+           'auto': 'auto', 'all': 'all', 'atlas': 'atlas',
+           'professional_old': 'professional_old', 'quick2_old': 'quick2_old',
+           'atlas_old': 'atlas_old'}
 
 
 def stop(process):
