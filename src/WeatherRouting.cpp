@@ -9446,10 +9446,16 @@ void WeatherRouting::AddRoutingPanel() {
 #ifndef __OCPN__ANDROID__
     // A floating pane can already be visible with only its caption showing.
     // Restore its height and retain its position and width.
-    if (pane.IsFloating() && pane.floating_size.y < minimumHeight) {
-      const int width = pane.floating_size.x > 0 ? pane.floating_size.x
-                                                 : defaultFloatingSize.x;
-      pane.FloatingSize(width, defaultFloatingSize.y);
+    wxSize& floatingSize =
+#if wxCHECK_VERSION(3, 3, 1)
+        pane.floating_client_size != wxDefaultSize ? pane.floating_client_size
+                                                   : pane.floating_size;
+#else
+        pane.floating_size;
+#endif
+    if (pane.IsFloating() && floatingSize.y < minimumHeight) {
+      if (floatingSize.x <= 0) floatingSize.x = defaultFloatingSize.x;
+      floatingSize.y = defaultFloatingSize.y;
       updateLayout = true;
     }
     // An older saved perspective can replace the dock's minimum size.

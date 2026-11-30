@@ -185,7 +185,17 @@ bool WeatherRouting::RunRouteLifecycleContract(RouteMapOverlay* route) {
   auto& pane = manager->GetPane(m_RoutingTablePanel);
   if (!pane.IsOk() || !pane.frame) return false;
   const wxSize defaultSize = pane.frame->GetSize();
-  pane.FloatingSize(defaultSize.x, pane.frame->FromDIP(260));
+#if wxCHECK_VERSION(3, 3, 1)
+  const int floatingWidth = pane.frame->GetClientSize().x;
+  const auto setFloatingHeight = [&](int height) {
+    pane.FloatingClientSize(floatingWidth, height);
+  };
+#else
+  const auto setFloatingHeight = [&](int height) {
+    pane.FloatingSize(defaultSize.x, height);
+  };
+#endif
+  setFloatingHeight(pane.frame->FromDIP(260));
   manager->Update();
   wxYield();
   const wxSize userSize = pane.frame->GetSize();
@@ -197,7 +207,7 @@ bool WeatherRouting::RunRouteLifecycleContract(RouteMapOverlay* route) {
   // Simulate a caption-only size retained by the docking manager.
   const wxPoint floatingPosition = pane.frame->GetPosition();
   const int captionHeight = pane.frame->FromDIP(35);
-  pane.FloatingSize(userSize.x, captionHeight);
+  setFloatingHeight(captionHeight);
   OnWeatherTable(tableEvent);
   wxYield();
   auto* grid = m_RoutingTablePanel->m_gridWeatherTable;
@@ -210,7 +220,7 @@ bool WeatherRouting::RunRouteLifecycleContract(RouteMapOverlay* route) {
 
   pane.Hide();
   manager->Update();
-  pane.FloatingSize(userSize.x, captionHeight);
+  setFloatingHeight(captionHeight);
   OnWeatherTable(tableEvent);
   wxYield();
   check(pane.IsShown() && pane.frame && pane.frame->GetSize().y > userSize.y,
