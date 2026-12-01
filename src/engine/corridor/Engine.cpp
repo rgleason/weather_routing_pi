@@ -881,40 +881,24 @@ SearchResult searchBase(const wr::RoutingRequest& request,
     return recoverCoastal(request, environment, options, started, std::move(selected));
   return std::move(selected);
 }
-}  // namespace
-
-SearchResult search(const wr::RoutingRequest& request,
-                    const wr::RoutingEnvironment& environment,
-                    const Options& options) {
-  const auto started = Clock::now();
-  auto incumbent = searchBase(request, environment, options);
-  if (recoverArrival(request, environment, options, started, incumbent)) return incumbent;
-  if (!incumbent.route.validation.passed) {
-    recoverConnectedWater(request, environment, options, started, incumbent);
-    return incumbent;
-  }
-  // Keep the existing policy on short passages. This experiment compares
-  // additional searching on offshore-scale routes that already have an arrival.
-  if (!options.exploreWeatherCorridors || !incumbent.route.validation.passed ||
-      request.cancellation.cancelled() ||
-      wr::distanceNm(request.start, request.destination) < 180.)
-    return incumbent;
-
+SearchResult refineWeather(const wr::RoutingRequest& request,
+                           const wr::RoutingEnvironment& environment,
+                           const Options& options, SearchResult incumbent,
+                           WeatherGuideSide side, std::chrono::milliseconds timeBudget) {
   const auto passage = incumbent.route.metrics.elapsed;
   auto followup = request;
   const auto& spent = incumbent.route.diagnostics;
-  if (passage <= wr::Duration{1} ||
+  if (request.cancellation.cancelled() || passage <= wr::Duration{1} ||
       spent.generatedStates >= request.limits.maximumGeneratedStates ||
       spent.validationSamples >= request.limits.maximumValidationSamples)
     return incumbent;
   followup.limits.maximumGeneratedStates -= spent.generatedStates;
   followup.limits.maximumValidationSamples -= spent.validationSamples;
   followup.limits.maximumRouteDuration = passage - wr::Duration{1};
-  followup.cancellation = request.cancellation.bounded(
-      Clock::now() + std::chrono::milliseconds{700}, {});
+  followup.cancellation = request.cancellation.bounded(Clock::now() + timeBudget, {});
   const auto* hints = options.geography ? options.geography.get() : environment.landAndBoundaries.get();
-  WeatherGuide guide(followup, environment, incumbent.route, hints);
-  incumbent.weatherGuideSamples = guide.samples();
+  WeatherGuide guide(followup, environment, incumbent.route, hints, side);
+  incumbent.weatherGuideSamples += guide.samples();
   incumbent.incumbentPassage = passage;
   if (!guide.available()) return incumbent;
   auto weatherOptions = options;
@@ -930,7 +914,7 @@ SearchResult search(const wr::RoutingRequest& request,
   selected.firstValidSeconds = incumbent.firstValidSeconds;
   selected.firstPassage = incumbent.firstPassage;
   selected.incumbentPassage = passage;
-  selected.weatherGuideSamples = guide.samples();
+  selected.weatherGuideSamples = incumbent.weatherGuideSamples;
   selected.weatherGuideAvailable = true;
   selected.weatherGuideImproved = improved;
   selected.weatherGuideSeparationNm = guide.separationNm();
@@ -940,5 +924,34 @@ SearchResult search(const wr::RoutingRequest& request,
       ? "Forecast-guided search returned a faster validated arrival"
       : "Forecast-guided search retained the validated incumbent");
   return std::move(selected);
+}
+}  // namespace
+
+SearchResult search(const wr::RoutingRequest& request,
+                    const wr::RoutingEnvironment& environment,
+                    const Options& options) {
+  const auto started = Clock::now();
+  auto incumbent = searchBase(request, environment, options);
+  if (recoverArrival(request, environment, options, started, incumbent)) return incumbent;
+  if (!incumbent.route.validation.passed) {
+    recoverConnectedWater(request, environment, options, started, incumbent);
+    return incumbent;
+  }
+  if (!options.exploreWeatherCorridors ||
+      wr::distanceNm(request.start, request.destination) < 180.)
+    return incumbent;
+
+  // Keep the usual weather refinement as a baseline before checking the
+  // weather on either side. Each probe shares the remaining search allowance
+  // and can replace the incumbent only with a faster validated arrival.
+  auto best = refineWeather(request, environment, options, std::move(incumbent),
+                            WeatherGuideSide::Either, std::chrono::milliseconds{700});
+  const auto baselinePassage = best.route.metrics.elapsed;
+  constexpr auto sideBudget = std::chrono::seconds{90};
+  for (const auto side : {WeatherGuideSide::Port, WeatherGuideSide::Starboard})
+    best = refineWeather(request, environment, options, std::move(best), side, sideBudget);
+  best.incumbentPassage = baselinePassage;
+  best.weatherGuideImproved = best.route.metrics.elapsed < baselinePassage;
+  return best;
 }
 }  // namespace corridor_routing

@@ -11,6 +11,8 @@
 namespace corridor_routing {
 namespace wr = supercpn::weather_routing;
 
+enum class WeatherGuideSide { Port = -1, Either = 0, Starboard = 1 };
+
 // The forecast estimate only orders proposals. It does not provide a route
 // segment, establish transit rights, or participate in arrival validation.
 class WeatherGuide {
@@ -81,7 +83,8 @@ class WeatherGuide {
 
 public:
   WeatherGuide(const wr::RoutingRequest& request, const wr::RoutingEnvironment& environment,
-               const wr::RoutingResult& incumbent, const wr::LandAndBoundaryProvider* land)
+               const wr::RoutingResult& incumbent, const wr::LandAndBoundaryProvider* land,
+               WeatherGuideSide side)
       : start_(request.start), bearing_(wr::initialBearingDegrees(start_, request.destination)),
         distance_(wr::distanceNm(start_, request.destination)),
         spacing_(std::clamp(distance_ * .045, 10., 75.)) {
@@ -118,9 +121,13 @@ public:
         for (int next = std::max(0, lane - 2); next <= std::min(lanes - 1, lane + 2); ++next) {
           if (request.cancellation.cancelled()) return;
           if (stage + 1 == stages && next != middle) continue;
-          if (stage + 1 == stages / 2 &&
-              std::abs((next - middle) * spacing_ - incumbentOffset) < spacing_ * .75)
-            continue;
+          if (stage + 1 == stages / 2) {
+            const auto separation = (next - middle) * spacing_ - incumbentOffset;
+            const auto directedSeparation = side == WeatherGuideSide::Either
+                ? std::abs(separation)
+                : static_cast<int>(side) * separation;
+            if (directedSeparation < spacing_ * .75) continue;
+          }
           const auto to = points[stage + 1][next];
           // The timed search handles both coastal approaches. The coarse
           // mesh cannot resolve departure egress or a headland at either end.

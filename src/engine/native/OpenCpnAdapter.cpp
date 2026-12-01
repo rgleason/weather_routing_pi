@@ -54,6 +54,7 @@
 #include "engine/native/WeatherCoverage.h"
 #include "engine/native/NearbyWaveHeight.h"
 #include "original_routing/Engine.h"
+#include "engine/native/Cowboy.h"
 #include "supercpn/weather_routing/AlternativeEngine.h"
 #include "supercpn/weather_routing/ArrivalPlanner.h"
 #include "supercpn/weather_routing/Engine.h"
@@ -754,7 +755,8 @@ private:
     bool estimated = false;
     double speed = PolarSpeedForRouting(configuration_.boat.Polars, index,
         twa, tws, &status,
-        configuration_.OptimizeTacking && !configuration_.IsOriginal(),
+        configuration_.OptimizeTacking && !configuration_.IsOriginal() &&
+            configuration_.EngineSettings.engine != weather_routing::RoutingEngine::Cowboy,
         &estimated);
     if (!std::isfinite(speed) || speed <= 0.0) return result;
     if (configuration_.UseMotor && speed < configuration_.MotorSpeedThreshold) {
@@ -1539,6 +1541,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
                          const wr::RoutingEnvironment& solveEnvironment,
                          const RouteMapConfiguration& selectedConfiguration,
                          const wr::RoutingResult* coastalIncumbent = nullptr) {
+    if (selectedConfiguration.EngineSettings.engine == weather_routing::RoutingEngine::Cowboy)
+      return weather_routing::native::RouteCowboy(solveRequest, solveEnvironment, selectedConfiguration);
     if (selectedConfiguration.EngineSettings.engine == weather_routing::RoutingEngine::Corridor) {
       auto labeled = solveRequest;
       labeled.progress = [&overlay, generation = overlay.ModernProgressGeneration()](const auto& progress) {
@@ -2255,7 +2259,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
                                SequenceEngine::Quick, SequenceEngine::Corridor,
                                SequenceEngine::Alternative, SequenceEngine::Atlas,
                                SequenceEngine::Meridian,
-                               SequenceEngine::Main}) {
+                               SequenceEngine::Main, SequenceEngine::Cowboy}) {
         if (!(configuration.EngineSettings.SelectedEngines() &
               weather_routing::EngineBit(weather_routing::native::SequenceRoutingEngine(engine))))
           continue;

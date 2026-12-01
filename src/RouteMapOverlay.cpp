@@ -227,6 +227,14 @@ bool RouteMapOverlay::Start(wxString& error) {
     return false;
   }
   const bool native = ModernNativeRouteEnabled(configuration);
+  const auto& engineSettings = configuration.EngineSettings;
+  const bool cowboySelected = engineSettings.engine == weather_routing::RoutingEngine::Cowboy ||
+      (weather_routing::IsCombinedEngine(engineSettings.engine) &&
+       (engineSettings.SelectedEngines() & weather_routing::EngineBit(weather_routing::RoutingEngine::Cowboy)));
+  if (!native && cowboySelected) {
+    error = _("Cowboy requires native routing. Select Most Likely or Average climatology, or use GRIB wind.");
+    return false;
+  }
   if (!native && !cumulativeRoute) {
     error = _("The selected engine cannot analyse an existing route or use cumulative climatology. Review the routing mode and data-source settings.");
     return false;

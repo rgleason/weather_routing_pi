@@ -3,6 +3,7 @@
 #include "../src/engine/corridor/ArrivalGuide.h"
 #include "../src/engine/corridor/ConnectedWaterGuide.h"
 #include "../src/engine/corridor/DepartureGuide.h"
+#include "../src/engine/corridor/WeatherGuide.h"
 #include "engine/corridor/Engine.h"
 
 #include <gtest/gtest.h>
@@ -68,6 +69,7 @@ TEST(CorridorEngine, RecoveryPreservesAnAlreadyValidatedOffshoreRoute) {
   const auto baseline = corridor_routing::search(fixture.request, fixture.environment, options);
   options.recoverCoastal = true;
   options.recoverPassage = true;
+  options.exploreWeatherCorridors = true;
   const auto result = corridor_routing::search(fixture.request, fixture.environment, options);
   ASSERT_TRUE(baseline.route.validation.passed);
   ASSERT_TRUE(result.route.validation.passed);
@@ -81,6 +83,29 @@ TEST(CorridorEngine, RecoveryPreservesAnAlreadyValidatedOffshoreRoute) {
               before.endTime.time_since_epoch().count());
   }
   EXPECT_EQ(result.route.diagnostics.generatedStates, baseline.route.diagnostics.generatedStates);
+  EXPECT_EQ(result.weatherGuideSamples, 0U);
+}
+
+TEST(CorridorEngine, OffshoreForecastGuidesExploreOppositeSides) {
+  auto fixture = quick2_fixtures::make("open");
+  fixture.request.start = {0., 0.};
+  fixture.request.destination = {0., 4.};
+  wr::RoutingResult incumbent;
+  incumbent.legs.emplace_back();
+  incumbent.legs.back().end = {0., 2.};
+
+  using corridor_routing::WeatherGuide;
+  using corridor_routing::WeatherGuideSide;
+  const WeatherGuide port(fixture.request, fixture.environment, incumbent, nullptr,
+                         WeatherGuideSide::Port);
+  const WeatherGuide starboard(fixture.request, fixture.environment, incumbent, nullptr,
+                              WeatherGuideSide::Starboard);
+  ASSERT_TRUE(port.available());
+  ASSERT_TRUE(starboard.available());
+  const auto north = wr::destinationPoint(incumbent.legs.back().end, 0., 15.);
+  const auto south = wr::destinationPoint(incumbent.legs.back().end, 180., 15.);
+  EXPECT_LT(port.costs(north).second, port.costs(south).second);
+  EXPECT_LT(starboard.costs(south).second, starboard.costs(north).second);
 }
 
 TEST(CorridorEngine, ValidatedTracksEndAtTheRequestedDestination) {
