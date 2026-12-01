@@ -859,7 +859,7 @@ bool ConstraintChecker::CheckMaxCourseAngleConstraint(
 }
 
 bool ConstraintChecker::CheckMaxDivertedCourse(
-    RouteMapConfiguration& configuration, double dlat, double dlon) {
+    const RouteMapConfiguration& configuration, double dlat, double dlon) {
   if (configuration.MaxDivertedCourse < 180) {
     double bearing, dist;
     double bearing1, dist1;

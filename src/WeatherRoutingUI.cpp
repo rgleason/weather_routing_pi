@@ -1964,6 +1964,8 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
       _("Unchecked engines are skipped. Auto stops at the first accepted validated complete route. Engines run in the displayed order. All compares every selected engine. Select at least one engine per mode."));
   membershipHelp->Wrap(430);
   engineSettingsBox->Add(membershipHelp, 0, wxALL | wxEXPAND, 5);
+  m_sizerPassageDuration = new wxBoxSizer(wxHORIZONTAL);
+  engineSettingsBox->Add(m_sizerPassageDuration, 0, wxALL | wxEXPAND, 5);
   engineSettingsBox->Add(new wxStaticText(engineSettingsBox->GetStaticBox(), wxID_ANY,
       _("Fastest / Comfort extra-search limits")), 0, wxALL, 5);
   auto* comfortControls = new wxFlexGridSizer(0, 2, 4, 6);

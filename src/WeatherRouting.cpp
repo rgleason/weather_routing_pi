@@ -13276,6 +13276,10 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
       configuration.DeltaTime, configuration.ByDegrees,
       configuration.WindStrength * 100.0, configuration.MaxTrueWindKnots,
       configuration.MaxApparentWindKnots, configuration.MaxSwellMeters);
+  setupDiagnostics.context += wxString::Format(
+      _("\nMax Diverted Course: %.0f degrees; Max Course Angle: %.0f degrees; Max Search Angle: %.0f degrees"),
+      configuration.MaxDivertedCourse, configuration.MaxCourseAngle,
+      configuration.MaxSearchAngle);
   setupDiagnostics.context += "\n" + wxString(wxVERSION_STRING);
   if (routeByArrival)
     setupDiagnostics.context += "\n" + _("Planned arrival: ") +
