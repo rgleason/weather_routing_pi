@@ -118,6 +118,8 @@ weather_routing_engine::RoutingCandidateResult CandidateFromRoute(
     report.shoreline = retained.configuration.shoreline_description;
     report.shorelineResolution = retained.configuration.EffectiveShorelineResolution();
     report.elapsedSeconds = retained.result->metrics.elapsed.count();
+    report.motorSeconds = (retained.result->metrics.motorOnlyTime +
+                           retained.result->metrics.motorSailingTime).count();
     report.distanceNm = retained.result->metrics.distanceNm;
     report.processingMilliseconds = retained.processingMilliseconds;
     report.comfort = retained.comfort;

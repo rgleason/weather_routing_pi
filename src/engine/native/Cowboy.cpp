@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <vector>
 #include <wx/wx.h>
 
@@ -42,6 +44,30 @@ wr::GeoPoint point(double lat, double lon) {
 
 wr::TimePoint timePoint(const wxDateTime& time) {
   return wr::TimePoint{wr::Duration{time.GetTicks()}};
+}
+
+std::optional<wr::internal::MotionState> motionStateAt(
+    const Position& position, wr::TimePoint time) {
+  const auto location = point(position.lat, position.lon);
+  if (position.incomingMotion) {
+    const auto& state = position.incomingMotion->state;
+    // Merging contours can introduce synthetic points. Only expand a state
+    // whose recorded sailing or motoring leg actually reached this point.
+    if (state.time == time && wr::distanceNm(state.position, location) < 1e-6)
+      return state;
+    return {};
+  }
+  const auto& request = context->request;
+  if (position.parent || time != request.departure ||
+      wr::distanceNm(location, request.start) >= 1e-6)
+    return {};
+  wr::internal::MotionState state;
+  state.position = request.start;
+  state.time = request.departure;
+  const auto& land = context->environment.landAndBoundaries;
+  state.departureEgressActive = land && request.constraints.landSafetyMarginNm > 0 &&
+      land->distanceToForbiddenNm(state.position) < request.constraints.landSafetyMarginNm;
+  return state;
 }
 
 bool readWeather(int setting, const wxDateTime& time, double lat, double lon,
@@ -117,6 +143,38 @@ void PositionCreated() {
 
 void PositionDestroyed() { --context->livePositions; }
 
+bool AllowMotorHeadings(const Position& position, const RouteMapConfiguration& cfg) {
+  if (context->stopped() || cfg.MotorDegreeSteps.size() == cfg.DegreeSteps.size()) return false;
+  const auto from = motionStateAt(position, timePoint(cfg.time));
+  if (!from) return false;
+  const auto sample = wr::internal::resolveEnvironment(
+      context->request, context->environment, from->position, from->time);
+  ++context->diagnostics.weatherSamples;
+  const double outsideAngle = context->request.constraints.minimumTrueWindAngleDegrees > 0 ? 0 : 180;
+  return sample.failureStatus == wr::RoutingStatus::Complete &&
+      wr::sailingAngleAllowed(context->request, *context->environment.performance,
+          from->position, from->time, wr::vectorMagnitudeKnots(sample.snapshot.wind.velocity),
+          outsideAngle, sample.snapshot.waves, wr::PropulsionMode::Motor,
+          wr::ProfileRole::MotorOnly);
+}
+
+std::shared_ptr<const CheckedMotion> CheckContourMotion(
+    const Position& position, const RouteMapConfiguration& cfg, double heading) {
+  if (context->stopped()) return {};
+  const auto from = motionStateAt(position, timePoint(cfg.time));
+  if (!from) return {};
+  const auto step = timePoint(cfg.time + wxTimeSpan(0, 0, cfg.UsedDeltaTime)) - from->time;
+  auto motions = wr::internal::checkedMotion(context->request, context->environment,
+      *context->environment.performance, *from, wr::normalizeHeading(heading),
+      step, std::chrono::minutes{5}, context->diagnostics, nullptr);
+  const auto best = std::max_element(motions.begin(), motions.end(), [&](const auto& a, const auto& b) {
+    return wr::distanceNm(from->position, a.state.position) <
+           wr::distanceNm(from->position, b.state.position);
+  });
+  if (best == motions.end()) return {};
+  return std::make_shared<CheckedMotion>(std::move(*best));
+}
+
 }  // namespace cowboy_legacy
 
 namespace weather_routing::native {
@@ -129,9 +187,70 @@ constexpr double kArrivalToleranceNm = 0.01;
 
 wr::RoutingResult failure(wr::RoutingResult result, wr::RoutingStatus status,
                           std::string reason) {
+  result.legs.clear();
+  result.validation.passed = false;
   result.status = status;
   result.message = std::move(reason);
   return result;
+}
+
+bool checkPoweredArrival(const cowboy_legacy::IsoChron& contour,
+                         cowboy_legacy::ProposalContext& context,
+                         wr::RoutingResult& result) {
+  const auto time = timePoint(contour.time);
+  const auto window = std::max(wr::Duration{std::chrono::hours{2}},
+      timePoint(contour.time + wxTimeSpan(0, 0, contour.delta)) - time);
+  const double range = std::max(15.0, context.request.vessel.propulsion.configuredMotorSpeedKnots *
+      (window.count() / 3600.0));
+  struct Approach {
+    const cowboy_legacy::Position* position;
+    double distance;
+  };
+  std::vector<Approach> nearest;
+  auto collect = [&](auto&& self, const cowboy_legacy::IsoRouteList& routes) -> void {
+    for (const auto* route : routes) {
+      const auto* first = route->skippoints->point;
+      const auto* position = first;
+      do {
+        if (context.stopped()) return;
+        const auto location = point(position->lat, position->lon);
+        const double distance = wr::distanceNm(location, context.request.destination);
+        if (distance <= range && cowboy_legacy::motionStateAt(*position, time))
+          nearest.push_back({position, distance});
+        position = position->next;
+      } while (position != first);
+      self(self, route->children);
+    }
+  };
+  collect(collect, contour.routes);
+  constexpr std::size_t maximumApproaches = 4;
+  const auto last = nearest.begin() + std::min(nearest.size(), maximumApproaches);
+  std::partial_sort(nearest.begin(), last, nearest.end(),
+                    [](const Approach& a, const Approach& b) { return a.distance < b.distance; });
+  auto strict = context.request;
+  strict.options.destinationToleranceNm = kArrivalToleranceNm;
+  for (auto candidate = nearest.begin(); candidate != last; ++candidate) {
+    if (!cowboy_legacy::AdmitProposal()) break;
+    const auto from = cowboy_legacy::motionStateAt(*candidate->position, time);
+    if (!from) continue;
+    auto finish = wr::internal::checkedConnection(context.request, context.environment,
+        *context.environment.performance, *from, window, context.diagnostics);
+    if (!finish || !context.request.withinPassageTime(finish->state.time) ||
+        (!result.legs.empty() && finish->state.time >= result.legs.back().endTime))
+      continue;
+    std::vector<wr::RouteLeg> legs;
+    legs.push_back(std::move(finish->leg));
+    for (auto* node = candidate->position; node && node->incomingMotion; node = node->parent)
+      legs.push_back(node->incomingMotion->leg);
+    std::reverse(legs.begin(), legs.end());
+    auto validation = wr::RouteValidator{}.validate(strict, context.environment,
+        *context.environment.performance, legs, &context.diagnostics);
+    if (validation.passed) {
+      result.legs = std::move(legs);
+      result.validation = std::move(validation);
+    }
+  }
+  return result.validation.passed;
 }
 
 }  // namespace
@@ -144,9 +263,9 @@ wr::RoutingResult RouteCowboy(const wr::RoutingRequest& request,
   result.engineIdentity = "cowboy";
   if (!environment.performance || selected.boat.Polars.empty())
     return failure(std::move(result), wr::RoutingStatus::InvalidPolar, "Cowboy requires a sailing polar");
-  if (request.vessel.propulsion.allowMotor || request.options.allowWaiting)
+  if (request.options.allowWaiting)
     return failure(std::move(result), wr::RoutingStatus::InvalidVesselConfiguration,
-                   "Cowboy supports sailing with motoring and anchoring disabled");
+                   "Cowboy requires anchoring to be disabled");
   if (request.cancellation.cancelled())
     return failure(std::move(result), wr::RoutingStatus::Cancelled, "Cowboy cancelled");
 
@@ -185,6 +304,7 @@ wr::RoutingResult RouteCowboy(const wr::RoutingRequest& request,
   cfg.OptimizeTacking = selected.OptimizeTacking;
   cfg.InvertedRegions = false;
   cfg.Anchoring = false;
+  cfg.UseMotor = request.vessel.propulsion.allowMotor;
   cfg.FromDegree = request.constraints.minimumTrueWindAngleDegrees;
   cfg.ToDegree = request.constraints.maximumTrueWindAngleDegrees;
   cfg.ByDegrees = request.options.headingStepDegrees;
@@ -215,18 +335,38 @@ wr::RoutingResult RouteCowboy(const wr::RoutingRequest& request,
       request.progress({wr::RoutingProgressStage::ForwardIsochrone, 1, 1,
                         result.diagnostics.generatedStates, result.diagnostics.retainedStates,
                         result.diagnostics.landChecks});
+    if (cfg.UseMotor && !map.origin.empty() &&
+        checkPoweredArrival(*map.origin.back(), context, result))
+      break;
   }
   if (request.cancellation.cancelled())
     return failure(std::move(result), wr::RoutingStatus::Cancelled, "Cowboy cancelled");
+  if (cfg.UseMotor) {
+    if (!result.validation.passed && !context.stopped() && map.ReachedDestination() &&
+        map.origin.size() >= 2)
+      checkPoweredArrival(**std::prev(map.origin.end(), 2), context, result);
+    if (request.cancellation.cancelled())
+      return failure(std::move(result), wr::RoutingStatus::Cancelled, "Cowboy cancelled");
+    if (result.validation.passed) {
+      result.status = wr::RoutingStatus::Complete;
+      result.message = "Cowboy proposal passed independent chronological validation";
+      wr::internal::summariseRoute(result);
+      return result;
+    }
+  }
   if (context.stopped())
     return failure(std::move(result), wr::RoutingStatus::ResourceLimitReached,
                    "Cowboy search allowance reached");
   if (!map.ReachedDestination() || map.origin.size() < 2)
     return failure(std::move(result), wr::RoutingStatus::SearchIncomplete,
                    "Cowboy did not reach the destination");
+  if (cfg.UseMotor)
+    return failure(std::move(result), wr::RoutingStatus::SearchIncomplete,
+                   "Cowboy found no explicit connection to the destination");
 
   cfg = map.GetConfiguration();
   const auto* arrivalContour = *std::prev(map.origin.end(), 2);
+  std::vector<wr::RouteLeg> legs;
   cfg.time = arrivalContour->time;
   cfg.UsedDeltaTime = arrivalContour->delta;
   cfg.grib = arrivalContour->m_Grib;
@@ -246,7 +386,6 @@ wr::RoutingResult RouteCowboy(const wr::RoutingRequest& request,
   for (auto leg = parent; leg; leg = leg->parent) chain.push_back(leg);
   std::reverse(chain.begin(), chain.end());
   auto contour = map.origin.begin();
-  std::vector<wr::RouteLeg> legs;
   auto append = [&](wr::GeoPoint start, wr::GeoPoint end, wr::TimePoint begin,
                     wr::TimePoint finish, double heading, int sailPlan,
                     bool tacked, bool gybed) {

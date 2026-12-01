@@ -151,6 +151,7 @@ bool RouteMapConfiguration::Update() {
                    nullptr);
 
   DegreeSteps.clear();
+  MotorDegreeSteps.clear();
   if (RouteGUID.IsEmpty()) {
     // ensure validity
     FromDegree = wxMax(wxMin(FromDegree, 180), 0);
@@ -161,6 +162,14 @@ bool RouteMapConfiguration::Update() {
     for (double step = FromDegree; step <= ToDegree; step += ByDegrees) {
       DegreeSteps.push_back(step);
       if (step > 0 && step < 180) DegreeSteps.push_back(360 - step);
+    }
+    if (UseMotor) {
+      MotorDegreeSteps = DegreeSteps;
+      for (double step = 0; step < 360; step += ByDegrees) {
+        const double angle = std::min(step, 360 - step);
+        if (angle < FromDegree || angle > ToDegree) MotorDegreeSteps.push_back(step);
+      }
+      MotorDegreeSteps.sort();
     }
   } else {
     DegreeSteps.push_back(0.);

@@ -1707,7 +1707,7 @@ void ConfigurationDialog::UpdateEngineControls() {
       : corridor
       ? _("Corridor: tries different coastal approaches and can refine an offshore route using the forecast. In Auto and All it runs after Standard when selected.")
       : cowboy
-      ? _("Cowboy: experimental contour search. Returns a route after independent replay and an explicit arrival. Requires motoring and anchoring to be disabled.")
+      ? _("Cowboy: experimental contour search. Uses the passage motoring settings and independently validates arrival. Requires anchoring to be disabled.")
       : engine == weather_routing::RoutingEngine::Quick2
       ? _("Advanced selection: Quick2 CPU frontier. Bounded search may miss routes or return detours. Auto stops when it supplies the first validated route.")
       : engine == weather_routing::RoutingEngine::Alternative
