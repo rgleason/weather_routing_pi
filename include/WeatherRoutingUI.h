@@ -465,6 +465,7 @@ protected:
   wxComboBox* m_cEnd;
   wxChoice* m_cRoutingEngine;
   wxChoice* m_cBasicRoutingMode;
+  wxBoxSizer* m_sizerPassageDuration;
   std::array<wxCheckBox*, weather_routing::kSequenceEngines.size()> m_cbAutoEngines{}, m_cbAllEngines{};
   wxStaticText* m_tRoutingEngineDescription;
   wxChoice* m_cEnginePreset;

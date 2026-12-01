@@ -296,10 +296,10 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
   adaptiveSizer->Add(m_cbAutomaticAdaptiveSettings, 0, wxEXPAND | wxALL, 4);
   m_cbAutomaticAdaptiveSettings->Bind(wxEVT_CHECKBOX,
       &ConfigurationDialog::OnAdaptiveSettings, this);
-  auto* duration = new wxBoxSizer(wxHORIZONTAL);
-  m_cbLimitPassageDuration = new wxCheckBox(m_pAdvanced, wxID_ANY,
+  auto* engineSettingsBox = m_cRoutingEngine->GetParent();
+  m_cbLimitPassageDuration = new wxCheckBox(engineSettingsBox, wxID_ANY,
       _("Limit passage duration"), wxDefaultPosition, wxDefaultSize, wxCHK_3STATE);
-  m_sPassageDurationDays = new wxSpinCtrl(m_pAdvanced, wxID_ANY,
+  m_sPassageDurationDays = new wxSpinCtrl(engineSettingsBox, wxID_ANY,
       wxEmptyString, wxDefaultPosition, wxDefaultSize, wxSP_ARROW_KEYS, 1,
       RouteMapConfiguration::kMaximumPassageDurationDays,
       RouteMapConfiguration::kDefaultPassageDurationDays);
@@ -307,11 +307,13 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
       _("Stop extending the route after this many simulated days from departure."));
   m_sPassageDurationDays->SetToolTip(_("Maximum simulated days from departure"));
   m_sPassageDurationDays->Disable();
-  duration->Add(m_cbLimitPassageDuration, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
-  duration->Add(m_sPassageDurationDays, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
-  duration->Add(new wxStaticText(m_pAdvanced, wxID_ANY, _("days")),
-                0, wxALIGN_CENTER_VERTICAL);
-  m_pAdvanced->GetSizer()->Insert(0, duration, 0, wxEXPAND | wxALL, 6);
+  m_sizerPassageDuration->Add(m_cbLimitPassageDuration, 0,
+                            wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+  m_sizerPassageDuration->Add(m_sPassageDurationDays, 0,
+                            wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+  m_sizerPassageDuration->Add(
+      new wxStaticText(engineSettingsBox, wxID_ANY, _("days")),
+      0, wxALIGN_CENTER_VERTICAL);
   m_cbLimitPassageDuration->Bind(wxEVT_CHECKBOX,
       [this](wxCommandEvent& event) { HandleEngineEdit(event.GetEventObject()); });
   m_sPassageDurationDays->Bind(wxEVT_SPINCTRL,
@@ -2348,8 +2350,12 @@ bool ConfigurationDialog::RunEngineHostContract() {
             (routes.front()->GetConfiguration().EngineSettings.autoEngines & 32U) &&
             !m_sByDegrees->IsEnabled() && !m_sTimeStepHours->IsEnabled();
 
-  bool durationPassed = !m_cbLimitPassageDuration->IsChecked() &&
-                        !m_sPassageDurationDays->IsEnabled();
+  auto* durationRow = m_cbLimitPassageDuration->GetContainingSizer();
+  bool durationPassed =
+      m_cRoutingEngine->GetContainingSizer()->GetItem(durationRow) != nullptr &&
+      m_cbLimitPassageDuration->GetParent() == m_cRoutingEngine->GetParent() &&
+      !m_cbLimitPassageDuration->IsChecked() &&
+      !m_sPassageDurationDays->IsEnabled();
   tick(m_cbLimitPassageDuration, true);
   m_sPassageDurationDays->SetValue(42);
   wxSpinEvent durationEdit(wxEVT_SPINCTRL, m_sPassageDurationDays->GetId());

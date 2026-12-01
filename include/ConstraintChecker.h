@@ -172,7 +172,7 @@ public:
    * @param dlon Destination longitude
    * @return true if constraint is met, false otherwise
    */
-  static bool CheckMaxDivertedCourse(RouteMapConfiguration& configuration,
+  static bool CheckMaxDivertedCourse(const RouteMapConfiguration& configuration,
                                      double dlat, double dlon);
 
   /**

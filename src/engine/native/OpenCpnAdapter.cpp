@@ -3102,6 +3102,39 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       request.passageDurationLimit->reached.load(std::memory_order_relaxed))
     overlay.AddDiagnostic(weather_routing::PassageDurationLimitDiagnostic(
         configuration.PassageDurationDays));
+  const auto distance = wr::distanceNm(request.start, request.destination);
+  const auto closest = result.diagnostics.closestApproachNm;
+  if (!Complete(result.status) && result.status != wr::RoutingStatus::Cancelled &&
+      !request.cancellation.cancelled() &&
+      std::isfinite(closest) && distance > 20.0 && distance - closest < 2.0 &&
+      configuration.DetectLand && configuration.shoreline_dataset &&
+      configuration.MaxDivertedCourse < 180.0) {
+    // Diagnose a coastal departure trap without changing the search limits.
+    // Restrict the hint to routes which barely advanced towards the destination.
+    try {
+      const auto departure = wr::destinationPoint(
+          request.start, wr::initialBearingDegrees(request.start, request.destination), 20.);
+      meridian_routing::ShorelineHints shoreline(configuration.shoreline_dataset);
+      if (shoreline.segmentForbidden(request.start, departure, 0.0)) {
+        for (int bearing = 0; bearing < 360; bearing += 30) {
+          const auto exit = wr::destinationPoint(request.start, bearing, 20.);
+          if (ConstraintChecker::CheckMaxDivertedCourse(configuration, exit.latitude, exit.longitude) ||
+              shoreline.segmentForbidden(request.start, exit, configuration.SafetyMarginLand))
+            continue;
+          overlay.AddDiagnostic({"search.departure_course", weather_routing::DiagnosticSeverity::Warning,
+              _("The coast blocks the direct departure"),
+              wxString::Format(
+                  _("The selected shoreline shows a clear departure direction that the configured Max Diverted Course of %.0f degrees excludes."),
+                  configuration.MaxDivertedCourse),
+              _("Review Max Diverted Course in Configuration > Basic > Constraints when the route needs to sail away from the destination to clear land."),
+              {}, true});
+          break;
+        }
+      }
+    } catch (const weather_routing::ShorelineQueryError&) {
+      // Keep the original search diagnosis if the advisory shoreline query fails.
+    }
+  }
   overlay.InstallModernNativeResult(result);
   if (Complete(result.status) || result.status == wr::RoutingStatus::Cancelled ||
       request.cancellation.cancelled()) partialCandidates.clear();
