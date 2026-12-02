@@ -578,7 +578,8 @@ AlternativeRoutingResult AlternativeRoutingEngine::route(
 
 AlternativeRoutingResult AlternativeRoutingEngine::routeWithOffshoreRefinement(
     const RoutingRequest& request, const RoutingEnvironment& environment,
-    Duration offshoreStep, double headingSeparation) const {
+    Duration offshoreStep, double headingSeparation,
+    const std::function<void(unsigned, const RoutingResult&)>& onPassFinished) const {
   if (request.cancellation.cancelled() || offshoreStep < Duration{600} ||
       offshoreStep > Duration{21600} || !std::isfinite(headingSeparation) ||
       headingSeparation < 1 || headingSeparation > 30 ||
@@ -596,9 +597,18 @@ AlternativeRoutingResult AlternativeRoutingEngine::routeWithOffshoreRefinement(
       report(update);
     };
   };
+  const auto passFinished = [&](unsigned number, const RoutingResult& result) {
+    if (!onPassFinished) return;
+    try {
+      onPassFinished(number, result);
+    } catch (...) {
+      // Reporting and preview consumers cannot change the selected route.
+    }
+  };
   auto sector = request;
   reportPass(sector, 1);
   auto incumbent = route(sector, environment);
+  passFinished(1, incumbent.route);
 
   auto refinement = request;
   refinement.partials.reset();
@@ -628,6 +638,7 @@ AlternativeRoutingResult AlternativeRoutingEngine::routeWithOffshoreRefinement(
     options.newtonProposals = newton;
     options.maximumValidatedCandidates = newton ? 8 : 16;
     auto candidate = route(refinement, environment, options);
+    passFinished(newton ? 2 : 3, candidate.route);
     attempts.push_back(std::string(newton ? "Alternative Newton pass: "
                                          : "Alternative offshore pass: ") +
                        candidate.route.message);

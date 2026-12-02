@@ -586,7 +586,7 @@ private:
   // CUSTOMIZATION
   void OnRoutePosition(wxCommandEvent& event);
   void OnWeatherTable(wxCommandEvent& event);
-  void ShowRouteComparison(bool partials = false);
+  void ShowRouteComparison(bool partials = false, RouteMapOverlay* progressRoute = nullptr);
   void OnManual(wxCommandEvent& event);
   void OnInformation(wxCommandEvent& event);
   void OnAbout(wxCommandEvent& event);
@@ -653,6 +653,10 @@ private:
   /** Save weather routing as OpenCPN route. */
   void SaveAsRoute(RouteMapOverlay& routemapoverlay);
   void ExportRoute(RouteMapOverlay& routemapoverlay);
+  void ExportCandidateGpx(const weather_routing::RetainedRouteCandidate& candidate);
+  void WriteRouteGpx(const RouteMapConfiguration& configuration,
+                     const wxDateTime& departure, const std::vector<PlotData>& points,
+                     bool simplified, const wxString& engine);
   bool ValidateRouteForOutput(RouteMapOverlay& routemapoverlay,
                               const wxString& action);
   std::vector<PlotData> FullOutputRoute(RouteMapOverlay& routemapoverlay) const;
@@ -980,6 +984,7 @@ private:
   wxStaticText* m_RoutingProgressTiming;
   wxGauge* m_RoutingProgressGauge;
   wxButton* m_StopComfortButton{nullptr};
+  wxButton* m_CompareProgressButton{nullptr};
   wxDateTime m_RoutingProgressStartTime;
   wxDateTime m_RoutingProgressStageStartTime;
   wxString m_RoutingProgressCurrentStage;

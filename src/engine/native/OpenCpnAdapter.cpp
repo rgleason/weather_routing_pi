@@ -1439,8 +1439,9 @@ wr::RoutingRequest BuildRequest(RouteMapOverlay& overlay,
       (!wxGetEnv("WR_LIVE_ROUTE_PREVIEW", &livePreview) || livePreview != "0")) {
     request.previewPhase = overlay.NextModernPreviewPhase();
     request.previewWanted = [&overlay] { return overlay.WantsModernPreview(); };
-    request.preview = [&overlay, generation = overlay.ModernPreviewGeneration()](auto value) {
-      overlay.SetModernPreview(std::move(value), generation);
+    request.preview = [&overlay, generation = overlay.ModernPreviewGeneration(),
+                       destination = request.destination](auto value) {
+      overlay.SetModernPreview(std::move(value), generation, destination);
     };
   }
   return request;
@@ -1581,8 +1582,12 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
   std::atomic<std::uint64_t> originalGenerated{0};
   std::uint64_t quick2Generated = 0;
   std::uint64_t atlasGenerated = 0;
+  const bool showEngineResults = !configuration.chart_safety_scout_preview &&
+      configuration.TimeMode == RouteMapConfiguration::ROUTE_BY_DEPARTURE_TIME;
+  const auto progressGeneration = overlay.ModernProgressGeneration();
   const auto alternativeSearch = [&](const wr::RoutingRequest& input,
-                                      const wr::RoutingEnvironment& providers) {
+                                      const wr::RoutingEnvironment& providers,
+                                      const RouteMapConfiguration& settings) {
     const wr::AlternativeRoutingEngine solver;
     if (configuration.chart_safety_scout_preview)
       return solver.route(input, providers).route;
@@ -1650,7 +1655,24 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       };
       return solver.route(input, providers, options).route;
     }
-    return solver.routeWithOffshoreRefinement(input, providers).route;
+    const auto reportPass = [&](unsigned pass, const wr::RoutingResult& result) {
+      if (!showEngineResults || input.cancellation.cancelled()) return;
+      const wxString labels[] = {_("Alternative sector pass"),
+                                 _("Alternative Newton pass"),
+                                 _("Alternative offshore pass")};
+      if (weather_routing::native::AcceptedRoute(result)) {
+        auto checked = result;
+        if (AcceptAdaptiveGeometry(settings, input, checked))
+          overlay.PublishCandidate(weather_routing::RetainRouteCandidate(checked, settings));
+        overlay.RecordEngineOutcome(labels[pass - 1], checked,
+                                    input.previewPhase, progressGeneration);
+      } else {
+        overlay.RecordEngineOutcome(labels[pass - 1], result,
+                                    input.previewPhase, progressGeneration);
+      }
+    };
+    return solver.routeWithOffshoreRefinement(
+        input, providers, std::chrono::hours{3}, 10.0, reportPass).route;
   };
   const auto corridorOptions = [](const RouteMapConfiguration& selected, bool refine) {
     corridor_routing::Options options;
@@ -1737,7 +1759,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       return std::move(searched.route);
     }
     if (selectedConfiguration.EngineSettings.engine == weather_routing::RoutingEngine::Alternative)
-      return alternativeSearch(solveRequest, solveEnvironment);
+      return alternativeSearch(solveRequest, solveEnvironment, selectedConfiguration);
     if (selectedConfiguration.EngineSettings.engine == weather_routing::RoutingEngine::Quick2) {
       auto bounded = solveRequest;
       quick2_routing::Options options;
@@ -2252,9 +2274,12 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     AcceptAdaptiveGeometry(settings, solveRequest, regular);
     const bool improved = !solveRequest.cancellation.cancelled() &&
         corridor_routing::PreferGuidedDeparture(guided, regular);
+    const auto choice = improved ? _("selected")
+        : weather_routing::native::AcceptedRoute(regular)
+            ? _("kept a validated route") : _("ended without a validated route");
     overlay.AppendDiagnosticContext(wxString::Format(
         "\n%s coastal search %s. Original engine %s. Coastal attempt %s (%s). Generated states %llu / %llu.",
-        title, improved ? _("selected") : _("kept original result"),
+        title, choice,
         wxString::FromUTF8(wr::toString(regular.status).c_str()),
         wxString::FromUTF8(wr::toString(guided.status).c_str()),
         wxString::FromUTF8(guided.engineIdentity.c_str()),
@@ -2291,6 +2316,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       const bool alternative = selectedEngine == SequenceEngine::Alternative;
       candidateConfiguration.StartTime = ToWx(solveRequest.departure);
       wr::RoutingResult candidateResult;
+      std::uint64_t previewPhase = 0;
       const wxString title = wxGetTranslation(wxString::FromUTF8(
           weather_routing::native::SequenceEngineTitle(selectedEngine)));
       const auto attemptStarted = std::chrono::steady_clock::now();
@@ -2311,6 +2337,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             if (candidateResult.message.empty())
               candidateResult.message =
                   "Selected shoreline snapshot was not prepared";
+            if (showEngineResults)
+              overlay.RecordEngineOutcome(title, candidateResult, 0, progressGeneration);
             return candidateResult;
           }
         }
@@ -2327,6 +2355,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         candidateEnvironment.memberIdentity = "OpenCPN native deterministic";
         EnableStepWorkers(overlay, candidateConfiguration, methodStop, candidateEnvironment, candidateWeather->SharedCache());
         auto candidateRequest = BuildRequest(overlay, candidateConfiguration);
+        previewPhase = candidateRequest.previewPhase;
         candidateRequest.departure = solveRequest.departure;
         candidateRequest.passageDurationLimit = solveRequest.passageDurationLimit;
         if (methodStop)
@@ -2360,7 +2389,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
               overlay.SetModernNativeProgress(progress, generation, title);
             };
         if (alternative)
-          candidateResult = alternativeSearch(candidateRequest, candidateEnvironment);
+          candidateResult = alternativeSearch(candidateRequest, candidateEnvironment,
+                                              candidateConfiguration);
         else
           candidateResult = solveSelected(candidateRequest, candidateEnvironment,
                                           candidateConfiguration, methodStop, onRepair);
@@ -2379,35 +2409,19 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         }
         // Check the delivered plotting chords before selecting a winner,
         // so a host rejection can fall back to another candidate.
-        if (weather_routing::native::AcceptedRoute(candidateResult) &&
-            candidateConfiguration.DetectLand &&
-            !candidateConfiguration.chart_safety_scout_preview) {
-          for (const auto& leg : candidateResult.legs) {
-            auto segment = candidateConfiguration;
-            segment.time = ToWx(leg.startTime);
-            wxString reason;
-            if (!ConstraintChecker::CheckFinalRouteLandConstraint(
-                    segment, leg.start.latitude, leg.start.longitude,
-                    leg.end.latitude, leg.end.longitude,
-                    wr::initialBearingDegrees(leg.start, leg.end), &reason,
-                    leg.coastalDepartureEgress,
-                    wr::distanceNm(leg.end, candidateRequest.destination) <=
-                        1e-6)) {
-              candidateResult.status = wr::RoutingStatus::ValidationFailure;
-              candidateResult.validation.passed = false;
-              candidateResult.message =
-                  reason.empty()
-                      ? "Final route geometry rejected by host validation"
-                      : reason.ToStdString();
-              break;
-            }
-          }
-        }
+        AcceptAdaptiveGeometry(candidateConfiguration, candidateRequest, candidateResult);
       } catch (const std::bad_alloc&) {
         throw;
       } catch (const std::exception& exception) {
         candidateResult.status = wr::RoutingStatus::InternalError;
         candidateResult.message = exception.what();
+      }
+      if (showEngineResults) {
+        candidateResult.engineIdentity = SequenceEngineId(selectedEngine);
+        if (!solveRequest.cancellation.cancelled() && AcceptedRoute(candidateResult))
+          overlay.PublishCandidate(
+              weather_routing::RetainRouteCandidate(candidateResult, candidateConfiguration));
+        overlay.RecordEngineOutcome(title, candidateResult, previewPhase, progressGeneration);
       }
       wxLogMessage(
           "WR_ENGINE_ATTEMPT mode=%s engine=%s status=%s validated=%d "
@@ -2467,7 +2481,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             solveRequest.cancellation, *overlay.ComfortStopFlag(),
             [&] { overlay.NotifyDataWaiters(); },
             [&](const wr::RoutingResult& accepted) {
-              overlay.PublishValidatedSearchRoute(accepted);
+              wxLogMessage("WR_PARALLEL_AUTO route_available legs=%zu", accepted.legs.size());
               overlay.SetExploringMethods(true);
             });
         wxLogMessage("WR_PARALLEL_AUTO quick2_started=%d", fast.competed());
@@ -2496,8 +2510,9 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             candidateConfiguration.shoreline_dataset = configuration.engine_shorelines.at(resolution);
             candidateConfiguration.shoreline_description = configuration.engine_shoreline_descriptions.at(resolution);
           }
-          retainedCandidates.push_back(weather_routing::RetainRouteCandidate(
-              accepted, candidateConfiguration));
+          auto retained = weather_routing::RetainRouteCandidate(accepted, candidateConfiguration);
+          retainedCandidates.push_back(showEngineResults
+              ? overlay.PublishCandidate(std::move(retained)) : std::move(retained));
         }, configuration.EngineSettings.SelectedEngines(), [&]() -> std::optional<wr::RoutingResult> {
           if (!quick3Prototype) return {};
           std::vector<PartialContext> recoveryContexts;
@@ -2542,6 +2557,9 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
               static_cast<unsigned>(options.maximumSeeds),0,0,0,traces.front()->seed.remainingNm,100});
           auto recovered = weather_routing::CompleteQuickPrefixes(
               recoveryRequest,context->environment,traces,options);
+          if (showEngineResults)
+            overlay.RecordEngineOutcome(_("Quick3 recovery"), recovered.route,
+                                        0, progressGeneration);
           wxLogMessage("WR_QUICK3_SUMMARY traces=%u rejected_prefixes=%u seeds=%u motion_calls=%llu replayed=%u allowance_reached=%d elapsed_ms=%.3f accepted=%d",
               recovered.tracesExamined,recovered.prefixesRejected,recovered.seedsTried,
               (unsigned long long)recovered.motionCalls,recovered.candidatesReplayed,
@@ -2809,6 +2827,9 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         if (retainedCandidates.empty())
           retainedCandidates.push_back(
               weather_routing::RetainRouteCandidate(result, selectedConfiguration));
+        if (showEngineResults)
+          for (auto& candidate : retainedCandidates)
+            candidate = overlay.PublishCandidate(std::move(candidate));
         const auto baseCandidates = retainedCandidates;
         weather_routing::native::ComfortSearchOptions options;
         options.additionalPercent = configuration.ComfortAdditionalPercent;
@@ -2953,7 +2974,9 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             std::erase_if(retainedCandidates, [&](const auto& other) {
               return !other.result->searchVariant.empty() && dominates(candidate, *other.result);
             });
-            retainedCandidates.push_back(weather_routing::RetainRouteCandidate(candidate, c));
+            auto retained = weather_routing::RetainRouteCandidate(candidate, c);
+            retainedCandidates.push_back(showEngineResults
+                ? overlay.PublishCandidate(std::move(retained)) : std::move(retained));
             ++totalAccepted;
             const auto candidateExposure = wr::routeDiscomfortSeconds(candidate.legs, options.windOnly);
             const auto selectedExposure = wr::routeDiscomfortSeconds(result.legs, options.windOnly);
@@ -3258,6 +3281,19 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       candidate.result = std::move(captured);
     }
   };
+  if (showEngineResults && weather_routing::native::AcceptedRoute(result)) {
+    if (retainedCandidates.empty())
+      retainedCandidates.push_back(overlay.PublishCandidate(
+          weather_routing::RetainRouteCandidate(result, reportingConfiguration)));
+    for (auto& candidate : overlay.ComparisonCandidates()) {
+      if (std::none_of(retainedCandidates.begin(), retainedCandidates.end(),
+          [&](const auto& saved) { return saved.id == candidate.id; }))
+        retainedCandidates.push_back(std::move(candidate));
+    }
+  }
+  if (showEngineResults && !weather_routing::IsCombinedEngine(configuration.EngineSettings.engine))
+    overlay.RecordEngineOutcome(wxGetTranslation(weather_routing::EngineTitle(
+        configuration.EngineSettings.engine)), result, request.previewPhase, progressGeneration);
   captureCandidateGusts(retainedCandidates);
   captureCandidateGusts(partialCandidates);
   for (auto& candidate : retainedCandidates) {

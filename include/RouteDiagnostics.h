@@ -49,6 +49,8 @@ RouteDiagnosticReport ReconcileRouteDiagnostics(RouteDiagnosticReport report,
     const wxString& error, const wxString& failureReason,
     const wxString& weatherError, bool memoryExhausted);
 wxString RoutingStatusTitle(supercpn::weather_routing::RoutingStatus status);
+wxString EngineOutcomeText(const wxString& engine,
+                           const supercpn::weather_routing::RoutingResult& result);
 wxString DiagnosticSeverityTitle(DiagnosticSeverity severity);
 wxString DiagnosticTimeUtc(supercpn::weather_routing::TimePoint time);
 }  // namespace weather_routing

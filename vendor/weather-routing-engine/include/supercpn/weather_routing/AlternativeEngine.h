@@ -50,7 +50,9 @@ public:
   AlternativeRoutingResult routeWithOffshoreRefinement(
       const RoutingRequest&, const RoutingEnvironment&,
       Duration offshoreStep = std::chrono::hours{3},
-      double headingSeparation = 10.0) const;
+      double headingSeparation = 10.0,
+      const std::function<void(unsigned, const RoutingResult&)>&
+          onPassFinished = {}) const;
 };
 
 }  // namespace supercpn::weather_routing

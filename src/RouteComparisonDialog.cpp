@@ -53,10 +53,12 @@ constexpr int kAndroidSortColumns[] = {4, 6, 7, 8, 9, 10, 11, 12, 2, 3, 1, 0, 14
 #endif
 }
 
-RouteComparisonDialog::RouteComparisonDialog(WeatherRouting& routing, bool partials)
+RouteComparisonDialog::RouteComparisonDialog(WeatherRouting& routing, bool partials,
+                                             RouteMapOverlay* progressRoute)
     : wxDialog(&routing, wxID_ANY, partials ? _("Best partial route - Incomplete") : _("Fastest / Comfort"),
                wxDefaultPosition, wxSize(1750, 800),
-               wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER), m_Routing(routing), m_Partials(partials) {
+               wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER), m_Routing(routing),
+      m_ProgressRoute(progressRoute), m_Partials(partials) {
   if (m_Partials) m_SortColumn = 14;
   auto* layout = new wxBoxSizer(wxVERTICAL);
 #ifdef __OCPN__ANDROID__
@@ -142,6 +144,8 @@ RouteComparisonDialog::RouteComparisonDialog(WeatherRouting& routing, bool parti
     m_List->InsertColumn(14, _("Remaining NM (straight line)"));
     m_List->InsertColumn(15, _("Actual endpoint"));
     m_List->InsertColumn(16, _("Search stage"));
+  } else {
+    m_List->InsertColumn(14, _("Distance (NM)"));
   }
 #ifdef __OCPN__ANDROID__
   // Keep the shared row model and selection handlers; present its values as
@@ -171,6 +175,23 @@ RouteComparisonDialog::RouteComparisonDialog(WeatherRouting& routing, bool parti
   layout->Add(note, 0, wxEXPAND | wxALL, 6);
   if (m_Partials) note->SetLabel(_("Incomplete - destination not reached. The dashed trace ends at its actual endpoint and obeys the route's eye visibility control. Fastest / Comfort selects among endpoints within the independent replay's 0.15 NM positional tolerance of the closest retained prefix. Other retained endpoints remain available for inspection. Unknown waves remain unknown. This is failed-search output, not a completed passage."));
   if (m_Partials) note->Wrap(1050);
+  if (!m_Partials) {
+    auto* actions = new wxBoxSizer(wxHORIZONTAL);
+    auto* refresh = new wxButton(content, wxID_ANY, _("Refresh candidates"));
+    m_Export = new wxButton(content, wxID_ANY, _("Export selected GPX"));
+    m_Export->Disable();
+    actions->Add(refresh, 1, wxALL | wxEXPAND, 5);
+    actions->Add(m_Export, 1, wxALL | wxEXPAND, 5);
+    layout->Add(actions, 0, wxEXPAND);
+    refresh->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+      Collect(); Populate();
+      const auto selected = std::find_if(m_Entries.begin(), m_Entries.end(),
+          [&](const auto& entry) { return entry.metric.id == m_PreviewId; });
+      if (selected != m_Entries.end()) Preview(selected - m_Entries.begin());
+      else Choose();
+    });
+    m_Export->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ExportSelected(); });
+  }
 #ifdef __OCPN__ANDROID__
   layout->AddSpacer(32);
   // wxQt's native scrollbar overlays the reported client area. Reserve its
@@ -404,7 +425,12 @@ void RouteComparisonDialog::RunHostContract(bool lifecycle) {
 }
 
 void RouteComparisonDialog::Collect() {
+  m_Entries.clear();
   auto selected = m_Routing.CurrentRouteMaps();
+  if (m_ProgressRoute) {
+    selected.clear();
+    if (m_Routing.RouteMapIsManaged(m_ProgressRoute)) selected.push_back(m_ProgressRoute);
+  }
   if (selected.empty()) return;
   const auto anchor = selected.front()->GetConfiguration();
   if (m_Partials) {
@@ -457,7 +483,7 @@ void RouteComparisonDialog::Collect() {
     entry.engine = _("Complete itinerary");
     m_Entries.push_back(std::move(entry));
   };
-  if (anchor.IsMultiLegGenerated) {
+  if (anchor.IsMultiLegGenerated && !m_ProgressRoute) {
     bool family = false;
     for (const auto& itinerary : m_Routing.m_MultiLegOptimizationCandidates) {
       if (!itinerary.complete || itinerary.routes.empty()) continue;
@@ -476,7 +502,7 @@ void RouteComparisonDialog::Collect() {
     return;
   }
   const auto add = [&](RouteMapOverlay* owner) {
-    for (const auto& candidate : owner->RetainedCandidates()) {
+    for (const auto& candidate : owner->ComparisonCandidates()) {
       Entry entry;
       entry.segments.push_back({owner, owner->ModernProgressGeneration(), candidate});
       entry.metric = {candidate.id, candidate.result->metrics.elapsed.count(), candidate.comfort};
@@ -526,7 +552,11 @@ void RouteComparisonDialog::Populate() {
       case 11: return e.fullComfort.durationSeconds > 0 ?
           double(e.fullComfort.waveCoveredSeconds) / e.fullComfort.durationSeconds : 0;
       case 12: return e.fullComfort.durationSeconds - e.fullComfort.waveCoveredSeconds;
-      case 14: return e.segments.front().candidate.remainingNm;
+      case 14: return m_Partials ? e.segments.front().candidate.remainingNm :
+          std::accumulate(e.segments.begin(), e.segments.end(), 0.0,
+              [](double total, const auto& segment) {
+                return total + segment.candidate.result->metrics.distanceNm;
+              });
       default: return e.metric.elapsedSeconds;
     }
   };
@@ -569,6 +599,12 @@ void RouteComparisonDialog::Populate() {
       m_RowValues.back().push_back(wxString::Format("%.3f", candidate.remainingNm));
       m_RowValues.back().push_back(wxString::Format("%.5f, %.5f", end.latitude, end.longitude));
       m_RowValues.back().push_back(wxString::FromUTF8(candidate.partialStage.c_str()));
+    } else {
+      const double distance = std::accumulate(e.segments.begin(), e.segments.end(), 0.0,
+          [](double total, const auto& segment) {
+            return total + segment.candidate.result->metrics.distanceNm;
+          });
+      m_RowValues.back().push_back(wxString::Format("%.1f", distance));
     }
     const auto& values = m_RowValues.back();
     const long row = m_List->InsertItem(m_List->GetItemCount(), values.front());
@@ -592,6 +628,8 @@ void RouteComparisonDialog::Populate() {
 
 void RouteComparisonDialog::Choose() {
   if (m_Entries.empty()) {
+    m_PreviewId.clear();
+    if (m_Export) m_Export->Disable();
     m_Summary->SetLabel(m_Partials ? _("No validated partial candidates. Complete an unsuccessful departure-time All run first.") : _("No completed validated candidates. Compute All, or select completed departure results."));
     m_Slider->Disable();
 #ifdef __OCPN__ANDROID__
@@ -623,9 +661,10 @@ bool RouteComparisonDialog::Current(const Segment& segment) const {
   for (auto* route : m_Routing.m_WeatherRoutes)
     if (route->routemapoverlay == segment.owner) { alive = true; break; }
   if (!alive) return false;
-  if (segment.owner->Running() || segment.owner->ModernProgressGeneration() != segment.generation)
+  if (segment.owner->ModernProgressGeneration() != segment.generation)
     return false;
-  for (const auto& c : (m_Partials ? segment.owner->PartialCandidates() : segment.owner->RetainedCandidates()))
+  for (const auto& c : (m_Partials ? segment.owner->PartialCandidates() :
+                                   segment.owner->ComparisonCandidates()))
     if (c.id == segment.candidate.id) return true;
   return false;
 }
@@ -635,8 +674,9 @@ void RouteComparisonDialog::Preview(std::size_t index) {
   const auto& entry = m_Entries[index];
   for (const auto& segment : entry.segments)
     if (!Current(segment)) {
-      m_Summary->SetLabel(_("Results changed or were removed. Close and reopen comparison after computation finishes."));
+      m_Summary->SetLabel(_("Results changed or were removed. Refresh candidates."));
       m_Slider->Disable();
+      if (m_Export) m_Export->Disable();
 #ifdef __OCPN__ANDROID__
       RefreshAndroidComparison();
 #endif
@@ -648,7 +688,7 @@ void RouteComparisonDialog::Preview(std::size_t index) {
     for (const auto& segment : entry.segments) {
       if (!(m_Partials ? segment.owner->SelectPartialCandidate(segment.candidate.id) :
                          segment.owner->SelectRetainedCandidate(segment.candidate.id))) return;
-      m_Routing.UpdateRouteMap(segment.owner);
+      if (!segment.owner->Running()) m_Routing.UpdateRouteMap(segment.owner);
     }
     m_PreviewId = entry.metric.id;
     m_Routing.m_bSkipUpdateCurrentItems = true;
@@ -666,6 +706,7 @@ void RouteComparisonDialog::Preview(std::size_t index) {
         wxString::FromUTF8(entry.metric.id.c_str()), std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - started).count());
   }
+  if (m_Export) m_Export->Enable(entry.segments.size() == 1);
   const auto& c = entry.metric.comfort;
   std::vector<weather_routing::RouteComparisonMetric> metrics;
   for (const auto& e : m_Entries) metrics.push_back(e.metric);
@@ -757,7 +798,19 @@ void RouteComparisonDialog::RefreshAndroidComparison() {
 }
 #endif
 
-void WeatherRouting::ShowRouteComparison(bool partials) {
-  auto* dialog = new RouteComparisonDialog(*this, partials);
+void RouteComparisonDialog::ExportSelected() {
+  const auto selected = std::find_if(m_Entries.begin(), m_Entries.end(),
+      [&](const auto& entry) { return entry.metric.id == m_PreviewId; });
+  if (m_Partials || selected == m_Entries.end() || selected->segments.size() != 1) return;
+  const auto& segment = selected->segments.front();
+  if (!Current(segment)) {
+    Preview(selected - m_Entries.begin());
+    return;
+  }
+  m_Routing.ExportCandidateGpx(segment.candidate);
+}
+
+void WeatherRouting::ShowRouteComparison(bool partials, RouteMapOverlay* progressRoute) {
+  auto* dialog = new RouteComparisonDialog(*this, partials, progressRoute);
   dialog->Show();
 }

@@ -11,7 +11,8 @@
 class WeatherRouting;
 class RouteComparisonDialog : public wxDialog {
  public:
-  explicit RouteComparisonDialog(WeatherRouting& routing, bool partials = false);
+  explicit RouteComparisonDialog(WeatherRouting& routing, bool partials = false,
+                                 RouteMapOverlay* progressRoute = nullptr);
  private:
   struct Segment {
     RouteMapOverlay* owner{};
@@ -28,6 +29,7 @@ class RouteComparisonDialog : public wxDialog {
   void Collect();
   void Populate();
   void Choose();
+  void ExportSelected();
   weather_routing::RouteComparisonSelection Selection() const;
   void Preview(std::size_t index);
 #ifdef __OCPN__ANDROID__
@@ -50,6 +52,8 @@ class RouteComparisonDialog : public wxDialog {
   wxCheckBox* m_WindOnly{};
   wxChoice* m_Order{};
   wxStaticText* m_Summary{};
+  wxButton* m_Export{};
+  RouteMapOverlay* m_ProgressRoute{};
   bool m_Updating{};
   bool m_Partials{};
   int m_SortColumn{4};
