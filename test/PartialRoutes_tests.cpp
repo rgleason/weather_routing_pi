@@ -42,6 +42,38 @@ void SameRoute(const wr::RoutingResult& a, const wr::RoutingResult& b) {
   }
 }
 
+TEST(AlternativeOffshore, KeepsTheValidatedIncumbentIfRefinementFails) {
+  const auto f = quick2_fixtures::make("ocean");
+  const wr::AlternativeRoutingEngine solver;
+  const auto original = solver.route(f.request, f.environment);
+  ASSERT_TRUE(original.route.validation.passed) << original.route.message;
+  const auto refined = solver.routeWithOffshoreRefinement(
+      f.request, f.environment, 1s);
+  ASSERT_TRUE(refined.route.validation.passed);
+  SameRoute(original.route, refined.route);
+}
+
+TEST(AlternativeOffshore, RebuildsNewtonLegsWithTimeVaryingWindAndCurrent) {
+  auto f = quick2_fixtures::make("tidal");
+  f.request.destination.longitude = 0.95;
+  wr::AlternativeRoutingOptions options;
+  options.newtonProposals = true;
+  options.timeStep = 3h;
+  options.headingStepDegrees = 10;
+  const auto result = wr::AlternativeRoutingEngine{}.route(
+      f.request, f.environment, options);
+  ASSERT_EQ(result.route.status, wr::RoutingStatus::Complete)
+      << result.route.message;
+  ASSERT_TRUE(result.route.validation.passed);
+  ASSERT_GT(result.alternative.layers, 6U);
+  ASSERT_GT(result.route.legs.size(), 7U);
+  EXPECT_EQ(result.route.legs.back().end, f.request.destination);
+  for (const auto& leg : result.route.legs)
+    EXPECT_LE(leg.integrationMaximumSlice, 5min);
+  EXPECT_EQ(result.route.legs[6].integrationMaximumSlice, 1min);
+  EXPECT_NE(result.route.message.find("Newton track"), std::string::npos);
+}
+
 TEST(PartialRoutes, CaptureDoesNotChangeSuccessfulEngineSearches) {
   for (int engine = 0; engine < 5; ++engine) {
     SCOPED_TRACE(engine);

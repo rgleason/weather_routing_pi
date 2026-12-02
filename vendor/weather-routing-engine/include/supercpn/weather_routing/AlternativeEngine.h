@@ -19,6 +19,10 @@ struct AlternativeRoutingOptions {
   std::uint64_t maximumWeatherSamples{50000000};
   std::uint64_t maximumLineageNodes{100000};
   unsigned maximumValidatedCandidates{16};
+  // Retain offshore cross-track families as a second pass against an incumbent.
+  bool offshoreLaneSearch{};
+  // A forward Euler search. Estimated legs must be rebuilt before validation.
+  bool newtonProposals{};
 };
 
 struct AlternativeRoutingDiagnostics {
@@ -38,6 +42,10 @@ public:
   AlternativeRoutingResult route(const RoutingRequest&,
                                  const RoutingEnvironment&,
                                  const AlternativeRoutingOptions& = {}) const;
+  AlternativeRoutingResult routeWithOffshoreRefinement(
+      const RoutingRequest&, const RoutingEnvironment&,
+      Duration offshoreStep = std::chrono::hours{3},
+      double headingSeparation = 10.0) const;
 };
 
 }  // namespace supercpn::weather_routing

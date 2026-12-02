@@ -25,6 +25,7 @@ struct Options {
   // Professional subroute. Every joined prefix and completed route is replayed
   // under the original request before it can be accepted.
   bool allowProfessionalInterimBridge{false};
+  bool optimizeTacking{false};
 };
 
 // Stateless, reentrant engine. Providers belong to the request; sharing one

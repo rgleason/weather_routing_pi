@@ -664,3 +664,8 @@ TEST(RoutingEngineSettings, CoastalEngineUpgradeKeepsInstalledDataAndExamples) {
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(137, 1, 46));
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(0, 1, 46));
 }
+
+TEST(RoutingEngineSettings, TackingAndNewtonUpgradeKeepsInstalledData) {
+  EXPECT_TRUE(wr::CanSkipBundledDataUpdate(147, 1, 48));
+  EXPECT_FALSE(wr::CanSkipBundledDataUpdate(0, 1, 48));
+}

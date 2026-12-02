@@ -1740,8 +1740,9 @@ void ConfigurationDialog::UpdateEngineControls() {
   for (auto* route : m_WeatherRouting.CurrentRouteMaps(false))
     allNative = allNative && ModernNativeRouteEnabled(route->GetConfiguration());
   m_cbInvertedRegions->Enable(!allNative);
-  // Both native engines pass this option to the shared polar evaluator.
-  m_cbOptimizeTacking->Enable(!running && engine != weather_routing::RoutingEngine::Original);
+  m_cbOptimizeTacking->Enable(!running);
+  m_cbOptimizeTacking->SetToolTip(
+      _("Quick tests the polar's best upwind and downwind angles and validates each tack or gybe as a sailing leg."));
   m_cIntegrator->Enable(!allNative);
   // Departure concurrency is a scheduler setting shared by all three engines.
   m_sDepartureTimeOptimizationConcurrentRoutes->Enable(!running);

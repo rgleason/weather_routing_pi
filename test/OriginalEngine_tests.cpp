@@ -10,7 +10,7 @@
 
 namespace {
 namespace wr = supercpn::weather_routing;
-struct ConstantBoat final : wr::VesselPerformanceModel {
+struct ConstantBoat : wr::VesselPerformanceModel {
   explicit ConstantBoat(double speed) : speed(speed) {}
   double speed;
   bool valid(std::string* = nullptr) const override { return true; }
@@ -30,6 +30,20 @@ struct ConstantBoat final : wr::VesselPerformanceModel {
       wr::Duration) const override {
     return {evaluate(wr::PropulsionMode::Sail, wr::ProfileRole::SailOnly,
                      "constant", ws, wa, waves)};
+  }
+};
+
+struct TackingBoat final : ConstantBoat {
+  TackingBoat() : ConstantBoat(2) {}
+  std::vector<double> preferredTackingAngles(double) const override {
+    return {43};
+  }
+  wr::PerformanceCandidate evaluate(wr::PropulsionMode mode, wr::ProfileRole role,
+                                    const std::string& id, double wind, double angle,
+                                    const wr::WaveSample& waves) const override {
+    auto sample = ConstantBoat::evaluate(mode, role, id, wind, angle, waves);
+    if (std::abs(angle - 43) < .5) sample.speedThroughWaterKnots = 8;
+    return sample;
   }
 };
 wr::RoutingRequest request() {
@@ -99,6 +113,27 @@ TEST(OriginalEngine, DisplayIsBoundedAndDoesNotChangeAcceptedRoute) {
       ++inspected;
     }
   EXPECT_GT(inspected, 0U);
+}
+
+TEST(OriginalEngine, OptimizedTackUsesPhysicalHeadingsAndReplays) {
+  auto r = request();
+  r.start = {0, 0};
+  r.destination = wr::destinationPoint(r.start, 0, 12);
+  r.constraints.minimumTrueWindAngleDegrees = 0;
+  r.options.timeStep = std::chrono::hours{1};
+  r.options.headingStepDegrees = 20;
+  r.vessel.tackPenalty = std::chrono::minutes{4};
+  auto e = environment();
+  e.performance = std::make_shared<TackingBoat>();
+  const auto baseline = original_routing::Engine{}.route(r, e);
+  original_routing::Options options;
+  options.optimizeTacking = true;
+  const auto optimized = original_routing::Engine{}.route(r, e, options);
+  ASSERT_TRUE(baseline.validation.passed) << baseline.message;
+  ASSERT_TRUE(optimized.validation.passed) << optimized.message;
+  EXPECT_LT(optimized.metrics.elapsed, baseline.metrics.elapsed);
+  EXPECT_TRUE(std::any_of(optimized.legs.begin(), optimized.legs.end(),
+                         [](const auto& leg) { return leg.tackTransition; }));
 }
 TEST(OriginalEngine, VisualizationSamplesTheEntireVoyageWithinBound) {
   original_routing::VisualizationSampler sampler;

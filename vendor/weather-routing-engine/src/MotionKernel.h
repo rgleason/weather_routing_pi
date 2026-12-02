@@ -28,13 +28,18 @@ std::vector<MotionCandidate> checkedMotion(const RoutingRequest&,
                                            const VesselPerformanceModel&,
                                            const MotionState&, double heading,
                                            Duration step, Duration slice,
-                                           RoutingDiagnostics&, RoutingStatus*);
+                                           RoutingDiagnostics&, RoutingStatus*,
+                                           bool newtonProposal = false);
 std::optional<MotionCandidate> checkedConnection(const RoutingRequest&,
                                                  const RoutingEnvironment&,
                                                  const VesselPerformanceModel&,
                                                  const MotionState&,
                                                  Duration window,
                                                  RoutingDiagnostics&);
+std::optional<MotionCandidate> checkedWaypointConnection(
+    const RoutingRequest&, const RoutingEnvironment&,
+    const VesselPerformanceModel&, const MotionState&, GeoPoint waypoint,
+    Duration window, RoutingDiagnostics&);
 std::optional<MotionCandidate> checkedWait(const RoutingRequest&,
                                            const RoutingEnvironment&,
                                            const MotionState&, Duration,

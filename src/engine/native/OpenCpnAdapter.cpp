@@ -644,6 +644,25 @@ public:
   explicit OpenCpnPerformanceModel(RouteMapConfiguration configuration)
       : configuration_(std::move(configuration)) {}
 
+  std::vector<double> preferredTackingAngles(double tws) const override {
+    std::vector<double> angles;
+    if (!configuration_.IsOriginal() || !configuration_.OptimizeTacking)
+      return angles;
+    for (auto& polar : configuration_.boat.Polars) {
+      const auto vmg = polar.GetVMGTrueWind(tws);
+      for (const auto index : {SailingVMG::STARBOARD_UPWIND,
+                               SailingVMG::STARBOARD_DOWNWIND}) {
+        const double angle = vmg.values[index];
+        if (std::isfinite(angle) && angle > 0 && angle < 180 &&
+            std::none_of(angles.begin(), angles.end(), [angle](double other) {
+              return std::abs(angle - other) < 0.25;
+            }))
+          angles.push_back(angle);
+      }
+    }
+    return angles;
+  }
+
   std::optional<double> bestSailingSpeedAt(wr::GeoPoint position,
       wr::TimePoint time, double tws, const wr::WaveSample&,
       double minimumAngle, double maximumAngle) const override {
@@ -1528,6 +1547,13 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
   std::atomic<std::uint64_t> originalGenerated{0};
   std::uint64_t quick2Generated = 0;
   std::uint64_t atlasGenerated = 0;
+  const auto alternativeSearch = [&](const wr::RoutingRequest& input,
+                                      const wr::RoutingEnvironment& providers) {
+    const wr::AlternativeRoutingEngine solver;
+    if (configuration.chart_safety_scout_preview)
+      return solver.route(input, providers).route;
+    return solver.routeWithOffshoreRefinement(input, providers).route;
+  };
   const auto corridorOptions = [](const RouteMapConfiguration& selected, bool refine) {
     corridor_routing::Options options;
     options.recoverCoastal = true;
@@ -1613,7 +1639,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       return std::move(searched.route);
     }
     if (selectedConfiguration.EngineSettings.engine == weather_routing::RoutingEngine::Alternative)
-      return wr::AlternativeRoutingEngine{}.route(solveRequest, solveEnvironment).route;
+      return alternativeSearch(solveRequest, solveEnvironment);
     if (selectedConfiguration.EngineSettings.engine == weather_routing::RoutingEngine::Quick2) {
       auto bounded = solveRequest;
       quick2_routing::Options options;
@@ -1753,6 +1779,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       // Match the other engines' bounded harbour access. Search and replay
       // retain full clearance outside the fixed endpoint areas.
       originalOptions.allowCoastalEndpointLeeway = true;
+      originalOptions.optimizeTacking = selectedConfiguration.OptimizeTacking;
       auto original = original_routing::Engine{}.route(
           bounded, solveEnvironment, originalOptions);
       originalGenerated += original.diagnostics.generatedStates;
@@ -1910,6 +1937,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             original_routing::Options limits;
             limits.captureVisualization = true;
             limits.allowCoastalEndpointLeeway = true;
+            limits.optimizeTacking = selectedConfiguration.OptimizeTacking;
             out.route = original_routing::Engine{}.route(bounded, solveEnvironment, limits);
             out.quotaUsed = out.route.diagnostics.generatedStates;
             originalGenerated += *out.quotaUsed;
@@ -2188,9 +2216,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
               overlay.SetModernNativeProgress(progress, generation, title);
             };
         if (alternative)
-          candidateResult = wr::AlternativeRoutingEngine{}
-                                .route(candidateRequest, candidateEnvironment)
-                                .route;
+          candidateResult = alternativeSearch(candidateRequest, candidateEnvironment);
         else
           candidateResult = solveSelected(candidateRequest, candidateEnvironment,
                                           candidateConfiguration, methodStop, onRepair);

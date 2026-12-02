@@ -682,8 +682,9 @@ std::optional<Node> directConnection(
     const RoutingRequest& request, const RoutingEnvironment& environment,
     const VesselPerformanceModel& performanceModel, const Node& from,
     Duration maximumDuration, RoutingDiagnostics& diagnostics,
-    bool refineBoundedTrial=false) {
-  const double distance = distanceNm(from.position, request.destination);
+    bool refineBoundedTrial=false, std::optional<GeoPoint> waypoint = {}) {
+  const auto target = waypoint.value_or(request.destination);
+  const double distance = distanceNm(from.position, target);
   if (distance <= 1e-9) return {};
   const auto remainingHorizon=std::max(Duration::zero(),
       std::chrono::duration_cast<Duration>(request.departure+
@@ -693,7 +694,7 @@ std::optional<Node> directConnection(
   // the solve. This avoids long speculative probes on distant offshore fans.
   refineBoundedTrial=refineBoundedTrial && maximumDuration==remainingHorizon;
   const double groundCourse =
-      initialBearingDegrees(from.position, request.destination);
+      initialBearingDegrees(from.position, target);
   const auto resolved = internal::resolveEnvironment(request, environment,
                                                      from.position, from.time);
   ++diagnostics.weatherSamples;
@@ -760,7 +761,7 @@ std::optional<Node> directConnection(
             // otherwise avoidable recovery search.
             Duration{std::chrono::minutes{1}}, diagnostics, &ignoredFailure);
         if (!replay) break;
-        const double miss = distanceNm(replay->end, request.destination);
+        const double miss = distanceNm(replay->end, target);
         if (miss <= 0.01) {
           accepted = std::move(replay);
           acceptedPenalty = penalty;
@@ -792,7 +793,7 @@ std::optional<Node> directConnection(
           speedDirectionToVector(groundSpeed, groundCourse);
       Node node = from;
   node.motionChecked = false;
-      node.position = request.destination;
+      node.position = target;
       node.time = from.time + total;
       node.incomingHeading = trialHeading;
       node.tack = acceptedTack;
@@ -811,7 +812,7 @@ std::optional<Node> directConnection(
           (from.tack != Tack::Unknown && from.tack != acceptedTack);
       node.incomingLeg = buildLeg(
           request, from, resolved, candidate, trialHeading, groundVelocity,
-          request.destination, total, acceptedTack, trialMoving,
+          target, total, acceptedTack, trialMoving,
           Duration{std::chrono::minutes{1}});
       node.incomingLeg.speedThroughWaterKnots =
           accepted->averageSpeedThroughWaterKnots;
@@ -851,7 +852,8 @@ std::vector<Node> propagate(const RoutingRequest& request,
                             Duration maximumIntegrationSlice,
                             RoutingStatus* dataFailure,
                             std::optional<ResolvedEnvironment>* fanWeather = nullptr,
-                            Context* context = nullptr) {
+                            Context* context = nullptr,
+                            bool newtonProposal = false) {
   const bool reuse = fanWeather && fanWeather->has_value();
   const auto resolved = reuse ? **fanWeather : internal::resolveEnvironment(
       request, environment, from.position, from.time);
@@ -892,11 +894,29 @@ std::vector<Node> propagate(const RoutingRequest& request,
     const auto* initialResolved = fanWeather && penalty==Duration::zero()
         ? &resolved : nullptr;
     if (initialResolved) ++context->diagnostics.initialWeatherReuses;
-    auto replay =
-        integrateMotion(request, environment, performanceModel, from, heading,
-                        performance, from.time + penalty, moving,
-                        maximumIntegrationSlice, diagnostics, dataFailure,
-                        initialResolved);
+    std::optional<MotionReplay> replay;
+    if (newtonProposal) {
+      const auto water = speedDirectionToVector(
+          performance.speedThroughWaterKnots, heading);
+      const Vector2 ground{
+          water.eastKnots + resolved.snapshot.current.velocity.eastKnots,
+          water.northKnots + resolved.snapshot.current.velocity.northKnots};
+      const auto speed = vectorMagnitudeKnots(ground);
+      if (!std::isfinite(speed) || speed <= 0.05) continue;
+      const double hours = std::chrono::duration<double>(moving).count() / 3600.0;
+      const auto end = destinationPoint(
+          from.position, vectorDirectionToDegrees(ground), speed * hours);
+      replay.emplace();
+      replay->end = end;
+      replay->averageSpeedThroughWaterKnots = performance.speedThroughWaterKnots;
+      replay->fuelLitres = performance.fuelLitresPerHour * hours;
+      replay->segments.push_back({from.position, end, from.time + penalty});
+    } else {
+      replay = integrateMotion(request, environment, performanceModel, from,
+                               heading, performance, from.time + penalty,
+                               moving, maximumIntegrationSlice, diagnostics,
+                               dataFailure, initialResolved);
+    }
     if (!replay) continue;
     const GeoPoint end = replay->end;
     if (std::abs(end.latitude) > request.constraints.maximumLatitudeDegrees)
@@ -3122,10 +3142,10 @@ std::vector<MotionCandidate> checkedMotion(
     const RoutingRequest& request, const RoutingEnvironment& environment,
     const VesselPerformanceModel& performance, const MotionState& from,
     double heading, Duration step, Duration slice, RoutingDiagnostics& diagnostics,
-    RoutingStatus* failure) {
+    RoutingStatus* failure, bool newtonProposal) {
   auto nodes = propagate(request, environment, performance,
                          copyMotionState<Node>(from), heading, step, diagnostics,
-                         slice, failure);
+                         slice, failure, nullptr, nullptr, newtonProposal);
   std::vector<MotionCandidate> result;
   for (auto& node : nodes)
     if (!nodeMotionForbidden(request, environment, node, diagnostics))
@@ -3139,6 +3159,16 @@ std::optional<MotionCandidate> checkedConnection(
   const Node node = copyMotionState<Node>(from);
   auto next = directConnection(request, environment, performance, node,
       directConnectionWindow(request, node, window), diagnostics);
+  if (!next) return {};
+  return motionCandidate(std::move(*next));
+}
+std::optional<MotionCandidate> checkedWaypointConnection(
+    const RoutingRequest& request, const RoutingEnvironment& environment,
+    const VesselPerformanceModel& performance, const MotionState& from,
+    GeoPoint waypoint, Duration window, RoutingDiagnostics& diagnostics) {
+  const Node node = copyMotionState<Node>(from);
+  auto next = directConnection(request, environment, performance, node,
+      directConnectionWindow(request, node, window), diagnostics, true, waypoint);
   if (!next) return {};
   return motionCandidate(std::move(*next));
 }
