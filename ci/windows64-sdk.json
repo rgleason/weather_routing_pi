@@ -1,8 +1,8 @@
 {
   "host_version": "5.15.0",
-  "core_revision": "e41f0de5d579310dfd33ad1be36525c3c1a036aa",
-  "host_url": "https://dl.cloudsmith.io/public/david-register/opencpn-unstable/raw/files/opencpn_5.15.0-0+85.e41f0de_setup_x64.exe",
-  "host_sha256": "e9240fd377c538cf4087bc9e09fcde3ee1859bb4ac006602c2e9a039f81117aa",
+  "core_revision": "c9b29948cdc2e2ef4e9abd7fdd5b5424c57beb9c",
+  "host_url": "https://dl.cloudsmith.io/public/david-register/opencpn-unstable/raw/files/opencpn_5.15.0-0+200.c9b2994_setup_x64.exe",
+  "host_sha256": "5f10429bfcad131e5853633db2122bd4aa332d9be8802e56317384ff42b465cf",
   "wx_version": "3.3.4",
   "wx_archives": {
     "wxMSW-3.3.4_vc14x_x64_Dev.7z": "11cf9e49ec867063ab9011239d76be2c4c736124e61171c5ce4c983aaa0b549e",
