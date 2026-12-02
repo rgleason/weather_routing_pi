@@ -323,7 +323,12 @@ bool RouteMapOverlay::Start(wxString& error) {
   m_LivePreview.Begin();
   m_LivePreviewSequence = 0;
   m_LivePreviewFrames.clear();
-  m_ValidatedSearchRoute.reset();
+  m_IncompleteSearchRoute.reset();
+  m_IncompleteSearchRemainingNm = std::numeric_limits<double>::infinity();
+  m_ClosestSearchPreviews.clear();
+  m_EngineOutcomes.clear();
+  m_LiveCandidates.clear();
+  m_SelectedLiveCandidateId.clear();
   m_ValidatedRouteChanged.store(false);
   m_ExploringMethods.store(false);
   m_LivePreviewPublished.store(0);
@@ -500,6 +505,8 @@ wxString RouteMapOverlay::DiagnosticReportText() {
                         : _("Preparing route");
     }
     weather_routing::AppendLiveWorkerProgress(report, stage, detail);
+  } else {
+    report.technical += EngineOutcomeText();
   }
   return report.Text();
 }
@@ -518,19 +525,64 @@ bool RouteMapOverlay::GetModernNativeProgress(wxString& stage,
   detail += wxString::Format(_("\nWorker elapsed: %lld s; last update: %lld s ago"),
                              static_cast<long long>(elapsed),
                              static_cast<long long>(age));
-  if (ExploringMethods()) stage = _("Validated route available - comparing active methods");
+  if (ExploringMethods()) {
+    detail = _("Active worker: ") + stage + "\n" + detail;
+    stage = _("Validated route available - comparing active methods");
+  }
   else if (NeedsChartSafetyData() || NeedsGrib()) {
     detail = _("Active worker: ") + stage + "\n" + detail;
     stage = NeedsChartSafetyData() ? _("Waiting for chart data")
                                   : _("Waiting for weather data");
   }
+  detail += EngineOutcomeText();
   return true;
 }
 
-void RouteMapOverlay::SetModernPreview(LivePreview value, std::uint64_t generation) {
+void RouteMapOverlay::RecordEngineOutcome(
+    const wxString& engine, const supercpn::weather_routing::RoutingResult& result,
+    std::uint64_t previewPhase, std::uint64_t generation) {
+  const auto text = weather_routing::EngineOutcomeText(engine, result);
+  wxMutexLocker lock(routemutex);
+  if (generation != ModernProgressGeneration()) return;
+  if (m_EngineOutcomes.empty()) m_EngineOutcomes = "\n\n" + _("Engine outcomes");
+  m_EngineOutcomes += "\n" + text;
+  const auto closest = m_ClosestSearchPreviews.find(previewPhase);
+  if (closest != m_ClosestSearchPreviews.end()) {
+    const auto& [preview, remaining] = closest->second;
+    if (!result.validation.passed &&
+        result.status != supercpn::weather_routing::RoutingStatus::Cancelled &&
+        remaining < m_IncompleteSearchRemainingNm) {
+      m_IncompleteSearchRoute = preview;
+      m_IncompleteSearchRemainingNm = remaining;
+      wxLogMessage("WR_PARTIAL_PREVIEW retained remaining_nm=%.3f", remaining);
+      m_ValidatedRouteChanged.store(true);
+    }
+    m_ClosestSearchPreviews.erase(closest);
+  }
+}
+
+wxString RouteMapOverlay::EngineOutcomeText() {
+  wxMutexLocker lock(routemutex);
+  return m_EngineOutcomes;
+}
+
+void RouteMapOverlay::SetModernPreview(LivePreview value, std::uint64_t generation,
+                                       supercpn::weather_routing::GeoPoint destination) {
   if (!WantsModernPreview() || generation != ModernPreviewGeneration()) return;
   m_LivePreview.Publish(generation, value);
   ++m_LivePreviewPublished;
+  if (value->path.size() < 2) return;
+  const double remaining = supercpn::weather_routing::distanceNm(
+      value->path.back(), destination);
+  wxMutexLocker lock(routemutex);
+  if (generation != ModernPreviewGeneration() || !std::isfinite(remaining)) return;
+  auto [it, inserted] = m_ClosestSearchPreviews.try_emplace(
+      value->phase, value, remaining);
+  if (!inserted && remaining < it->second.second)
+    it->second = {value, remaining};
+  // One bounded preview per search, including parallel methods.
+  if (m_ClosestSearchPreviews.size() > 12)
+    m_ClosestSearchPreviews.erase(m_ClosestSearchPreviews.begin());
 }
 
 bool RouteMapOverlay::ConsumeModernPreview() {
@@ -555,47 +607,73 @@ bool RouteMapOverlay::ConsumeModernPreview() {
   return true;
 }
 
-void RouteMapOverlay::PublishValidatedSearchRoute(
-    const supercpn::weather_routing::RoutingResult& result) {
-  auto route = std::make_shared<supercpn::weather_routing::RoutingPreview>();
-  route->path.reserve(result.legs.size() + 1);
-  route->path.push_back(result.legs.front().start);
-  for (const auto& leg : result.legs) route->path.push_back(leg.end);
-  Lock();
-  m_ValidatedSearchRoute = std::move(route);
-  Unlock();
+weather_routing::RetainedRouteCandidate RouteMapOverlay::PublishCandidate(
+    weather_routing::RetainedRouteCandidate candidate) {
+  wxMutexLocker lock(routemutex);
+  for (const auto& existing : m_LiveCandidates) {
+    const auto& a = *existing.result;
+    const auto& b = *candidate.result;
+    if (a.engineIdentity == b.engineIdentity && a.legs.size() == b.legs.size() &&
+        std::equal(a.legs.begin(), a.legs.end(), b.legs.begin(),
+            [](const auto& first, const auto& second) {
+              return first.start == second.start && first.end == second.end &&
+                     first.startTime == second.startTime && first.endTime == second.endTime &&
+                     first.propulsionMode == second.propulsionMode &&
+                     first.sailPlan == second.sailPlan && first.stationaryWait == second.stationaryWait;
+            })) {
+      return existing;
+    }
+  }
+  m_LiveCandidates.push_back(candidate);
+  wxLogMessage("WR_LIVE_CANDIDATE engine=%s id=%s legs=%zu",
+      wxString::FromUTF8(candidate.result->engineIdentity.c_str()),
+      wxString::FromUTF8(candidate.id.c_str()), candidate.result->legs.size());
   m_ValidatedRouteChanged.store(true);
-  wxLogMessage("WR_PARALLEL_AUTO route_available legs=%zu", result.legs.size());
+  return candidate;
+}
+
+std::vector<weather_routing::RetainedRouteCandidate>
+RouteMapOverlay::ComparisonCandidates() {
+  if (!Running()) return RetainedCandidates();
+  if (CancellationFlag()->load()) return {};
+  wxMutexLocker lock(routemutex);
+  return m_LiveCandidates;
 }
 
 void RouteMapOverlay::RenderModernPreview(SettingsDialog& settings, piDC& dc,
                                          PlugIn_ViewPort& vp, bool courseOnly) {
   Lock();
-  if (m_ValidatedSearchRoute) {
-    auto route = m_ValidatedSearchRoute;
-    Unlock();
-    if (!courseOnly || settings.m_sRouteThickness->GetValue() <= 0) return;
-    dc.SetPen(wxPen(wxColour(0, 110, 140), 2));
-    wxPoint previous;
-    bool havePrevious = false;
-    for (const auto& p : route->path) {
-      wxPoint pixel;
-      WR_GetCanvasPixLL(&vp, &pixel, p.latitude, p.longitude);
-      if (havePrevious && std::abs(pixel.x - previous.x) < vp.pix_width / 2)
-        dc.DrawLine(previous.x, previous.y, pixel.x, pixel.y);
-      previous = pixel;
-      havePrevious = true;
-    }
-    if (havePrevious) dc.DrawText(_("Validated route"), previous.x + 8, previous.y + 8);
-    return;
+  std::shared_ptr<const weather_routing::wr::RoutingResult> validated;
+  if (courseOnly && !m_LiveCandidates.empty()) {
+    const auto chosen = std::find_if(m_LiveCandidates.begin(), m_LiveCandidates.end(),
+        [&](const auto& c) { return c.id == m_SelectedLiveCandidateId; });
+    const auto fastest = [](const auto& a, const auto& b) {
+      return a.result->legs.back().endTime < b.result->legs.back().endTime;
+    };
+    validated = (chosen != m_LiveCandidates.end() ? chosen :
+        std::min_element(m_LiveCandidates.begin(), m_LiveCandidates.end(), fastest))->result;
   }
-  if (m_LivePreviewFrames.empty()) { Unlock(); return; }
   const auto drawStarted = std::chrono::steady_clock::now();
   const auto point = [&](const auto& p) {
     wxPoint pixel;
     WR_GetCanvasPixLL(&vp, &pixel, p.latitude, p.longitude);
     return pixel;
   };
+  if (courseOnly && settings.m_sRouteThickness->GetValue() > 0) {
+    if (validated) {
+      dc.SetPen(wxPen(wxColour(0, 110, 140), 2));
+      auto previous = point(validated->legs.front().start);
+      for (const auto& leg : validated->legs) {
+        const auto end = point(leg.end);
+        if (std::abs(end.x - previous.x) < vp.pix_width / 2)
+          dc.DrawLine(previous.x, previous.y, end.x, end.y);
+        previous = end;
+      }
+      dc.DrawText(_("Validated route"), previous.x + 8, previous.y + 8);
+
+    }
+  }
+  if (m_LivePreviewFrames.empty()) { Unlock(); return; }
   const auto polyline = [&](const auto& source, bool closed = false) {
     std::array<wxPoint, 258> pixels;
     int count = 0;
@@ -629,7 +707,8 @@ void RouteMapOverlay::RenderModernPreview(SettingsDialog& settings, piDC& dc,
     }
   }
   const auto& path = m_LivePreviewFrames.back()->path;
-  if (courseOnly && settings.m_sRouteThickness->GetValue() > 0 && !path.empty()) {
+  if (courseOnly && !validated &&
+      settings.m_sRouteThickness->GetValue() > 0 && !path.empty()) {
     dc.SetPen(wxPen(wxColour(0, 120, 145, 220), 2, wxPENSTYLE_SHORT_DASH));
     polyline(path);
     const auto pixel = point(path.back());
@@ -677,6 +756,18 @@ void RouteMapOverlay::InstallModernNativeResult(
   InstallResultDiagnostics(std::move(diagnostics));
   const bool resourceExhausted = ResourceExhausted();
   const bool complete = resultComplete && !resourceExhausted;
+  {
+    wxMutexLocker lock(routemutex);
+    m_ClosestSearchPreviews.clear();
+    m_LiveCandidates.clear();
+    m_SelectedLiveCandidateId.clear();
+    if (complete || result.status == wr::RoutingStatus::Cancelled) {
+      if (m_IncompleteSearchRoute)
+        wxLogMessage("WR_PARTIAL_PREVIEW cleared complete=%d", complete ? 1 : 0);
+      m_IncompleteSearchRoute.reset();
+      m_IncompleteSearchRemainingNm = std::numeric_limits<double>::infinity();
+    }
+  }
   m_ModernNativeEstimatedPolar = complete &&
       (result.validation.estimatedPolarWind ||
        std::any_of(result.warnings.begin(), result.warnings.end(),
@@ -933,7 +1024,16 @@ RouteMapOverlay::RetainedCandidates() {
 }
 
 bool RouteMapOverlay::SelectRetainedCandidate(const std::string& id) {
-  if (Running() || !Finished() || !ReachedDestination() ||
+  if (Running()) {
+    if (CancellationFlag()->load()) return false;
+    Lock();
+    const bool available = std::any_of(m_LiveCandidates.begin(), m_LiveCandidates.end(),
+        [&](const auto& candidate) { return candidate.id == id; });
+    if (available) m_SelectedLiveCandidateId = id;
+    Unlock();
+    return available;
+  }
+  if (!Finished() || !ReachedDestination() ||
       !GetDiagnosticError().empty()) return false;
   const auto candidates = RetainedCandidates();
   for (const auto& candidate : candidates) {
@@ -1026,6 +1126,29 @@ void RouteMapOverlay::RenderPartialRoute(piDC& dc, PlugIn_ViewPort& vp) {
                 std::clamp(end.y + 8, 4, std::max(4, vp.pix_height - height - 4)));
     break;
   }
+}
+
+void RouteMapOverlay::RenderIncompleteSearchRoute(piDC& dc, PlugIn_ViewPort& vp) {
+  Lock();
+  const auto preview = m_IncompleteSearchRoute;
+  const auto remaining = m_IncompleteSearchRemainingNm;
+  const bool verified = !m_LiveCandidates.empty();
+  Unlock();
+  if (!preview || verified || CancellationFlag()->load()) return;
+  dc.SetPen(wxPen(wxColour(105, 108, 112), 2, wxPENSTYLE_SHORT_DASH));
+  wxPoint previous;
+  bool havePrevious = false;
+  for (const auto& p : preview->path) {
+    wxPoint pixel;
+    WR_GetCanvasPixLL(&vp, &pixel, p.latitude, p.longitude);
+    if (havePrevious && std::abs(pixel.x - previous.x) < vp.pix_width / 2)
+      dc.DrawLine(previous.x, previous.y, pixel.x, pixel.y);
+    previous = pixel;
+    havePrevious = true;
+  }
+  dc.SetTextForeground(wxColour(80, 83, 87));
+  dc.DrawText(wxString::Format(_("Unvalidated partial preview — %.1f NM remaining"),
+                              remaining), previous.x + 8, previous.y + 8);
 }
 
 void RouteMapOverlay::DeleteThread() {
@@ -1286,9 +1409,14 @@ void RouteMapOverlay::Render(wxDateTime time, SettingsDialog& settingsdialog,
     return;
   }
   if (Running() && justendroute) {
+    if (settingsdialog.m_sRouteThickness->GetValue() > 0)
+      RenderIncompleteSearchRoute(dc, vp);
     RenderModernPreview(settingsdialog, dc, vp, true);
     return;
   }
+  if (justendroute && !ReachedDestination() &&
+      settingsdialog.m_sRouteThickness->GetValue() > 0)
+    RenderIncompleteSearchRoute(dc, vp);
   dc.SetPen(*wxBLACK);                // reset pen
   dc.SetBrush(*wxTRANSPARENT_BRUSH);  // reset brush
   if (!justendroute) {
@@ -2725,6 +2853,12 @@ void RouteMapOverlay::Clear() {
   RequestModernPreview(false);
   m_LivePreview.Begin();
   m_LivePreviewFrames.clear();
+  m_IncompleteSearchRoute.reset();
+  m_IncompleteSearchRemainingNm = std::numeric_limits<double>::infinity();
+  m_ClosestSearchPreviews.clear();
+  m_EngineOutcomes.clear();
+  m_LiveCandidates.clear();
+  m_SelectedLiveCandidateId.clear();
   m_LivePreviewSequence = 0;
   decltype(m_RetainedCandidates)().swap(m_RetainedCandidates);
   m_SelectedRetainedCandidateId.clear();

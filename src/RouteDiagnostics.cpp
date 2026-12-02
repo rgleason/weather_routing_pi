@@ -241,6 +241,28 @@ wxString DiagnosticSeverityTitle(DiagnosticSeverity severity) {
   }
   return {};
 }
+wxString EngineOutcomeText(const wxString& engine,
+                           const wr::RoutingResult& result) {
+  auto status = result.status;
+  if (Complete(status)) {
+    if (result.validation.passed && !result.legs.empty() &&
+        result.legs.back().endTime > result.legs.front().startTime)
+      return wxString::Format(_("%s - Validated arrival at %s UTC, %.1f NM"),
+          engine, DiagnosticTimeUtc(result.legs.back().endTime),
+          result.metrics.distanceNm);
+    status = wr::RoutingStatus::ValidationFailure;
+  }
+  auto text = wxString::Format(_("%s - %s"), engine,
+                              ResultStatusTitle(status, result.message));
+  if (status != wr::RoutingStatus::Cancelled &&
+      std::isfinite(result.diagnostics.closestApproachNm))
+    text += wxString::Format(_(" (closest approach %.1f NM remaining)"),
+                             result.diagnostics.closestApproachNm);
+  const auto reason = wxString::FromUTF8(result.message.c_str()).BeforeFirst('\n');
+  if (!reason.empty()) text += "\n  " + reason;
+  return text;
+}
+
 wxString RoutingStatusTitle(wr::RoutingStatus status) {
   switch (status) {
     case wr::RoutingStatus::Complete:

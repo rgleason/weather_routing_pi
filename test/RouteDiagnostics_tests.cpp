@@ -85,6 +85,22 @@ TEST(RouteDiagnostics, LiveSnapshotRefreshKeepsSetupAndReplacesOldProgress) {
   EXPECT_EQ(report.items.size(), 2U);
 }
 
+TEST(RouteDiagnostics, EngineOutcomesDistinguishAnArrivalFromAProvisionalApproach) {
+  auto result = Completed();
+  result.metrics.distanceNm = 43.5;
+  auto text = weather_routing::EngineOutcomeText("Quick2", result);
+  EXPECT_NE(text.Find("Validated arrival"), wxNOT_FOUND);
+  EXPECT_NE(text.Find("43.5 NM"), wxNOT_FOUND);
+
+  result.validation.passed = false;
+  result.diagnostics.closestApproachNm = 3.1;
+  result.message = "Could not connect to the destination";
+  text = weather_routing::EngineOutcomeText("Alternative", result);
+  EXPECT_EQ(text.Find("Validated arrival"), wxNOT_FOUND);
+  EXPECT_NE(text.Find("3.1 NM remaining"), wxNOT_FOUND);
+  EXPECT_NE(text.Find("Could not connect to the destination"), wxNOT_FOUND);
+}
+
 TEST(RouteDiagnostics, RickGetsSelectionAndProviderCauseRatherThanGenericWind) {
   const auto report = weather_routing::CheckWindSourceSelection(false, true, false);
   ASSERT_TRUE(report.HasErrors());

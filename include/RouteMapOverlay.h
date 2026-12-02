@@ -24,6 +24,7 @@
 #include <cmath>
 #include <vector>
 #include <string>
+#include <map>
 
 #include "RoutingWorkerBudget.h"
 #include "RouteMap.h"
@@ -365,13 +366,18 @@ public:
       const supercpn::weather_routing::RoutingProgressUpdate& progress,
       std::uint64_t generation, const wxString& engineLabel = wxString());
   bool GetModernNativeProgress(wxString& stage, wxString& detail);
+  void RecordEngineOutcome(const wxString& engine,
+      const supercpn::weather_routing::RoutingResult& result,
+      std::uint64_t previewPhase, std::uint64_t generation);
+  wxString EngineOutcomeText();
   wxString DiagnosticReportText();
   std::uint64_t ModernProgressGeneration() const {
     return m_ModernProgress.Read().generation;
   }
   std::uint64_t NextModernPreviewPhase() { return ++m_LivePreviewPhase; }
   std::uint64_t ModernPreviewGeneration() const { return m_LivePreview.Read().generation; }
-  void SetModernPreview(std::shared_ptr<const supercpn::weather_routing::RoutingPreview>, std::uint64_t);
+  void SetModernPreview(std::shared_ptr<const supercpn::weather_routing::RoutingPreview>,
+                        std::uint64_t, supercpn::weather_routing::GeoPoint destination);
   bool WantsModernPreview() const { return m_LivePreviewWanted.load(std::memory_order_relaxed); }
   void RequestModernPreview(bool value) { m_LivePreviewWanted.store(value, std::memory_order_relaxed); }
   bool ConsumeModernPreview();
@@ -405,7 +411,9 @@ public:
   std::optional<weather_routing::RoutingWorkerBudget::Slot> TryAdmitMethodWorker() {
     return m_RoutingWorkerBudget ? m_RoutingWorkerBudget->TryAcquire() : std::nullopt;
   }
-  void PublishValidatedSearchRoute(const supercpn::weather_routing::RoutingResult&);
+  weather_routing::RetainedRouteCandidate PublishCandidate(
+      weather_routing::RetainedRouteCandidate candidate);
+  std::vector<weather_routing::RetainedRouteCandidate> ComparisonCandidates();
   bool ValidatedRouteNeedsRefresh() { return m_ValidatedRouteChanged.exchange(false); }
   bool ExploringMethods() const { return m_ExploringMethods.load(); }
   void SetExploringMethods(bool active) { m_ExploringMethods.store(active); }
@@ -420,6 +428,7 @@ public:
   bool SelectPartialCandidate(const std::string& id);
   bool HasSelectedPartial();
   void RenderPartialRoute(piDC&, PlugIn_ViewPort&);
+  void RenderIncompleteSearchRoute(piDC&, PlugIn_ViewPort&);
   std::string SelectedRetainedCandidateId() {
     if (Running()) return {};
     Lock();
@@ -574,7 +583,12 @@ private:
   unsigned m_ParallelMethodLimit{};
   bool m_AdditionalCalculationHelpers{false};
   using LivePreview = std::shared_ptr<const supercpn::weather_routing::RoutingPreview>;
-  LivePreview m_ValidatedSearchRoute;
+  LivePreview m_IncompleteSearchRoute;
+  double m_IncompleteSearchRemainingNm{std::numeric_limits<double>::infinity()};
+  std::map<std::uint64_t, std::pair<LivePreview, double>> m_ClosestSearchPreviews;
+  wxString m_EngineOutcomes;
+  std::vector<weather_routing::RetainedRouteCandidate> m_LiveCandidates;
+  std::string m_SelectedLiveCandidateId;
   std::atomic<bool> m_ValidatedRouteChanged{false};
   std::atomic<bool> m_ExploringMethods{false};
   weather_routing::RoutingProgressState<LivePreview> m_LivePreview;

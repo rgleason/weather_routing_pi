@@ -2675,6 +2675,25 @@ void WeatherRouting::ShowRoutingProgress(const wxString& title) {
 #else
         wxHORIZONTAL);
 #endif
+    m_CompareProgressButton = new wxButton(
+        m_RoutingProgressDialog, wxID_ANY, _("Compare validated routes"));
+    m_CompareProgressButton->Disable();
+    m_CompareProgressButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+      const auto selected = CurrentRouteMaps();
+      for (auto* route : selected) {
+        if (!route->ComparisonCandidates().empty()) {
+          ShowRouteComparison(false, route);
+          return;
+        }
+      }
+      for (auto* route : m_RunningRouteMaps) {
+        if (!route->ComparisonCandidates().empty()) {
+          ShowRouteComparison(false, route);
+          return;
+        }
+      }
+    });
+    buttons->Add(m_CompareProgressButton, 0, wxALL | wxEXPAND, 5);
     wxButton* hide = new wxButton(m_RoutingProgressDialog, wxID_ANY, _("Hide"));
     wxButton* stop = new wxButton(m_RoutingProgressDialog, wxID_ANY,
                                   _("Stop all computations"));
@@ -2713,7 +2732,7 @@ void WeatherRouting::ShowRoutingProgress(const wxString& title) {
     primaryButtons->Add(stop, 1, wxALL | wxEXPAND, 5);
     buttons->Add(primaryButtons, 0, wxEXPAND);
     topSizer->Add(buttons, 0, wxEXPAND);
-    for (auto* button : {hide, stop, stopExtra}) {
+    for (auto* button : {hide, stop, stopExtra, m_CompareProgressButton}) {
       button->SetMinSize(wxSize(180, 72));
       button->GetHandle()->setStyleSheet(
           "QPushButton { font-size: 17pt; padding: 8px; color: #173849; "
@@ -2875,6 +2894,15 @@ void WeatherRouting::OnRoutingProgressTimer(wxTimerEvent&) {
 }
 
 void WeatherRouting::RefreshRoutingProgressTiming() {
+  if (m_CompareProgressButton && m_RoutingProgressDialog && m_RoutingProgressDialog->IsShown()) {
+    const auto available = [](auto* route) {
+      return !route->ComparisonCandidates().empty();
+    };
+    const auto selected = CurrentRouteMaps();
+    m_CompareProgressButton->Enable(
+        std::any_of(selected.begin(), selected.end(), available) ||
+        std::any_of(m_RunningRouteMaps.begin(), m_RunningRouteMaps.end(), available));
+  }
   if (m_StopComfortButton) {
     bool exploring = false;
     for (auto* route : m_WeatherRoutes)
@@ -3341,6 +3369,9 @@ void WeatherRouting::FinishChartSafetyComputeProgressIfDone() {
                                m_ChartSafetyComputeProgressCompletedRoutes)
             : _("Weather route computation finished. See the route State for "
                 "its result or failure reason.");
+    const auto selected = CurrentRouteMaps();
+    if (m_ChartSafetyComputeProgressTotalRoutes == 1 && selected.size() == 1)
+      detail += selected.front()->EngineOutcomeText();
   }
   FinishRoutingProgress(stage, detail);
   wxLogMessage(
@@ -13070,20 +13101,74 @@ void WeatherRouting::ExportRoute(RouteMapOverlay& routemapoverlay) {
     return;
   }
 
-  RouteMapConfiguration c = routemapoverlay.GetConfiguration();
+  WriteRouteGpx(routemapoverlay.GetConfiguration(), routemapoverlay.StartTime(),
+                plotdata, simplified, {});
+}
 
+void WeatherRouting::ExportCandidateGpx(
+    const weather_routing::RetainedRouteCandidate& candidate) {
+  namespace wr = supercpn::weather_routing;
+  const auto& result = *candidate.result;
+  const auto& c = candidate.configuration;
+  if (!result.validation.passed || result.legs.empty() ||
+      wr::distanceNm(result.legs.back().end, {c.EndLat, c.EndLon}) > 1e-6)
+    return;
+  const auto time = [](wr::TimePoint value) {
+    return wxDateTime(static_cast<time_t>(value.time_since_epoch().count()));
+  };
+  bool useChart = false, enforceChart = false;
+  ReadExperimentalChartSafetySettings(useChart, enforceChart);
+  if (c.DetectLand && useChart && enforceChart) {
+    ConstraintChecker::ResetSegmentSafetyDiagnostics(useChart, enforceChart);
+    ConstraintChecker::SetSegmentSafetyDiagnosticContext(_("Candidate GPX export"));
+    for (const auto& leg : result.legs) {
+      auto segment = c;
+      segment.time = time(leg.startTime);
+      wxString reason;
+      if (!ConstraintChecker::CheckFinalRouteLandConstraint(
+              segment, leg.start.latitude, leg.start.longitude,
+              leg.end.latitude, leg.end.longitude,
+              wr::initialBearingDegrees(leg.start, leg.end), &reason,
+              leg.coastalDepartureEgress,
+              wr::distanceNm(leg.end, {c.EndLat, c.EndLon}) <= 1e-6)) {
+        WR_MessageBox(_("Candidate GPX export failed the chart check.") + "\n" + reason,
+                      _("Weather Routing"), wxOK | wxICON_WARNING, this);
+        return;
+      }
+    }
+  }
+  const auto point = [&](wr::GeoPoint position, wr::TimePoint when) {
+    PlotData data{};
+    data.lat = position.latitude;
+    data.lon = position.longitude;
+    data.time = time(when);
+    return data;
+  };
+  std::vector<PlotData> points;
+  points.reserve(result.legs.size() + 1);
+  points.push_back(point(result.legs.front().start, result.legs.front().startTime));
+  for (const auto& leg : result.legs) points.push_back(point(leg.end, leg.endTime));
+  WriteRouteGpx(c, points.front().time, points, false,
+                wxString::FromUTF8(result.engineIdentity.c_str()));
+}
+
+void WeatherRouting::WriteRouteGpx(
+    const RouteMapConfiguration& c, const wxDateTime& departure,
+    const std::vector<PlotData>& plotdata, bool simplified,
+    const wxString& engine) {
   SimpleRoute new_route;
   new_route.m_GUID = GetNewGUID();
 
   new_route.m_RouteNameString =
       "WXRoute_" + m_SettingsDialog.FormatTime(
-                       routemapoverlay.StartTime(), _T("%m-%d-%y_%H-%M"),
+                       departure, _T("%m-%d-%y_%H-%M"),
                        false);
   new_route.m_RouteNameString += "_" + c.Start + "_" + c.End;
+  if (!engine.empty()) new_route.m_RouteNameString += "_" + engine;
 
   new_route.m_RouteStartString = c.Start;
   new_route.m_RouteEndString = c.End;
-  new_route.m_PlannedDeparture = routemapoverlay.StartTime();
+  new_route.m_PlannedDeparture = departure;
 
   std::vector<double> lat;
   std::vector<double> lon;
