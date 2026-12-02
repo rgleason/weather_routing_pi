@@ -3323,6 +3323,13 @@ void summariseDeliveredRoute(RoutingResult& result) {
   calculateResultSummaries(result);
 }
 
+static unsigned normalizedRoutingEffort(unsigned effort) {
+  if (effort <= 125) return 100U;
+  if (effort <= 175) return 150U;
+  if (effort <= 300) return 200U;
+  return 400U;
+}
+
 RoutingResult Solver::route(
     const RoutingRequest& request,
     const RoutingEnvironment& environment) const {
@@ -3333,14 +3340,8 @@ RoutingResult Solver::routeThroughEffortTier(
     const RoutingRequest& request, const RoutingEnvironment& environment,
     unsigned maximumEffortTier, unsigned minimumEffortTier,
     std::uint64_t sharedGeneratedBudget) const {
-  const auto normalizedEffort = [](unsigned effort) {
-    if (effort <= 125) return 100U;
-    if (effort <= 175) return 150U;
-    if (effort <= 300) return 200U;
-    return 400U;
-  };
   const unsigned selectedEffort =
-      normalizedEffort(request.options.routingEffortPercent);
+      normalizedRoutingEffort(request.options.routingEffortPercent);
   const std::array<unsigned, 4> tiers{100U, 150U, 200U, 400U};
   const auto scale = [&](std::uint64_t value, unsigned tier) {
     if (selectedEffort == tier || value == 0) return value;
@@ -4027,6 +4028,8 @@ RoutingResult professional_policy::detail::solveProfessional(
       distanceNm(quickIncumbent->legs.back().end, request.destination) < 0.05 &&
       (options.policy!=Policy::Sanity || quickIncumbent->legs.back().endTime<=
           request.departure+request.limits.maximumRouteDuration);
+  const bool coastalIncumbent = quickComplete &&
+      quickIncumbent->searchVariant == "coastal-professional-incumbent";
 
   RoutingRequest adaptive = request;
   const double passageNm = distanceNm(request.start, request.destination);
@@ -4172,7 +4175,8 @@ RoutingResult professional_policy::detail::solveProfessional(
   }
   RoutingResult broadInitial;
   const bool unrestrictedInitialTried = options.policy == Policy::Sanity &&
-      options.unrestrictedFirst && options.focusForwardCorridor && !quickComplete &&
+      options.unrestrictedFirst && options.focusForwardCorridor &&
+      (!quickComplete || coastalIncumbent) &&
       fastestObjective && adaptive.options.useGraphFallback;
   if (unrestrictedInitialTried) {
     Context observer{options,diagnostics};
@@ -4182,7 +4186,10 @@ RoutingResult professional_policy::detail::solveProfessional(
     broadOptions.focusForwardCorridor=false;
     broadOptions.adaptiveCorridor=false;
     broadOptions.unrestrictedFirst=false;
-    broadInitial = quickComplete
+    // The first unrestricted pass can find a quicker route in waters where
+    // the focused search cannot. A coastal route makes it safe to skip
+    // repeating an unsuccessful broad pass at every higher effort tier.
+    broadInitial = coastalIncumbent
         ? Solver{broadOptions,diagnostics}.routeThroughEffortTier(adaptive,environment,100)
         : Solver{broadOptions,diagnostics}.route(adaptive,environment);
     observer.emit("unrestricted_initial","end",toString(broadInitial.status),
@@ -4213,17 +4220,22 @@ RoutingResult professional_policy::detail::solveProfessional(
         "horizon_s="+std::to_string(focusedRequest.limits.maximumRouteDuration.count()),
         request.start,request.departure,RoutingDiagnostics{});
   }
-  // Quick keeps its established one-tier improvement budget. A broad native
-  // solve is evidence of the refinement actually needed; do not reduce its
-  // independent focused comparison back to 100% regardless of difficulty.
   const unsigned focusedTier = broadInitialComplete
-      ? std::max(100U,broadInitial.diagnostics.completedEffortPercent) : 100U;
-  RoutingResult result = quickComplete
-      ? Solver{options, diagnostics}.routeThroughEffortTier(focusedRequest, environment, 100)
-      : broadInitialComplete
-          ? Solver{options, diagnostics}.routeThroughEffortTier(
-                focusedRequest,environment,focusedTier,focusedTier)
-          : Solver{options, diagnostics}.route(focusedRequest, environment);
+      ? std::max(100U, broadInitial.diagnostics.completedEffortPercent) : 100U;
+  Solver solver{options, diagnostics};
+  RoutingResult result;
+  if (broadInitialComplete) {
+    result = solver.routeThroughEffortTier(focusedRequest, environment, focusedTier, focusedTier);
+  } else if (coastalIncumbent) {
+    // The route is already viable. Use the selected effort for one bounded
+    // comparison instead of restarting the approach at every smaller tier.
+    const auto effort = normalizedRoutingEffort(request.options.routingEffortPercent);
+    result = solver.routeThroughEffortTier(focusedRequest, environment, effort, effort);
+  } else if (quickComplete) {
+    result = solver.routeThroughEffortTier(focusedRequest, environment, 100);
+  } else {
+    result = solver.route(focusedRequest, environment);
+  }
   // Cancellation of the whole request dominates both incumbents, including
   // a cancellation delivered after candidate acceptance or during replay.
   // Keep the instrumented baseline policy unchanged for comparisons.
@@ -4252,9 +4264,10 @@ RoutingResult professional_policy::detail::solveProfessional(
       (!professionalComplete ||
        quickIncumbent->metrics.elapsed <= result.metrics.elapsed);
   std::ostringstream comparison;
-  comparison << "Professional comparison: quick="
+  comparison << (coastalIncumbent ? "Professional comparison: coastal="
+                                  : "Professional comparison: quick=")
              << (quickIncumbent ? toString(quickIncumbent->status) : "not_run")
-             << " quick_passage_s="
+             << (coastalIncumbent ? " coastal_passage_s=" : " quick_passage_s=")
              << (quickComplete ? quickIncumbent->metrics.elapsed.count() : -1)
              << " professional=" << toString(result.status)
              << " professional_passage_s="
@@ -4278,7 +4291,8 @@ RoutingResult professional_policy::detail::solveProfessional(
     note << "Professional unrestricted initial: validated=" << broadInitialComplete
          << " broad_generated=" << broadInitial.diagnostics.cumulativeGeneratedStates
          << " focused_horizon_s=" << focusedRequest.limits.maximumRouteDuration.count()
-         << " focused_tier_cap=" << (broadInitialComplete?focusedTier:quickComplete?100:400);
+         << " focused_tier_cap=" << (broadInitialComplete ? focusedTier
+             : normalizedRoutingEffort(request.options.routingEffortPercent));
     selected.diagnostics.stageStopReasons.push_back(note.str());
   }
   const auto complete = [](const RoutingResult& candidate) {
@@ -4514,12 +4528,15 @@ RoutingResult professional_policy::detail::solveProfessional(
       selected.diagnostics.stageStopReasons.begin(), comparison.str());
   selected.diagnostics.stageStopReasons.insert(
       selected.diagnostics.stageStopReasons.begin(),
-      "Professional Quick incumbent: " +
+      std::string(coastalIncumbent ? "Professional coastal incumbent: "
+                                   : "Professional Quick incumbent: ") +
           std::string(quickComplete ? "validated" : "unavailable") +
           "; Professional tier cap=" +
-          std::to_string(quickComplete ? 100 :
+          std::to_string(quickComplete && !coastalIncumbent ? 100 :
               request.options.routingEffortPercent) +
-          "% ; selected=" + (selectedFromQuick ? "Quick" : "Professional"));
+          "% ; selected=" + (selectedFromQuick
+              ? (coastalIncumbent ? quickIncumbent->engineIdentity : "Quick")
+              : "Professional"));
   return selected;
 }
 

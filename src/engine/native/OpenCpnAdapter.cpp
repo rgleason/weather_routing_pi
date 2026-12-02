@@ -1855,6 +1855,51 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         wxLogMessage("WR_PROFESSIONAL_QUICK_DIAGNOSTIC %s",
                      wxString::FromUTF8(reason.c_str()));
       if (quick.status == wr::RoutingStatus::Cancelled) return quick;
+      if (!weather_routing::native::AcceptedRoute(quick) &&
+          configuration.EngineSettings.engine != weather_routing::RoutingEngine::ProfessionalOld &&
+          selectedConfiguration.AutomaticAdaptiveSettings &&
+          selectedConfiguration.TimeMode ==
+              RouteMapConfiguration::ROUTE_BY_DEPARTURE_TIME &&
+          selectedConfiguration.DetectLand &&
+          selectedConfiguration.shoreline_dataset && solveEnvironment.performance &&
+          wr::distanceNm(solveRequest.start, solveRequest.destination) <= 300.0 &&
+          !solveRequest.cancellation.cancelled()) {
+        // Seek a checked coastal route before investing in an unrestricted
+        // search. Its arrival gives the refinement a useful bound.
+        const auto coast = std::make_shared<meridian_routing::ShorelineHints>(
+            selectedConfiguration.shoreline_dataset);
+        auto coastalRequest = solveRequest;
+        coastalRequest.cancellation = solveRequest.cancellation.bounded(
+            std::chrono::steady_clock::now() + std::chrono::seconds{90}, {});
+        coastalRequest.partials.reset();
+        coastalRequest.departureGuide =
+            corridor_routing::BuildDepartureGuide(coastalRequest, coast.get());
+        if (coastalRequest.departureGuide ||
+            corridor_routing::BlockedCoastalDeparture(coastalRequest, coast.get())) {
+          auto seed = corridor_routing::CoastalIncumbent(
+              coastalRequest, solveEnvironment, coast);
+          if (AcceptAdaptiveGeometry(selectedConfiguration, solveRequest, seed)) {
+            seed.validation = wr::RouteValidator{}.validate(
+                solveRequest, solveEnvironment, *solveEnvironment.performance,
+                seed.legs, &seed.diagnostics);
+            seed.diagnostics.validationSamples += seed.validation.samples;
+            if (seed.validation.passed && !solveRequest.cancellation.cancelled()) {
+              wxLogMessage("WR_PROFESSIONAL_COASTAL_INCUMBENT method=%s passage_s=%lld",
+                           wxString::FromUTF8(seed.engineIdentity.c_str()),
+                           static_cast<long long>(seed.metrics.elapsed.count()));
+              seed.searchVariant = "coastal-professional-incumbent";
+              auto result = wr::ProfessionalEngine{}.route(
+                  solveRequest, solveEnvironment, &seed);
+              if (weather_routing::native::AcceptedRoute(result)) {
+                result.searchVariant = seed.searchVariant;
+                result.engineIdentity = selectedConfiguration.EngineSettings.EngineId();
+                return result;
+              }
+              if (solveRequest.cancellation.cancelled()) return result;
+            }
+          }
+        }
+      }
       return wr::ProfessionalEngine{}.route(
           solveRequest, solveEnvironment, &quick);
     }
@@ -2149,7 +2194,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     }
 
     auto regular = solveAdaptive(solveRequest, solveEnvironment, settings, methodStop, onRepair);
-    if (!HasCoastalRecovery(selected) || settings.chart_safety_scout_preview ||
+    if (regular.searchVariant == "coastal-professional-incumbent" ||
+        !HasCoastalRecovery(selected) || settings.chart_safety_scout_preview ||
         settings.TimeMode == RouteMapConfiguration::ROUTE_BY_ARRIVAL_TIME ||
         !settings.DetectLand || !settings.shoreline_dataset ||
         solveRequest.cancellation.cancelled())
