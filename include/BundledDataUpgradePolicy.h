@@ -32,6 +32,7 @@ inline bool CanSkipBundledDataUpdate(int installed, int major, int minor) {
   if (major == 2 && minor == 12) return installed >= 205 && installed <= 211;
   // Coastal engine recovery ships the same boats, polars and examples.
   if (major == 1 && minor == 46) return installed >= 138 && installed <= 145;
+  if (major == 1 && minor == 48) return installed == 147;
   return installed >= 124 && installed <= 132 && major == 1 &&
          minor >= 25 && minor <= 33;
 }

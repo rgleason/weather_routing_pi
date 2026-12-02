@@ -1740,8 +1740,9 @@ void ConfigurationDialog::UpdateEngineControls() {
   for (auto* route : m_WeatherRouting.CurrentRouteMaps(false))
     allNative = allNative && ModernNativeRouteEnabled(route->GetConfiguration());
   m_cbInvertedRegions->Enable(!allNative);
-  // Both native engines pass this option to the shared polar evaluator.
-  m_cbOptimizeTacking->Enable(!running && engine != weather_routing::RoutingEngine::Original);
+  m_cbOptimizeTacking->Enable(!running);
+  m_cbOptimizeTacking->SetToolTip(
+      _("Quick tests the polar's best upwind and downwind angles and validates each tack or gybe as a sailing leg."));
   m_cIntegrator->Enable(!allNative);
   // Departure concurrency is a scheduler setting shared by all three engines.
   m_sDepartureTimeOptimizationConcurrentRoutes->Enable(!running);
@@ -2340,10 +2341,12 @@ bool ConfigurationDialog::RunEngineHostContract() {
   SetConfigurations({routes.front()->GetConfiguration()});
   passed &= m_cbAutoEngines[1]->IsChecked() && m_cbAutoEngines[2]->IsChecked() &&
             !m_cbAutoEngines[3]->IsChecked() && m_cbAllEngines[3]->IsChecked();
-  if (auto* config = GetOCPNConfigObject())
+  if (auto* config = GetOCPNConfigObject()) {
     passed &= config->ReadLong("/PlugIns/WeatherRouting/LastUsedConfiguration/AutoEngineMask", -1) ==
               changed.EngineSettings.autoEngines;
-  else passed = false;
+    passed &= config->ReadLong("/PlugIns/WeatherRouting/LastUsedConfiguration/AllEngineMask", -1) ==
+              changed.EngineSettings.allEngines;
+  } else passed = false;
   choose(m_cRoutingEngine, weather_routing::EngineSelection(weather_routing::RoutingEngine::Atlas));
   tick(m_cbAutoEngines[5], true);
   passed &= routes.front()->GetConfiguration().EngineSettings.EngineId() == "atlas" &&

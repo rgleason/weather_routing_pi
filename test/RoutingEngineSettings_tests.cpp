@@ -131,8 +131,8 @@ TEST(RoutingEngineSettings, FirstInstallAutoButUpgradePreservesEveryExistingSele
   wr::RoutingEngineSettings fresh;
   wr::ApplyFirstUseEngineDefaults(fresh, false);
   EXPECT_EQ(fresh.engine, wr::RoutingEngine::Auto);
-  EXPECT_EQ(fresh.autoEngines, wr::kFirstInstallEnginesMask);
-  EXPECT_EQ(fresh.allEngines, wr::kFirstInstallEnginesMask);
+  EXPECT_EQ(fresh.autoEngines, wr::kSelectableEnginesMask);
+  EXPECT_EQ(fresh.allEngines, wr::kSelectableEnginesMask);
   for (const char* id : {"original", "quick", "main", "auto", "all", "unknown"}) {
     TiXmlElement xml("Configuration");
     xml.SetAttribute("RoutingEngine", id);
@@ -145,6 +145,14 @@ TEST(RoutingEngineSettings, FirstInstallAutoButUpgradePreservesEveryExistingSele
   auto existing = wr::ReadRoutingEngineSettings(legacy);
   wr::ApplyFirstUseEngineDefaults(existing, true);
   EXPECT_EQ(existing.engine, wr::RoutingEngine::Main);
+
+  fresh.autoEngines &= ~wr::EngineBit(wr::RoutingEngine::Atlas);
+  fresh.allEngines &= ~wr::EngineBit(wr::RoutingEngine::Meridian);
+  TiXmlElement xml("Configuration");
+  wr::WriteRoutingEngineSettings(fresh, xml);
+  auto reloaded = wr::ReadRoutingEngineSettings(xml);
+  wr::ApplyFirstUseEngineDefaults(reloaded, true);
+  EXPECT_EQ(reloaded, fresh);
 }
 
 TEST(RoutingEngineSettings, BundledFirstInstallExamplesSelectAuto) {
@@ -630,7 +638,7 @@ TEST(RoutingEngineSettings, AdditionalEngineReleasePreservesExistingBundledData)
 TEST(RoutingEngineSettings, ExistingMembershipIsPreservedWithBothNewBits) {
   const auto bit=wr::EngineBit(wr::RoutingEngine::Meridian);
   ASSERT_EQ(bit,64U);
-  for (unsigned mask : {0U,23U,31U,63U,64U,96U,127U,128U,255U}) {
+  for (unsigned mask : {0U,23U,31U,63U,64U,96U,127U,128U,255U,511U}) {
     wr::RoutingEngineSettings selected;selected.engine=wr::RoutingEngine::Auto;
     selected.autoEngines=mask;selected.allEngines=mask;
     TiXmlElement xml("Configuration");wr::WriteRoutingEngineSettings(selected,xml);
@@ -642,8 +650,8 @@ TEST(RoutingEngineSettings, ExistingMembershipIsPreservedWithBothNewBits) {
     EXPECT_EQ(selected.autoEngines,mask);EXPECT_EQ(selected.allEngines,mask);
   }
   wr::RoutingEngineSettings fresh;wr::ApplyFirstUseEngineDefaults(fresh,false);
-  EXPECT_EQ(fresh.autoEngines, 127U);
-  EXPECT_EQ(fresh.allEngines, 127U);
+  EXPECT_EQ(fresh.autoEngines, 511U);
+  EXPECT_EQ(fresh.allEngines, 511U);
   EXPECT_NE(fresh.autoEngines & bit, 0U);
   EXPECT_NE(fresh.allEngines & bit, 0U);
   const wr::RoutingEngine oldBits[]={wr::RoutingEngine::Original,wr::RoutingEngine::Quick2,
@@ -663,4 +671,9 @@ TEST(RoutingEngineSettings, CoastalEngineUpgradeKeepsInstalledDataAndExamples) {
     EXPECT_TRUE(wr::CanSkipBundledDataUpdate(installed, 1, 46));
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(137, 1, 46));
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(0, 1, 46));
+}
+
+TEST(RoutingEngineSettings, TackingAndNewtonUpgradeKeepsInstalledData) {
+  EXPECT_TRUE(wr::CanSkipBundledDataUpdate(147, 1, 48));
+  EXPECT_FALSE(wr::CanSkipBundledDataUpdate(0, 1, 48));
 }

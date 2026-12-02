@@ -151,6 +151,10 @@ struct PerformanceCandidate {
 class VesselPerformanceModel {
 public:
   virtual ~VesselPerformanceModel() = default;
+  // True-wind angles of physical headings worth testing on either tack.
+  [[nodiscard]] virtual std::vector<double> preferredTackingAngles(double) const {
+    return {};
+  }
   // A model must explicitly distinguish usable zero performance from missing
   // data before motor-only routing may relax sailing-angle restrictions.
   [[nodiscard]] virtual std::optional<double> bestSailingSpeedAt(

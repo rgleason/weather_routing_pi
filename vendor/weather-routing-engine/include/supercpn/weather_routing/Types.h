@@ -360,6 +360,8 @@ struct RoutingProgressUpdate {
   std::uint64_t landChecks{};
   double closestApproachNm{std::numeric_limits<double>::infinity()};
   unsigned effortPercent{100};
+  std::optional<TimePoint> frontierTime{};
+  std::optional<Duration> timeSinceCloserApproach{};
 };
 
 using RoutingProgressCallback =

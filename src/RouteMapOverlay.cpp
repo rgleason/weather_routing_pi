@@ -475,6 +475,17 @@ void RouteMapOverlay::SetModernNativeProgress(
   if (std::isfinite(progress.closestApproachNm))
     detail += wxString::Format(_("; closest approach %.1f NM remaining"),
                               progress.closestApproachNm);
+  if (progress.frontierTime) {
+    const wxDateTime time{static_cast<time_t>(
+        progress.frontierTime->time_since_epoch().count())};
+    detail += wxString::Format(_("\nSearching conditions at %s UTC"),
+                              time.Format("%Y-%m-%d %H:%M", wxDateTime::UTC));
+  }
+  if (progress.timeSinceCloserApproach >= std::chrono::hours{1})
+    detail += wxString::Format(
+        _("\nClosest approach improved by less than 0.25 NM in %lld simulated hours"),
+        static_cast<long long>(std::chrono::duration_cast<std::chrono::hours>(
+            *progress.timeSinceCloserApproach).count()));
   if (!engineLabel.empty()) stage = engineLabel + ": " + stage;
   m_ModernProgress.Publish(generation, {stage, detail});
 }

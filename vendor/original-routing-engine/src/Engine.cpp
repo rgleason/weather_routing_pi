@@ -122,6 +122,10 @@ public:
   GuardPerformance(std::shared_ptr<const wr::VesselPerformanceModel> s,
                    Arena& a)
       : source(std::move(s)), arena(a) {}
+  std::vector<double> preferredTackingAngles(double tws) const override {
+    arena.checkpoint();
+    return source->preferredTackingAngles(tws);
+  }
   bool valid(std::string* p = nullptr) const override {
     return source->valid(p);
   }
@@ -688,8 +692,9 @@ public:
   // An explicit two-leg tack/gybe, never an optimized-speed straight chord.
   // The durations are solved against actual integrated endpoints, then each
   // sailed segment and its land margin is checked before independent replay.
-  std::optional<std::vector<Motion>> dogleg(const State& s, wr::GeoPoint target,
-                                            wr::Duration allowance) {
+  std::optional<std::vector<Motion>> dogleg(
+      const State& s, wr::GeoPoint target, wr::Duration allowance,
+      bool preferredOnly = false) {
     auto e = weather(s.point, s.time);
     if (!e) return {};
     const double from = wr::normalizeHeading(
@@ -703,10 +708,22 @@ public:
     // Try a few more interior headings before abandoning an otherwise feasible
     // prefix. These bounded trials only run after the direct connector fails;
     // every accepted manoeuvre still uses precise integration and validation.
-    for (double padding : {1., 5., 15., 25., 35., 45.}) {
-      const double angle =
-          a < 90 ? request.constraints.minimumTrueWindAngleDegrees + padding
-                 : request.constraints.maximumTrueWindAngleDegrees - padding;
+    std::vector<double> trialAngles;
+    if (preferredOnly) {
+      for (const auto angle : environment.performance->preferredTackingAngles(
+               wr::vectorMagnitudeKnots(e->wind.velocity))) {
+        if ((a < 90 && a + .25 < angle && angle < 90) ||
+            (a > 90 && 90 < angle && angle < a - .25))
+          trialAngles.push_back(angle);
+      }
+    } else {
+      for (double padding : {1., 5., 15., 25., 35., 45.})
+        trialAngles.push_back(a < 90
+            ? request.constraints.minimumTrueWindAngleDegrees + padding
+            : request.constraints.maximumTrueWindAngleDegrees - padding);
+    }
+    std::optional<std::vector<Motion>> best;
+    for (double angle : trialAngles) {
       if (angle <= request.constraints.minimumTrueWindAngleDegrees ||
           angle >= request.constraints.maximumTrueWindAngleDegrees)
         continue;
@@ -752,7 +769,10 @@ public:
                         *id2, true, true);
             if (!m2 || land(m2->leg.end, target, m2->leg.endTime)) break;
             m2->leg.end = target;
-            return std::vector<Motion>{*m1, *m2};
+            if (!preferredOnly) return std::vector<Motion>{*m1, *m2};
+            if (!best || m2->leg.endTime < best->back().leg.endTime)
+              best = std::vector<Motion>{*m1, *m2};
+            break;
           }
           // Two numerical columns include position/time-varying wind/current.
           auto u = motion(s, h1, wr::Duration(std::llround(t1) + 10), *id1,
@@ -772,13 +792,19 @@ public:
         }
       }
     }
-    return {};
+    return best;
   }
   std::optional<std::vector<Motion>> connect(const State& s,
                                              wr::GeoPoint target, double hint,
                                              wr::Duration allowance) {
-    if (auto leg = direct(s, target, hint, allowance))
-      return std::vector<Motion>{*leg};
+    auto straight = direct(s, target, hint, allowance);
+    if (options.optimizeTacking) {
+      const auto budget = straight ? straight->leg.endTime - s.time : allowance;
+      if (auto tacked = dogleg(s, target, budget, true);
+          tacked && (!straight || tacked->back().leg.endTime < straight->leg.endTime))
+        return tacked;
+    }
+    if (straight) return std::vector<Motion>{*straight};
     return dogleg(s, target, allowance);
   }
   // A contour vertex is only a proposed location. When its direct and
@@ -1212,7 +1238,23 @@ public:
     Position* points = nullptr;
     unsigned count = 0;
     bool usableProfile = false;
-    for (double a : angles) {
+    std::vector<double> refinedAngles;
+    if (options.optimizeTacking) {
+      for (const auto angle : environment.performance->preferredTackingAngles(
+               wr::vectorMagnitudeKnots(e->wind.velocity))) {
+        if (!std::isfinite(angle) ||
+            angle < request.constraints.minimumTrueWindAngleDegrees ||
+            angle > request.constraints.maximumTrueWindAngleDegrees ||
+            std::any_of(angles.begin(), angles.end(), [angle](double other) {
+              return std::abs(angle - other) < 0.25;
+            })) continue;
+        if (refinedAngles.empty()) refinedAngles = angles;
+        refinedAngles.push_back(angle);
+        refinedAngles.push_back(-angle);
+      }
+      std::sort(refinedAngles.begin(), refinedAngles.end());
+    }
+    for (double a : (refinedAngles.empty() ? angles : refinedAngles)) {
       arena.checkpoint();
       double h = wr::normalizeHeading(from + a);
       if (s.prior &&
@@ -1505,9 +1547,10 @@ public:
 }  // namespace original_routing::detail
 
 namespace original_routing {
-wr::RoutingResult Engine::route(const wr::RoutingRequest& request,
-                                const wr::RoutingEnvironment& environment,
-                                const Options& options) const {
+namespace {
+wr::RoutingResult runSearch(const wr::RoutingRequest& request,
+                            const wr::RoutingEnvironment& environment,
+                            const Options& options) {
   wr::RoutingResult invalid;
   std::unique_ptr<detail::Search> search;
   try {
@@ -1604,5 +1647,55 @@ wr::RoutingResult Engine::route(const wr::RoutingRequest& request,
   invalid.legs.clear();
   invalid.validation = {};
   return invalid;
+}
+}  // namespace
+
+wr::RoutingResult Engine::route(const wr::RoutingRequest& request,
+                                const wr::RoutingEnvironment& environment,
+                                const Options& options) const {
+  if (!options.optimizeTacking) return runSearch(request, environment, options);
+
+  auto ordinary = options;
+  ordinary.optimizeTacking = false;
+  auto incumbent = runSearch(request, environment, ordinary);
+  const auto used = incumbent.diagnostics.generatedStates;
+  if (request.cancellation.cancelled() ||
+      incumbent.status == wr::RoutingStatus::InvalidStart ||
+      incumbent.status == wr::RoutingStatus::InvalidDestination ||
+      incumbent.status == wr::RoutingStatus::InvalidVesselConfiguration ||
+      used >= request.limits.maximumGeneratedStates)
+    return incumbent;
+
+  // Different headings can change which contour branches survive pruning.
+  // Compare against the ordinary route under the same physical constraints.
+  auto trial = request;
+  trial.limits.maximumGeneratedStates -= used;
+  trial.partials.reset();
+  trial.preview = {};
+  trial.cancellation = request.cancellation.bounded(
+      std::chrono::steady_clock::now() + std::chrono::seconds{45}, {});
+  auto optimized = runSearch(trial, environment, options);
+  if (request.cancellation.cancelled()) {
+    wr::RoutingResult cancelled;
+    cancelled.status = wr::RoutingStatus::Cancelled;
+    cancelled.message = "cancelled";
+    return cancelled;
+  }
+  const bool select = optimized.status == wr::RoutingStatus::Complete &&
+                      optimized.validation.passed && !optimized.legs.empty() &&
+                      (!incumbent.validation.passed ||
+                       optimized.metrics.elapsed < incumbent.metrics.elapsed);
+  auto& selected = select ? optimized : incumbent;
+  const auto& other = select ? incumbent : optimized;
+  selected.diagnostics.generatedStates += other.diagnostics.generatedStates;
+  selected.diagnostics.weatherSamples += other.diagnostics.weatherSamples;
+  selected.diagnostics.landChecks += other.diagnostics.landChecks;
+  selected.diagnostics.validationSamples += other.diagnostics.validationSamples;
+  selected.diagnostics.retainedStates = std::max(
+      selected.diagnostics.retainedStates, other.diagnostics.retainedStates);
+  selected.diagnostics.stageStopReasons.push_back(
+      select ? "Optimize Tacking selected a faster validated route"
+             : "Optimize Tacking kept the regular search result");
+  return std::move(selected);
 }
 }  // namespace original_routing

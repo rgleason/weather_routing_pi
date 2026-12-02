@@ -1,15 +1,35 @@
 # Alternative routing engine
 
-`AlternativeRoutingEngine` is the internal fourth solver used by **All (slow)**
-in xWeatherRouting 1.21. It has no individually selectable plugin option and
-cannot be saved as a plugin engine ID. Auto does not run Alternative.
-The standalone benchmark runner can select it explicitly.
+`AlternativeRoutingEngine` is available as **Alternative** in the routing engine
+picker and can be selected for **Auto** and **All (slow)**.
 
 In All, Alternative uses Professional's saved polar, environment, safety,
 shoreline and cache settings, with its own fixed-layer search policy. Each
 engine runs independently and must produce a validated complete route before
 its arrival can compete for selection. The plugin also checks the delivered
 land-safety chords before comparing candidates.
+
+## Offshore search in 1.48.0
+
+On fastest passages of at least 300 NM, Alternative first runs its sector search
+and keeps any validated arrival. It then tries two offshore searches that keep
+candidates on different sides of the direct route. The Newton
+pass estimates offshore motion from the wind and current at the start of each
+step. Each promising track is re-sailed with the changing forecast and
+independently validated to the exact destination. The second pass integrates the
+weather throughout its search within the state, weather-sample and lineage
+allowances. Alternative keeps the fastest validated arrival from these passes.
+
+## Coastal approach recovery in 1.48.2
+
+When the fastest-route search comes within 24 NM of a coastal destination and
+improves its closest approach by less than 0.25 NM over six simulated hours,
+Alternative tries shorter steps near the destination. If that search fails, it
+can also rank candidates by the remaining distance through connected water.
+The shoreline guides ranking. The same motion, chart, depth and exact-arrival
+checks apply to every candidate. The original search can still deliver an
+earlier arrival. When recovery finds no route, the original search resumes
+within its existing allowances and the user's passage-duration settings.
 
 ## What it compares
 

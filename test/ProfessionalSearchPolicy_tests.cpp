@@ -454,6 +454,38 @@ TEST(ProfessionalSearchPolicy, ValidatedQuickRetainsSingleFirstTierImprovementBu
   EXPECT_LE(PolicyTicks(selected.metrics.elapsed),PolicyTicks(quick.metrics.elapsed));
 }
 
+TEST(ProfessionalSearchPolicy, CoastalIncumbentBoundsComparisonAndSurvivesExhaustion) {
+  auto f = fixtures::make("short");
+  auto incumbent = wr::ProfessionalEngine{}.route(f.request, f.environment);
+  ASSERT_TRUE(incumbent.validation.passed);
+  incumbent.searchVariant = "coastal-professional-incumbent";
+  incumbent.engineIdentity = "corridor";
+
+  f.request.options.routingEffortPercent = 150;
+  f.request.limits.maximumGeneratedStates = 1;
+  f.request.options.forceForwardFailureForTesting = true;
+  f.request.options.retryStages = 1;
+  f.request.options.useFrontierRecovery = false;
+  f.request.options.useReverseRecovery = false;
+  std::vector<unsigned> tiers;
+  unsigned broadPasses = 0;
+  p2::Options options;
+  options.trace = [&](const auto& event) {
+    if (event.stage == "unrestricted_initial" && event.action == "begin") ++broadPasses;
+    if (event.stage == "effort" && event.action == "begin") {
+      tiers.push_back(event.effort);
+    }
+  };
+  p2::Diagnostics diagnostics;
+  const auto result = p2::detail::solveProfessional(
+      f.request, f.environment, &incumbent, options, diagnostics);
+  ASSERT_TRUE(result.validation.passed);
+  EXPECT_EQ(result.engineIdentity, "corridor");
+  EXPECT_EQ(PolicyTicks(result.metrics.elapsed), PolicyTicks(incumbent.metrics.elapsed));
+  EXPECT_EQ(broadPasses, 1U);
+  EXPECT_EQ(tiers, (std::vector<unsigned>{100, 150}));
+}
+
 TEST(ProfessionalSearchPolicy, BoundedConnectionRefinesAnOverlongInitialEstimate) {
   auto f=fixtures::make("short");auto& r=f.request;
   r.start={0,-.05};r.destination={0,.05};

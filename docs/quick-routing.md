@@ -13,10 +13,11 @@ possible route or safe navigation independently of its data, polar and constrain
 
 ## Installation, upgrades and saved settings
 
-A first installation with **no saved last-used configuration** defaults to Auto. Auto tries Quick, Standard, then Professional up to 400%
-effort and stops at the first validated complete route. All (slow) compares
-Quick, Standard, internal Alternative and Professional, selecting the earliest
-validated arrival. See [1.21 release notes](release-1.21.0.md).
+A first installation with **no saved last-used configuration** defaults to Auto.
+Both Auto and All enable Quick, Quick2, Atlas, Meridian, Standard, Corridor,
+Alternative, Professional and Cowboy. Auto stops at the first validated complete
+route. All (slow) compares the validated arrivals. Each mode saves its engine
+selection independently.
 Existing routes and last-used defaults retain their algorithm and numerical values:
 old Main becomes Professional, and old Quick becomes Standard. Legacy XML without
 an engine field remains Professional. New routes copy the selected route, or use
@@ -75,8 +76,11 @@ compatible enhanced host. GSHHG shorelines do not provide water depths.
 
 Quick retains fast contour expansion, then repairs candidate paths into timed
 sailing legs and replays them with the shared independent chronological validator.
-Enclosing the destination alone is not completion. Final tacks and gybes are
-explicit legs; Quick does not use the implicit Optimize Tacking polar shortcut.
+Enclosing the destination alone is not completion. Enable **Optimize Tacking**
+to add the boat polar's best upwind and downwind angles to Quick's search.
+Quick can compare a direct leg with two explicit sailing legs. Replay checks
+the actual headings, manoeuvre time and shoreline clearance. Quick runs the
+ordinary search first and compares its result with a bounded tacking pass.
 
 Every GSHHG segment and the complete configured safety buffer are checked,
 including small islands between the old offset lines. Quick does not silently

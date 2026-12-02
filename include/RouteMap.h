@@ -1084,7 +1084,8 @@ public:
   bool AcquireGribTimelineFrame(const wxDateTime& time,
                                 Shared_GribRecordSet& frame,
                                 long timeoutMilliseconds = 30000,
-                                const std::atomic_bool* methodStop = nullptr);
+                                const std::atomic_bool* methodStop = nullptr,
+                                std::optional<std::int64_t>* windForecastEnd = nullptr);
   bool TryResidentGribTimelineFrame(const wxDateTime& time,
                                     Shared_GribRecordSet& frame) const;
   int GribTimelineCacheBudgetMiB() const { return m_GribTimelineCache->EffectiveMiB(); }
