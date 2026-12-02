@@ -122,7 +122,8 @@ TEST(AlternativeArrivals, KeepsStalledSearchIfCoastalRecoveryCannotHelp) {
   SameRoute(baseline.route, unchanged.route);
 
   options.recoverCoastalApproach = [&](wr::TimePoint frontier) {
-    EXPECT_LT(clear.route.legs.back().endTime, frontier);
+    EXPECT_LT(clear.route.legs.back().endTime.time_since_epoch().count(),
+              frontier.time_since_epoch().count());
     return clear.route;
   };
   const auto recovered = solver.route(fixture.request, fixture.environment, options);
