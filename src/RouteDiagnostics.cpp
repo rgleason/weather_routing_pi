@@ -383,6 +383,14 @@ RouteDiagnosticReport CheckForecastWindCoverage(
           "The finished result will report actual use.")
       : forecastAction;
   if (!coverage.available) {
+    if (coverage.ends && departure > *coverage.ends) {
+      report.Add({"coverage.departure_time", severity,
+          _("Departure is after the GRIB wind forecast ends"),
+          wxString::Format(_("Forecast ends at %s UTC. Departure is %s UTC."),
+              DiagnosticTimeUtc(*coverage.ends), DiagnosticTimeUtc(departure)),
+          departureAction, {}, true});
+      return report;
+    }
     report.Add({"coverage.wind_unavailable", severity,
         _("GRIB wind is unavailable at the requested departure time"),
         _("The provider did not supply a usable wind frame at ") +

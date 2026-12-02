@@ -2341,10 +2341,12 @@ bool ConfigurationDialog::RunEngineHostContract() {
   SetConfigurations({routes.front()->GetConfiguration()});
   passed &= m_cbAutoEngines[1]->IsChecked() && m_cbAutoEngines[2]->IsChecked() &&
             !m_cbAutoEngines[3]->IsChecked() && m_cbAllEngines[3]->IsChecked();
-  if (auto* config = GetOCPNConfigObject())
+  if (auto* config = GetOCPNConfigObject()) {
     passed &= config->ReadLong("/PlugIns/WeatherRouting/LastUsedConfiguration/AutoEngineMask", -1) ==
               changed.EngineSettings.autoEngines;
-  else passed = false;
+    passed &= config->ReadLong("/PlugIns/WeatherRouting/LastUsedConfiguration/AllEngineMask", -1) ==
+              changed.EngineSettings.allEngines;
+  } else passed = false;
   choose(m_cRoutingEngine, weather_routing::EngineSelection(weather_routing::RoutingEngine::Atlas));
   tick(m_cbAutoEngines[5], true);
   passed &= routes.front()->GetConfiguration().EngineSettings.EngineId() == "atlas" &&

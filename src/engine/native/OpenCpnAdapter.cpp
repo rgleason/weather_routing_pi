@@ -36,6 +36,7 @@
 #include "engine/native/ComfortAlternatives.h"
 #include "engine/native/ConstraintTime.h"
 #include "engine/native/CoordinateNormalization.h"
+#include "engine/native/DepartureCoursePreflight.h"
 #include "engine/native/RoutingMethodExecution.h"
 #include "engine/native/RoutingStepExecutor.h"
 #include "engine/native/RoutingEngineSequence.h"
@@ -213,15 +214,21 @@ public:
             RouteMap::ClimatologyWindAtlasData && WeatherDataProvider::CanInvokeClimatology(ClimatologyService::WindAtlas);
     if (fallbackReady)
       return {true, {}, {}, {-180.0, -90.0, 180.0, 90.0}, identity()};
-    return forecastWindCoverage();
+    auto coverage = forecastWindCoverage();
+    // The generic engine preflight estimates the passage at three knots.
+    // Use the confirmed end for display and actual wind queries, since a
+    // faster boat can complete within a shorter forecast.
+    coverage.ends.reset();
+    return coverage;
   }
 
   wr::ParameterCoverage forecastWindCoverage() const {
     if (windCoverage_) return *windCoverage_;
     wr::ParameterCoverage coverage;
     Shared_GribRecordSet frame;
+    std::optional<std::int64_t> windForecastEnd;
     if (configuration_.UseGrib && acquireFrame(
-            configuration_.StartTime, frame)) {
+            configuration_.StartTime, frame, &windForecastEnd)) {
       const auto* records = frame.GetGribRecordSet();
       const auto* u = records ? records->m_GribRecordPtrArray[Idx_WIND_VX] : nullptr;
       const auto* v = records ? records->m_GribRecordPtrArray[Idx_WIND_VY] : nullptr;
@@ -231,8 +238,7 @@ public:
             u->getDi(), v->getLonMin(), v->getLatMin(), v->getLonMax(),
             v->getLatMax(), v->getDi());
     }
-    // A timeline frame supplies spatial bounds, not the complete forecast's
-    // time range. Sampling still checks weather availability along the route.
+    if (windForecastEnd) coverage.ends = wr::TimePoint{wr::Duration{*windForecastEnd}};
     windCoverage_ = coverage;
     return coverage;
   }
@@ -612,9 +618,11 @@ private:
     return publish(sample);
   }
 
-  bool acquireFrame(const wxDateTime& time, Shared_GribRecordSet& frame) const {
+  bool acquireFrame(const wxDateTime& time, Shared_GribRecordSet& frame,
+                    std::optional<std::int64_t>* windForecastEnd = nullptr) const {
     const auto began = std::chrono::steady_clock::now();
-    const auto result = overlay_.AcquireGribTimelineFrame(time, frame, 30000, methodStop_.get());
+    const auto result = overlay_.AcquireGribTimelineFrame(
+        time, frame, 30000, methodStop_.get(), windForecastEnd);
     sharedCache_->frameWaitUs.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now()-began).count(), std::memory_order_relaxed);
     return result;
@@ -1529,6 +1537,32 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       }
     } else setup.context += "\n" + configuration.shoreline_description;
   }
+  if (!setup.HasErrors() && configuration.DetectLand &&
+      configuration.shoreline_dataset && !configuration.chart_safety_scout_preview &&
+      configuration.TimeMode == RouteMapConfiguration::ROUTE_BY_DEPARTURE_TIME &&
+      configuration.MaxDivertedCourse < 180.0) {
+    try {
+      const meridian_routing::ShorelineHints shoreline(configuration.shoreline_dataset);
+      if (weather_routing::native::DepartureCourseMayBlockExit(
+              request, shoreline, [&](wr::GeoPoint point) {
+                return ConstraintChecker::CheckMaxDivertedCourse(
+                    configuration, point.latitude, point.longitude);
+              })) {
+        setup.Add({"search.departure_course", weather_routing::DiagnosticSeverity::Notice,
+            _("Max Diverted Course may block the departure"),
+            wxString::Format(
+                _("Land blocks the direct departure. The clear directions sampled from the start fall outside the configured %.0f-degree limit."),
+                configuration.MaxDivertedCourse),
+            _("Review Max Diverted Course in Configuration > Basic > Constraints if you need to sail away from the destination to clear land."),
+            {}, true});
+        wxLogMessage("WR_DEPARTURE_COURSE_ADVISORY route=\"%s to %s\" max_diverted_course=%.0f",
+                     configuration.Start, configuration.End, configuration.MaxDivertedCourse);
+      }
+    } catch (const weather_routing::ShorelineQueryError&) {
+      // The advisory uses the selected shoreline only. The engine reports
+      // any authoritative data or safety failure independently.
+    }
+  }
   overlay.SetDiagnostics(setup);
   if (setup.HasErrors()) {
     result.status = overlay.ResourceExhausted() ? wr::RoutingStatus::ResourceLimitReached
@@ -1552,6 +1586,70 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     const wr::AlternativeRoutingEngine solver;
     if (configuration.chart_safety_scout_preview)
       return solver.route(input, providers).route;
+    if (configuration.DetectLand && configuration.shoreline_dataset &&
+        wr::distanceNm(input.start, input.destination) < 300. &&
+        (input.objective.kind == wr::ObjectiveKind::Fastest ||
+         input.objective.kind == wr::ObjectiveKind::FastestUnderSafetyLimits)) {
+      wr::AlternativeRoutingOptions options;
+      options.recoverCoastalApproach = [&](wr::TimePoint frontierTime) {
+        auto trial = input;
+        trial.partials.reset();
+        trial.passageDurationLimit.reset();
+        // Limit the extra search relative to the stalled frontier. The
+        // incumbent search keeps its own duration and work allowances.
+        trial.limits.maximumRouteDuration = std::min(
+            input.limits.maximumRouteDuration,
+            frontierTime - input.departure + std::chrono::hours{12});
+        trial.progress = [&overlay, generation = overlay.ModernProgressGeneration()](
+                             const wr::RoutingProgressUpdate& progress) {
+          overlay.SetModernNativeProgress(progress, generation,
+                                         _("Alternative coastal recovery"));
+        };
+        const auto checked = [&](const wr::AlternativeRoutingOptions& coastal) {
+          auto candidate = solver.route(trial, providers, coastal).route;
+          if (!weather_routing::native::AcceptedRoute(candidate))
+            return candidate;
+          for (const auto& leg : candidate.legs) {
+            auto segment = configuration;
+            segment.time = ToWx(leg.startTime);
+            if (!ConstraintChecker::CheckFinalRouteLandConstraint(
+                    segment, leg.start.latitude, leg.start.longitude,
+                    leg.end.latitude, leg.end.longitude,
+                    wr::initialBearingDegrees(leg.start, leg.end), nullptr,
+                    leg.coastalDepartureEgress,
+                    wr::distanceNm(leg.end, input.destination) <= 1e-6)) {
+              candidate.status = wr::RoutingStatus::ValidationFailure;
+              candidate.validation.passed = false;
+              break;
+            }
+          }
+          return candidate;
+        };
+        wr::AlternativeRoutingOptions coastal;
+        coastal.shortApproachStep = std::chrono::minutes{15};
+        auto candidate = checked(coastal);
+        bool guided = false;
+        if (!weather_routing::native::AcceptedRoute(candidate) &&
+            !trial.cancellation.cancelled()) {
+          const meridian_routing::ShorelineHints shore(configuration.shoreline_dataset);
+          const corridor_routing::ConnectedWaterGuide guide(trial, shore);
+          if (guide.available() && !trial.cancellation.cancelled()) {
+            coastal.connectedWaterRemaining = [&](wr::GeoPoint point, double direct) {
+              return guide.estimate(point, direct, direct);
+            };
+            guided = true;
+            candidate = checked(coastal);
+          }
+        }
+        wxLogMessage("WR_ALTERNATIVE_COASTAL status=%s guided=%d frontier_s=%lld passage_s=%lld",
+                     wxString::FromUTF8(wr::toString(candidate.status).c_str()),
+                     guided,
+                     static_cast<long long>((frontierTime - input.departure).count()),
+                     static_cast<long long>(candidate.metrics.elapsed.count()));
+        return candidate;
+      };
+      return solver.route(input, providers, options).route;
+    }
     return solver.routeWithOffshoreRefinement(input, providers).route;
   };
   const auto corridorOptions = [](const RouteMapConfiguration& selected, bool refine) {
@@ -3128,39 +3226,6 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       request.passageDurationLimit->reached.load(std::memory_order_relaxed))
     overlay.AddDiagnostic(weather_routing::PassageDurationLimitDiagnostic(
         configuration.PassageDurationDays));
-  const auto distance = wr::distanceNm(request.start, request.destination);
-  const auto closest = result.diagnostics.closestApproachNm;
-  if (!Complete(result.status) && result.status != wr::RoutingStatus::Cancelled &&
-      !request.cancellation.cancelled() &&
-      std::isfinite(closest) && distance > 20.0 && distance - closest < 2.0 &&
-      configuration.DetectLand && configuration.shoreline_dataset &&
-      configuration.MaxDivertedCourse < 180.0) {
-    // Diagnose a coastal departure trap without changing the search limits.
-    // Restrict the hint to routes which barely advanced towards the destination.
-    try {
-      const auto departure = wr::destinationPoint(
-          request.start, wr::initialBearingDegrees(request.start, request.destination), 20.);
-      meridian_routing::ShorelineHints shoreline(configuration.shoreline_dataset);
-      if (shoreline.segmentForbidden(request.start, departure, 0.0)) {
-        for (int bearing = 0; bearing < 360; bearing += 30) {
-          const auto exit = wr::destinationPoint(request.start, bearing, 20.);
-          if (ConstraintChecker::CheckMaxDivertedCourse(configuration, exit.latitude, exit.longitude) ||
-              shoreline.segmentForbidden(request.start, exit, configuration.SafetyMarginLand))
-            continue;
-          overlay.AddDiagnostic({"search.departure_course", weather_routing::DiagnosticSeverity::Warning,
-              _("The coast blocks the direct departure"),
-              wxString::Format(
-                  _("The selected shoreline shows a clear departure direction that the configured Max Diverted Course of %.0f degrees excludes."),
-                  configuration.MaxDivertedCourse),
-              _("Review Max Diverted Course in Configuration > Basic > Constraints when the route needs to sail away from the destination to clear land."),
-              {}, true});
-          break;
-        }
-      }
-    } catch (const weather_routing::ShorelineQueryError&) {
-      // Keep the original search diagnosis if the advisory shoreline query fails.
-    }
-  }
   overlay.InstallModernNativeResult(result);
   if (Complete(result.status) || result.status == wr::RoutingStatus::Cancelled ||
       request.cancellation.cancelled()) partialCandidates.clear();

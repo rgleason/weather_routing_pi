@@ -207,7 +207,9 @@ void GribTimelineFrameCache::PublishFrame(
           cache_.DiscardUnusedPrefetch(request))
         return;
     }
-    if (Publish(request, {frame, Status::Available})) PrefetchNextSlice(request, bytes);
+    if (windForecastEnd && *windForecastEnd < request.key) windForecastEnd.reset();
+    if (Publish(request, {frame, Status::Available, windForecastEnd}))
+      PrefetchNextSlice(request, bytes);
   } catch (const std::bad_alloc&) {
     PublishOutOfMemory(request);
   }

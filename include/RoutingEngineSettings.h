@@ -37,13 +37,12 @@ inline constexpr std::array kEngineChoices{
     RoutingEngine::Main, RoutingEngine::All, RoutingEngine::Meridian, RoutingEngine::Corridor,
     RoutingEngine::ProfessionalOld, RoutingEngine::Quick2Old, RoutingEngine::AtlasOld,
     RoutingEngine::Cowboy};
-// Saved membership bits are append-only. Preserve the historical masks for
-// existing profiles. New profiles enable Meridian (bit 6) and leave Corridor
-// (bit 7) unchecked in Auto and All.
+// Saved membership bits are append-only. Keep the historical fallback masks
+// for older profiles and routes whose engine membership was never serialized.
 inline constexpr unsigned kAllEnginesMask = 31;
 inline constexpr unsigned kAutoEnginesMask = 23;
-inline constexpr unsigned kFirstInstallEnginesMask = 127;
 inline constexpr unsigned kSelectableEnginesMask = (1U << kSequenceEngines.size()) - 1;
+inline constexpr unsigned kFirstInstallEnginesMask = kSelectableEnginesMask;
 inline unsigned EngineBit(RoutingEngine engine) {
   for (unsigned i = 0; i < kSequenceEngines.size(); ++i)
     if (kSequenceEngines[i] == engine) return 1U << i;

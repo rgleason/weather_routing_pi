@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <gtest/gtest.h>
+#include <cmath>
 #include "RouteDiagnostics.h"
+#include "engine/native/DepartureCoursePreflight.h"
 
 namespace {
 namespace wr = supercpn::weather_routing;
@@ -33,7 +35,39 @@ wr::RoutingResult Completed() {
 wr::ParameterCoverage Forecast() {
   return {true, {}, {}, {-158, 21, -126, 49}, "Pacific forecast"};
 }
+
+class StraightWaterExit final : public wr::LandAndBoundaryProvider {
+public:
+  explicit StraightWaterExit(double heading) : heading_(heading) {}
+  bool pointForbidden(wr::GeoPoint) const override { return false; }
+  bool segmentForbidden(wr::GeoPoint start, wr::GeoPoint end,
+                        double) const override {
+    return std::abs(wr::angularDifferenceDegrees(
+        wr::initialBearingDegrees(start, end), heading_)) > 10.0;
+  }
+  double distanceToForbiddenNm(wr::GeoPoint) const override { return 1.0; }
+  std::string identity() const override { return "test channel"; }
+
+private:
+  double heading_;
+};
 }  // namespace
+
+TEST(RouteDiagnostics, DepartureAdvisoryRequiresClearDirectionsOutsideTheLimit) {
+  using weather_routing::native::DepartureCourseMayBlockExit;
+  wr::RoutingRequest request;
+  request.start = {0, 0};
+  request.destination = {2, 0};
+  const auto northward = [&](wr::GeoPoint point) {
+    return std::abs(wr::angularDifferenceDegrees(
+        wr::initialBearingDegrees(request.start, point), 0)) <= 90.0;
+  };
+  EXPECT_TRUE(DepartureCourseMayBlockExit(request, StraightWaterExit(180), northward));
+  EXPECT_FALSE(DepartureCourseMayBlockExit(request, StraightWaterExit(45), northward));
+  EXPECT_FALSE(DepartureCourseMayBlockExit(request, StraightWaterExit(0), northward));
+  EXPECT_FALSE(DepartureCourseMayBlockExit(
+      request, StraightWaterExit(180), [](wr::GeoPoint) { return true; }));
+}
 
 TEST(RouteDiagnostics, LiveSnapshotRefreshKeepsSetupAndReplacesOldProgress) {
   RouteDiagnosticReport report;
@@ -92,6 +126,21 @@ TEST(RouteDiagnostics, UnknownForecastRangeNeverBecomesInventedEndTime) {
   EXPECT_FALSE(report.HasErrors());
   ASSERT_NE(Find(report, "coverage.time_unknown"), nullptr);
   EXPECT_EQ(Find(report, "coverage.forecast_end"), nullptr);
+}
+
+TEST(RouteDiagnostics, ConfirmedExpiryExplainsMissingDepartureFrame) {
+  auto coverage = Forecast();
+  coverage.available = false;
+  coverage.ends = wr::TimePoint{wr::Duration{1782367200}};
+  const auto departure = *coverage.ends + wr::Duration{3600};
+  const auto report = weather_routing::CheckForecastWindCoverage(
+      coverage, {25, -140}, {30, -145}, departure, false);
+  EXPECT_EQ(report.Summary(), "Departure is after the GRIB wind forecast ends");
+  const auto* expiry = Find(report, "coverage.departure_time");
+  ASSERT_NE(expiry, nullptr);
+  EXPECT_NE(expiry->detail.Find(weather_routing::DiagnosticTimeUtc(*coverage.ends)),
+            wxNOT_FOUND);
+  EXPECT_EQ(Find(report, "coverage.wind_unavailable"), nullptr);
 }
 TEST(RouteDiagnostics, ForecastMetadataChecksDepartureAndReportsKnownEnd) {
   auto coverage = Forecast();

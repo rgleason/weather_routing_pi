@@ -34,11 +34,12 @@ wr::RoutingResult Failure(
   return result;
 }
 
-TEST(RoutingEngineSequence, CowboyIsOptInAndQuickRemainsFirst) {
+TEST(RoutingEngineSequence, FreshDefaultsIncludeCowboyAndQuickRemainsFirst) {
   using namespace weather_routing;
   const auto cowboy = EngineBit(RoutingEngine::Cowboy);
   EXPECT_EQ(cowboy, 1U << 8);
-  EXPECT_EQ((kAutoEnginesMask | kAllEnginesMask | kFirstInstallEnginesMask) & cowboy, 0U);
+  EXPECT_EQ(kFirstInstallEnginesMask & cowboy, cowboy);
+  EXPECT_EQ((kAutoEnginesMask | kAllEnginesMask) & cowboy, 0U);
   RoutingEngineSettings saved;
   saved.SetEngineId("cowboy");
   EXPECT_EQ(EngineFromSelection(EngineSelection(saved.engine)), RoutingEngine::Cowboy);

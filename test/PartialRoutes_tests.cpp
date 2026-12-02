@@ -74,6 +74,61 @@ TEST(AlternativeOffshore, RebuildsNewtonLegsWithTimeVaryingWindAndCurrent) {
   EXPECT_NE(result.route.message.find("Newton track"), std::string::npos);
 }
 
+class ReplayBlocked final : public wr::LandAndBoundaryProvider {
+  public:
+    bool pointForbidden(wr::GeoPoint) const override { return false; }
+    bool segmentForbidden(wr::GeoPoint, wr::GeoPoint, double) const override {
+      return false;
+    }
+    bool validationSegmentFromKnownSafeForbiddenAt(
+        wr::GeoPoint, wr::GeoPoint, wr::TimePoint, double) const override {
+      return true;
+    }
+    double distanceToForbiddenNm(wr::GeoPoint) const override { return 100; }
+    std::string identity() const override { return "arrival replay test"; }
+};
+
+TEST(AlternativeArrivals, ChecksAnOvershootingParentsTerminalTrackOnce) {
+  auto fixture = quick2_fixtures::make("short");
+  fixture.request.destination = {0, -0.325};
+  fixture.request.limits.maximumRouteDuration = 2h;
+  fixture.environment.landAndBoundaries = std::make_shared<ReplayBlocked>();
+  wr::AlternativeRoutingOptions options;
+  options.arrivalRadiusNm = 2.5;
+  const auto result = wr::AlternativeRoutingEngine{}.route(
+      fixture.request, fixture.environment, options);
+  EXPECT_FALSE(result.route.validation.passed);
+  EXPECT_GT(result.alternative.duplicateArrivalAttemptsSkipped, 0U);
+}
+
+TEST(AlternativeArrivals, KeepsStalledSearchIfCoastalRecoveryCannotHelp) {
+  auto fixture = quick2_fixtures::make("short");
+  fixture.request.limits.maximumRouteDuration = 10h;
+  const wr::AlternativeRoutingEngine solver;
+  const auto clear = solver.route(fixture.request, fixture.environment);
+  ASSERT_TRUE(clear.route.validation.passed);
+  fixture.environment.landAndBoundaries = std::make_shared<ReplayBlocked>();
+  const auto baseline = solver.route(fixture.request, fixture.environment);
+  ASSERT_FALSE(baseline.route.validation.passed);
+
+  wr::AlternativeRoutingOptions options;
+  unsigned attempts = 0;
+  options.recoverCoastalApproach = [&](wr::TimePoint) {
+    ++attempts;
+    return wr::RoutingResult{};
+  };
+  const auto unchanged = solver.route(fixture.request, fixture.environment, options);
+  EXPECT_EQ(attempts, 1U);
+  SameRoute(baseline.route, unchanged.route);
+
+  options.recoverCoastalApproach = [&](wr::TimePoint frontier) {
+    EXPECT_LT(clear.route.legs.back().endTime, frontier);
+    return clear.route;
+  };
+  const auto recovered = solver.route(fixture.request, fixture.environment, options);
+  SameRoute(clear.route, recovered.route);
+}
+
 TEST(PartialRoutes, CaptureDoesNotChangeSuccessfulEngineSearches) {
   for (int engine = 0; engine < 5; ++engine) {
     SCOPED_TRACE(engine);

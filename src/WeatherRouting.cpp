@@ -2829,15 +2829,23 @@ void WeatherRouting::OnRoutingProgressTimer(wxTimerEvent&) {
     details += wxString::Format(_("%s to %s: %s\n%s"),
                                configuration.Start, configuration.End,
                                stage, detail);
+    if (configuration.DepartureTimeOptimizationCandidate &&
+        configuration.StartTime.IsValid())
+      details += wxString::Format(_("\nDeparture: %s UTC"),
+          configuration.StartTime.Format("%Y-%m-%d %H:%M", wxDateTime::UTC));
     const auto report = route->GetDiagnostics();
     for (const auto& item : report.items) {
-      if (item.severity == weather_routing::DiagnosticSeverity::Warning &&
-          (item.code == "coverage.wind_unavailable" ||
-           item.code == "coverage.start_outside_wind" ||
-           item.code == "coverage.departure_time")) {
-        details += "\n" + item.title + "\n" + item.action;
-        break;
-      }
+      if (item.code != "search.departure_course" &&
+          item.code != "provider.forecast_ended" &&
+          item.code != "coverage.forecast_end" &&
+          !(item.severity == weather_routing::DiagnosticSeverity::Warning &&
+            (item.code == "coverage.wind_unavailable" ||
+             item.code == "coverage.start_outside_wind" ||
+             item.code == "coverage.departure_time")))
+        continue;
+      details += "\n" + item.title;
+      if (!item.detail.empty()) details += "\n" + item.detail;
+      if (!item.action.empty()) details += "\n" + item.action;
     }
   }
   if (m_RunningRouteMaps.size() > 6)
@@ -4744,12 +4752,12 @@ void WeatherRouting::CompleteHeadlessSingleRouteTest(bool timed_out,
                 : (complete > 0 ? wxString()
                    : !first_failure.IsEmpty() ? first_failure
                                               : _("no_completed_routes"));
-  if (m_HeadlessRouteTestState->scenarioLoaded &&
-      !m_HeadlessRouteTestState->scenarioOutputPath.IsEmpty()) {
+  if (!m_HeadlessRouteTestState->scenarioOutputPath.IsEmpty()) {
     wxString write_error;
     if (!weather_routing_headless::HeadlessRouteRunner::WriteSingleRouteResult(
             m_HeadlessRouteTestState->scenarioOutputPath,
-            &m_HeadlessRouteTestState->scenario, result_status,
+            m_HeadlessRouteTestState->scenarioLoaded
+                ? &m_HeadlessRouteTestState->scenario : nullptr, result_status,
             result_failure, routes, write_error)) {
       wxLogMessage("WR_HEADLESS_SCENARIO warning output=\"%s\" reason=\"%s\".",
                    m_HeadlessRouteTestState->scenarioOutputPath, write_error);
@@ -4921,7 +4929,7 @@ void WeatherRouting::RunHeadlessRouteTestFromEnv() {
   }
   weather_routing_engine::RoutingScenario scenario;
   wxString scenario_path;
-  wxString scenario_output_path;
+  wxString scenario_output_path = EnvString("WR_HEADLESS_OUTPUT");
   wxString scenario_error;
   bool scenario_loaded = false;
   if (!EnvString("WR_HEADLESS_SCENARIO").IsEmpty()) {
@@ -4970,10 +4978,11 @@ void WeatherRouting::RunHeadlessRouteTestFromEnv() {
                                    const wxString& failureReason,
                                    const std::vector<RouteMapOverlay*>&
                                        routes) {
-    if (!scenario_loaded || scenario_output_path.IsEmpty()) return;
+    if (scenario_output_path.IsEmpty()) return;
     wxString write_error;
     if (!weather_routing_headless::HeadlessRouteRunner::WriteSingleRouteResult(
-            scenario_output_path, &scenario, status, failureReason, routes,
+            scenario_output_path, scenario_loaded ? &scenario : nullptr,
+            status, failureReason, routes,
             write_error)) {
       wxLogMessage("WR_HEADLESS_SCENARIO warning output=\"%s\" reason=\"%s\".",
                    scenario_output_path, write_error);

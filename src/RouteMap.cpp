@@ -342,7 +342,8 @@ std::int64_t GribTimelineKey(const wxDateTime& time) {
 bool RouteMap::AcquireGribTimelineFrame(const wxDateTime& time,
                                         Shared_GribRecordSet& frame,
                                         long timeoutMilliseconds,
-                                        const std::atomic_bool* methodStop) {
+                                        const std::atomic_bool* methodStop,
+                                        std::optional<std::int64_t>* windForecastEnd) {
   const std::int64_t key = GribTimelineKey(time);
   if (key < 0) return false;
   using Status = weather_routing::GribTimelineFrameCache::Status;
@@ -353,6 +354,7 @@ bool RouteMap::AcquireGribTimelineFrame(const wxDateTime& time,
                (methodStop && methodStop->load(std::memory_order_relaxed));
       }, &cacheHit, &m_GribTimelineReaders);
   frame = std::move(reply.frame);
+  if (windForecastEnd) *windForecastEnd = reply.windForecastEnd;
   if (reply.status == Status::Available) return true;
   const auto requestedTime = [&] {
     return _("Requested time: ") + time.Format("%Y-%m-%d %H:%M:%S", wxDateTime::UTC) + " UTC";

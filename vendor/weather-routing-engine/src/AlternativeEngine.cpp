@@ -10,11 +10,14 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <unordered_set>
 #include <vector>
 
 namespace supercpn::weather_routing {
 namespace {
 constexpr unsigned offshoreDepartureLayers = 6;
+constexpr double coastalApproachNm = 24.;
+constexpr auto coastalStallWindow = std::chrono::hours{6};
 
 struct Node {
   internal::MotionState state;
@@ -29,6 +32,7 @@ struct Candidate {
   double remaining{};
   double destinationPriority{};
   unsigned sector{};
+  std::uint64_t proposal{};
 };
 
 std::vector<RouteLeg> lineage(const std::shared_ptr<const Node>& parent,
@@ -230,30 +234,67 @@ AlternativeRoutingResult AlternativeRoutingEngine::route(
   RoutingStatus dataFailure = RoutingStatus::Complete;
 
   const double passageDistance = distanceNm(request.start, request.destination);
+  auto lastCloserApproach = request.departure;
+  auto closerDistance = passageDistance;
+  constexpr double measurableImprovementNm = 0.25;
+  bool recoveryTried = false;
+  bool shortApproach = false;
+  std::optional<RoutingResult> recoveredArrival;
+  const auto keepEarlierArrival = [&] {
+    if (!recoveredArrival || request.cancellation.cancelled() ||
+        (result.status == RoutingStatus::Complete && result.validation.passed &&
+         result.legs.back().endTime <= recoveredArrival->legs.back().endTime))
+      return;
+    result = std::move(*recoveredArrival);
+    result.diagnostics.stageStopReasons.push_back(
+        "Alternative recovered a stalled coastal approach with finer sailing steps");
+  };
   while (!frontier.empty()) {
     if (request.cancellation.cancelled()) {
       result.status = RoutingStatus::Cancelled;
       result.message = "Alternative route cancelled";
       return output;
     }
+    const auto frontierTime = frontier.front()->state.time;
+    if (!recoveryTried && options.recoverCoastalApproach &&
+        closerDistance <= coastalApproachNm &&
+        frontierTime - lastCloserApproach >= coastalStallWindow) {
+      recoveryTried = true;
+      auto recovery = options.recoverCoastalApproach(frontierTime);
+      if (recovery.status == RoutingStatus::Complete && recovery.validation.passed &&
+          !recovery.legs.empty())
+        recoveredArrival = std::move(recovery);
+    }
+    if (request.cancellation.cancelled()) {
+      result.status = RoutingStatus::Cancelled;
+      result.message = "Alternative route cancelled";
+      return output;
+    }
+    if (recoveredArrival && frontierTime >= recoveredArrival->legs.back().endTime) {
+      keepEarlierArrival();
+      return output;
+    }
     if (result.diagnostics.generatedStates >= stateLimit) {
       result.status = RoutingStatus::ResourceLimitReached;
       result.message = "Alternative generated-state allowance reached";
       result.diagnostics.resourceLimitEvents.push_back(result.message);
+      keepEarlierArrival();
       return output;
     }
     if (result.diagnostics.weatherSamples >= options.maximumWeatherSamples) {
       result.status = RoutingStatus::ResourceLimitReached;
       result.message = "Alternative weather-sample allowance reached";
       result.diagnostics.resourceLimitEvents.push_back(result.message);
+      keepEarlierArrival();
       return output;
     }
-    if (request.progress)
+    if (request.progress) {
       request.progress({RoutingProgressStage::ForwardIsochrone, 1, 1,
-                        result.diagnostics.generatedStates,
-                        frontier.size(),
+                        result.diagnostics.generatedStates, frontier.size(),
                         result.diagnostics.landChecks,
-                        result.diagnostics.closestApproachNm, 100});
+                        result.diagnostics.closestApproachNm, 100,
+                        frontierTime, frontierTime - lastCloserApproach});
+    }
     preview.publish([&] {
       RoutingPreview view;
       const auto stride = std::max<std::size_t>(1, (frontier.size() + 255) / 256);
@@ -279,17 +320,21 @@ AlternativeRoutingResult AlternativeRoutingEngine::route(
     std::optional<Candidate> closest;
     std::map<std::pair<int, unsigned>, Candidate> offshoreLanes;
     std::optional<RoutingResult> bestArrival;
-    std::vector<const Node*> replayedParents;
     const bool keepLanes = options.offshoreLaneSearch && passageDistance >= 300 &&
                            output.alternative.layers >= offshoreDepartureLayers;
     const bool newton = options.newtonProposals &&
                         output.alternative.layers >= offshoreDepartureLayers;
-    const auto legStep = options.offshoreLaneSearch &&
+    if (options.shortApproachStep > Duration{} &&
+        result.diagnostics.closestApproachNm < coastalApproachNm)
+      shortApproach = true;
+    const auto legStep = shortApproach ? options.shortApproachStep
+        : options.offshoreLaneSearch &&
                          output.alternative.layers < offshoreDepartureLayers
         ? std::min(options.timeStep, Duration{1800})
         : options.timeStep;
     bool withinDuration = false;
     for (const auto& parent : frontier) {
+      bool triedArrivalFromParent = false;
       const auto step = options.offshoreLaneSearch
           ? std::min(legStep, request.departure + request.limits.maximumRouteDuration -
                              parent->state.time)
@@ -327,6 +372,10 @@ AlternativeRoutingResult AlternativeRoutingEngine::route(
           const double remaining = distanceNm(position, request.destination);
           result.diagnostics.closestApproachNm =
               std::min(result.diagnostics.closestApproachNm, remaining);
+          if (remaining + measurableImprovementNm < closerDistance) {
+            lastCloserApproach = motion.state.time;
+            closerDistance = remaining;
+          }
 
           // Windy's near-arrival/overshoot test runs before sector pruning.
           // Here a candidate is accepted only after an exact connection and
@@ -335,25 +384,26 @@ AlternativeRoutingResult AlternativeRoutingEngine::route(
           const bool crossedEndpoint = !nearEndpoint &&
               passesNearDestination(parent->state.position, position,
                                     request.destination, options.arrivalRadiusNm);
+          const bool connectFromParent = newton || crossedEndpoint;
+          const bool duplicateArrival = (nearEndpoint || crossedEndpoint) &&
+              connectFromParent && triedArrivalFromParent;
+          if (duplicateArrival)
+            ++output.alternative.duplicateArrivalAttemptsSkipped;
           if ((nearEndpoint || crossedEndpoint) &&
+              !duplicateArrival &&
               output.alternative.validatedCandidates <
                   options.maximumValidatedCandidates) {
+            if (connectFromParent) triedArrivalFromParent = true;
             const auto& connectFrom =
                 crossedEndpoint ? parent->state : motion.state;
             const bool exactCandidate = nearEndpoint && remaining <= 1e-9;
             std::optional<internal::MotionCandidate> terminal;
             std::vector<RouteLeg> legs;
             if (newton) {
-              // Every possible overshoot from this parent yields the same
-              // track for chronological reconstruction.
-              if (std::find(replayedParents.begin(), replayedParents.end(),
-                            parent.get()) == replayedParents.end()) {
-                replayedParents.push_back(parent.get());
-                ++output.alternative.validatedCandidates;
-                legs = replayNewtonRoute(request, environment, performance,
-                                         parent, options.timeStep,
-                                         result.diagnostics);
-              }
+              ++output.alternative.validatedCandidates;
+              legs = replayNewtonRoute(request, environment, performance,
+                                       parent, options.timeStep,
+                                       result.diagnostics);
             } else if (!exactCandidate) {
               terminal = internal::checkedConnection(
                   request, environment, performance, connectFrom,
@@ -381,6 +431,7 @@ AlternativeRoutingResult AlternativeRoutingEngine::route(
                   result.solverPath = SolverPath::AlternativeSector;
                   result.message = "Complete — Alternative sector route";
                   internal::summariseRoute(result);
+                  keepEarlierArrival();
                   return output;
                 }
                 if (!bestArrival || legs.back().endTime < bestArrival->legs.back().endTime) {
@@ -410,9 +461,14 @@ AlternativeRoutingResult AlternativeRoutingEngine::route(
               environment.landAndBoundaries->distanceToForbiddenNm(position) <
                   options.preferredLandMarginNm)
             penalty *= options.nearLandPruneFactor;
-          const double progress = distanceNm(request.start, position) * penalty;
+          const double priority = options.connectedWaterRemaining
+              ? options.connectedWaterRemaining(position, remaining)
+              : remaining / penalty;
+          const double progress = options.connectedWaterRemaining
+              ? -priority : distanceNm(request.start, position) * penalty;
           Candidate candidate{std::move(motion), parent, progress, remaining,
-                              remaining / penalty, sector};
+                              priority, sector,
+                              result.diagnostics.generatedStates};
           if (keepLanes && std::isfinite(candidate.destinationPriority)) {
             // Retention is a search hint. Motion and final replay still use
             // the same weather, clearance and constraints as the first pass.
@@ -460,11 +516,23 @@ AlternativeRoutingResult AlternativeRoutingEngine::route(
       result.status = RoutingStatus::ResourceLimitReached;
       result.message = "Alternative weather-sample allowance reached";
       result.diagnostics.resourceLimitEvents.push_back(result.message);
+      keepEarlierArrival();
       return output;
     }
     if (!withinDuration) break;
     std::vector<std::shared_ptr<const Node>> next;
     next.reserve(options.sectors + offshoreLanes.size() + 1);
+    std::unordered_set<std::uint64_t> retainedProposals;
+    retainedProposals.reserve(next.capacity());
+    const auto retain = [&](Candidate& candidate) {
+      if (!retainedProposals.insert(candidate.proposal).second) {
+        ++output.alternative.duplicateFrontierCandidatesSkipped;
+        return;
+      }
+      next.push_back(std::make_shared<Node>(Node{
+          std::move(candidate.motion.state), std::move(candidate.motion.leg),
+          std::move(candidate.parent)}));
+    };
     bool closestKept = false;
     for (auto& slot : best) {
       if (!slot) continue;
@@ -472,25 +540,18 @@ AlternativeRoutingResult AlternativeRoutingEngine::route(
           distanceNm(slot->motion.state.position,
                      closest->motion.state.position) < 1e-9)
         closestKept = true;
-      next.push_back(std::make_shared<Node>(Node{
-          std::move(slot->motion.state), std::move(slot->motion.leg),
-          std::move(slot->parent)}));
+      retain(*slot);
     }
     for (auto& entry : offshoreLanes) {
       if (next.size() >= request.limits.maximumRetainedStates) break;
-      auto& lane = entry.second;
-      next.push_back(std::make_shared<Node>(Node{
-          std::move(lane.motion.state), std::move(lane.motion.leg),
-          std::move(lane.parent)}));
+      retain(entry.second);
     }
-    if (closest && !closestKept)
-      next.push_back(std::make_shared<Node>(Node{
-          std::move(closest->motion.state), std::move(closest->motion.leg),
-          std::move(closest->parent)}));
+    if (closest && !closestKept) retain(*closest);
     if (next.size() > request.limits.maximumRetainedStates) {
       result.status = RoutingStatus::ResourceLimitReached;
       result.message = "Alternative retained-state allowance reached";
       result.diagnostics.resourceLimitEvents.push_back(result.message);
+      keepEarlierArrival();
       return output;
     }
     output.alternative.lineageNodesAllocated += next.size();
@@ -499,6 +560,7 @@ AlternativeRoutingResult AlternativeRoutingEngine::route(
       result.status = RoutingStatus::ResourceLimitReached;
       result.message = "Alternative lineage-node allowance reached";
       result.diagnostics.resourceLimitEvents.push_back(result.message);
+      keepEarlierArrival();
       return output;
     }
     result.diagnostics.retainedStates =
@@ -510,25 +572,37 @@ AlternativeRoutingResult AlternativeRoutingEngine::route(
                       ? RoutingStatus::SearchIncomplete
                       : dataFailure;
   result.message = "Alternative sector search found no validated route";
+  keepEarlierArrival();
   return output;
 }
 
 AlternativeRoutingResult AlternativeRoutingEngine::routeWithOffshoreRefinement(
     const RoutingRequest& request, const RoutingEnvironment& environment,
     Duration offshoreStep, double headingSeparation) const {
-  auto incumbent = route(request, environment);
   if (request.cancellation.cancelled() || offshoreStep < Duration{600} ||
       offshoreStep > Duration{21600} || !std::isfinite(headingSeparation) ||
       headingSeparation < 1 || headingSeparation > 30 ||
       (request.objective.kind != ObjectiveKind::Fastest &&
        request.objective.kind != ObjectiveKind::FastestUnderSafetyLimits) ||
       distanceNm(request.start, request.destination) < 300)
-    return incumbent;
+    return route(request, environment);
+
+  const auto reportPass = [&](RoutingRequest& pass, unsigned number) {
+    if (!request.progress) return;
+    pass.progress = [report = request.progress, number](const auto& progress) {
+      auto update = progress;
+      update.attempt = number;
+      update.totalAttempts = 3;
+      report(update);
+    };
+  };
+  auto sector = request;
+  reportPass(sector, 1);
+  auto incumbent = route(sector, environment);
 
   auto refinement = request;
   refinement.partials.reset();
   refinement.preview = {};
-  const auto started = std::chrono::steady_clock::now();
   AlternativeRoutingOptions options;
   options.offshoreLaneSearch = true;
   options.timeStep = offshoreStep;
@@ -538,14 +612,19 @@ AlternativeRoutingResult AlternativeRoutingEngine::routeWithOffshoreRefinement(
   std::vector<std::string> attempts;
   for (bool newton : {true, false}) {
     if (request.cancellation.cancelled()) break;
+    reportPass(refinement, newton ? 2 : 3);
     const bool hasArrival = incumbent.route.status == RoutingStatus::Complete &&
                             incumbent.route.validation.passed &&
                             !incumbent.route.legs.empty();
     if (hasArrival)
       refinement.limits.maximumRouteDuration = incumbent.route.metrics.elapsed -
                                                Duration{1};
-    refinement.cancellation = request.cancellation.bounded(
-        started + (newton ? std::chrono::seconds{35} : std::chrono::minutes{4}), {});
+    // The fully integrated pass uses its state, weather and lineage budgets.
+    // Give it the same opportunity to find an earlier route on a busy host.
+    refinement.cancellation = newton
+        ? request.cancellation.bounded(
+              std::chrono::steady_clock::now() + std::chrono::seconds{35}, {})
+        : request.cancellation;
     options.newtonProposals = newton;
     options.maximumValidatedCandidates = newton ? 8 : 16;
     auto candidate = route(refinement, environment, options);
