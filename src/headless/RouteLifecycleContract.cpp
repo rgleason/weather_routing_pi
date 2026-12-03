@@ -10,6 +10,7 @@
 #include <wx/image.h>
 #include <wx/log.h>
 #include <wx/utils.h>
+#include <array>
 
 bool WeatherRouting::RunDepartureChartContract(RouteMapOverlay* route) {
   if (!route || !route->Finished() || !route->ReachedDestination()) return false;
@@ -254,15 +255,18 @@ bool WeatherRouting::RunRouteLifecycleContract(RouteMapOverlay* route) {
   vp.lon_min = vp.clon - 1;
   vp.lon_max = vp.clon + 1;
   vp.bValid = true;
-  const auto paintedPixels = [&]() {
+  const auto renderImage = [&](const auto& paint) {
     wxBitmap bitmap(640, 480, 24);
     wxMemoryDC memory(bitmap);
     memory.SetBackground(*wxWHITE_BRUSH);
     memory.Clear();
     piDC dc(memory);
-    Render(dc, vp);
+    paint(dc);
     memory.SelectObject(wxNullBitmap);
-    const wxImage image = bitmap.ConvertToImage();
+    return bitmap.ConvertToImage();
+  };
+  const auto paintedPixels = [&]() {
+    const auto image = renderImage([&](piDC& dc) { Render(dc, vp); });
     const unsigned char* data = image.GetData();
     unsigned int painted = 0;
     for (int i = 0; i < 640 * 480; ++i)
@@ -271,6 +275,74 @@ bool WeatherRouting::RunRouteLifecycleContract(RouteMapOverlay* route) {
         ++painted;
     return painted;
   };
+  {
+    namespace wr = supercpn::weather_routing;
+    RouteMapOverlay previewRoute;
+    previewRoute.SetConfigurationPreserveResult(original);
+    previewRoute.RequestModernPreview(true);
+    wr::RoutingResult validated;
+    validated.status = wr::RoutingStatus::Complete;
+    validated.validation.passed = true;
+    const wr::GeoPoint start{vp.clat - 0.07, vp.clon - 0.12};
+    const wr::GeoPoint end{vp.clat - 0.07, vp.clon + 0.12};
+    auto& leg = validated.legs.emplace_back();
+    leg.start = start;
+    leg.end = end;
+    leg.startTime = wr::TimePoint{wr::Duration{original.StartTime.GetTicks()}};
+    leg.endTime = leg.startTime + std::chrono::hours{2};
+    validated.metrics.elapsed = leg.endTime - leg.startTime;
+    previewRoute.PublishCandidate(weather_routing::RetainRouteCandidate(validated, original));
+
+    const auto publishSearch = [&](std::uint64_t phase) {
+      auto preview = std::make_shared<wr::RoutingPreview>();
+      preview->phase = phase;
+      preview->time = leg.endTime;
+      preview->path = {{vp.clat + 0.07, vp.clon - 0.12},
+                       {vp.clat + 0.07, vp.clon + 0.07}};
+      previewRoute.SetModernPreview(preview, previewRoute.ModernPreviewGeneration(), end);
+    };
+    const auto courses = [&]() {
+      const auto image = renderImage([&](piDC& dc) {
+        previewRoute.RenderModernPreview(m_SettingsDialog, dc, vp, true);
+      });
+      std::array<unsigned, 2> painted{};
+      const auto* data = image.GetData();
+      for (int y = 0; y < 480; ++y) {
+        for (int x = 0; x < 640; ++x) {
+          const auto* pixel = data + 3 * (640 * y + x);
+          if (pixel[0] != 255 || pixel[1] != 255 || pixel[2] != 255)
+            ++painted[y / 240];
+        }
+      }
+      return painted;
+    };
+    const int savedThickness = m_SettingsDialog.m_sRouteThickness->GetValue();
+    m_SettingsDialog.m_sRouteThickness->SetValue(4);
+    const auto first = previewRoute.NextModernPreviewPhase();
+    publishSearch(first);
+    previewRoute.ConsumeModernPreview();
+    const auto both = courses();
+    check(both[0] > 0 && both[1] > 0, "active_search_and_validated_route_are_drawn_together");
+
+    const auto second = previewRoute.NextModernPreviewPhase();
+    publishSearch(second);
+    previewRoute.RecordEngineOutcome("first method", validated, first,
+                                     previewRoute.ModernProgressGeneration());
+    check(previewRoute.ConsumeModernPreview() && courses() == both,
+          "ending_one_method_preserves_another_methods_queued_preview");
+    previewRoute.RecordEngineOutcome("second method", validated, second,
+                                     previewRoute.ModernProgressGeneration());
+    const auto incumbent = courses();
+    check(!previewRoute.ConsumeModernPreview() && incumbent[0] == 0 && incumbent[1] > 0,
+          "finished_method_clears_its_preview_only");
+
+    publishSearch(previewRoute.NextModernPreviewPhase());
+    previewRoute.ConsumeModernPreview();
+    previewRoute.InstallModernNativeResult(validated);
+    check(!previewRoute.ConsumeModernPreview() && courses() == std::array<unsigned, 2>{},
+          "installing_final_route_clears_all_temporary_courses");
+    m_SettingsDialog.m_sRouteThickness->SetValue(savedThickness);
+  }
   SetRouteVisibility(route, true);
   check(paintedPixels() > 0, "visible_selected_route_paints");
   wxRect bounds;

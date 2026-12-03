@@ -18,14 +18,21 @@
 
 namespace {
 wxString DurationText(std::int64_t seconds) {
-  auto text = wxString::Format("%lld h %02lld min", static_cast<long long>(seconds / 3600),
-                          static_cast<long long>(seconds % 3600 / 60));
+  const auto hours = static_cast<long long>(seconds / 3600);
+  auto text = wxString::Format("%lld h %02lld min", hours % 24,
+                               static_cast<long long>(seconds % 3600 / 60));
+  if (hours >= 24) text.Prepend(wxString::Format("%lld d ", hours / 24));
   if (seconds % 60) text += wxString::Format(" %02lld s", static_cast<long long>(seconds % 60));
   return text;
 }
 wxString TableDuration(std::int64_t seconds) {
-  return wxString::Format("%lld:%02lld:%02lld", static_cast<long long>(seconds / 3600),
-      static_cast<long long>(seconds % 3600 / 60), static_cast<long long>(seconds % 60));
+  const auto hours = static_cast<long long>(seconds / 3600);
+  const auto minutes = static_cast<long long>(seconds % 3600 / 60);
+  const auto remainder = static_cast<long long>(seconds % 60);
+  if (hours >= 24)
+    return wxString::Format("%lldd %02lld:%02lld:%02lld", hours / 24, hours % 24,
+                            minutes, remainder);
+  return wxString::Format("%lld:%02lld:%02lld", hours, minutes, remainder);
 }
 wxDateTime WxTime(supercpn::weather_routing::TimePoint time) {
   return wxDateTime(static_cast<time_t>(time.time_since_epoch().count()));
@@ -138,7 +145,7 @@ RouteComparisonDialog::RouteComparisonDialog(WeatherRouting& routing, bool parti
       _("Missing waves"), _("Validation")};
   for (unsigned i = 0; i < std::size(columns); ++i)
     m_List->InsertColumn(i, columns[i], wxLIST_FORMAT_LEFT,
-                         i == 2 || i == 3 ? 180 : i == 10 ? 140 : i == 0 ? 75 : 110);
+                         i == 2 || i == 3 ? 180 : i == 4 || i == 10 ? 140 : i == 0 ? 75 : 110);
   if (m_Partials) {
     wxListItem heading; heading.SetText(_("Endpoint time UTC")); m_List->SetColumn(3, heading);
     m_List->InsertColumn(14, _("Remaining NM (straight line)"));
@@ -165,7 +172,7 @@ RouteComparisonDialog::RouteComparisonDialog(WeatherRouting& routing, bool parti
   m_AndroidNote = note;
 #else
       _("Choose a row to show that validated route immediately. Slider sets an extra-time allowance. "
-        "Table durations use hours:minutes:seconds. Exposure accumulates condition severity over time (severity-hours). "
+        "Table durations show days when needed, then hours:minutes:seconds. Exposure accumulates condition severity over time (severity-hours). "
         "Wind + wave ranking requires wind and wave height at every route-leg sample (100% coverage). "
         "Coastal wave-grid gaps can prevent this even when the GRIB contains waves. "
         "Rank by wind comfort only to compare without waves. Worst known leg always includes available waves; "
@@ -345,7 +352,10 @@ void RouteComparisonDialog::RunPartialHostContract() {
 }
 
 void RouteComparisonDialog::RunHostContract(bool lifecycle) {
-  bool passed = !m_Entries.empty();
+  bool passed = !m_Entries.empty() && TableDuration(86399) == "23:59:59" &&
+      TableDuration(86400) == "1d 00:00:00" &&
+      TableDuration(558 * 3600 + 25 * 60 + 4) == "23d 06:25:04" &&
+      DurationText(558 * 3600 + 25 * 60 + 4) == "23 d 6 h 25 min 04 s";
   const bool initialWindOnly = m_WindOnly->GetValue();
   wxString expectedWindOnly;
   if (wxGetEnv("WR_HEADLESS_EXPECTED_COMPARISON_WIND_ONLY", &expectedWindOnly))
@@ -356,7 +366,8 @@ void RouteComparisonDialog::RunHostContract(bool lifecycle) {
     wxListEvent event(wxEVT_LIST_ITEM_SELECTED, m_List->GetId());
     event.m_itemIndex = row; m_List->GetEventHandler()->ProcessEvent(event);
     const auto& entry = m_Entries[m_List->GetItemData(row)];
-    passed = passed && m_PreviewId == entry.metric.id;
+    passed = passed && m_PreviewId == entry.metric.id &&
+        m_List->GetItemText(row, 4) == TableDuration(entry.metric.elapsedSeconds);
     if (!expectedUtc.empty())
       passed = passed && m_List->GetItemText(row, 2) == expectedUtc;
     for (const auto& segment : entry.segments) {

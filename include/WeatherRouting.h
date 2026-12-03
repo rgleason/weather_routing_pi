@@ -767,6 +767,8 @@ private:
   void FinishRoutingProgress(const wxString& stage, const wxString& detail);
   void CloseRoutingProgress();
   void OnRoutingProgressTimer(wxTimerEvent&);
+  bool CanStopAndReviewDepartureCourse();
+  void ShowRoutingDepartureAdvisory(const wxString& text);
   void RefreshRoutingProgressTiming();
   void PaintRoutingProgressNow();
   void RecordChartSafetyPreparationFailure(RouteMapOverlay* route,
@@ -984,6 +986,9 @@ private:
   wxString m_ChartSafetyPreparationFailure;
   wxDialog* m_RoutingProgressDialog;
   wxStaticText* m_RoutingProgressStage;
+  wxStaticText* m_RoutingDepartureAdvisory{nullptr};
+  wxButton* m_ReviewDepartureCourseButton{nullptr};
+  wxString m_RoutingDepartureAdvisoryText;
   wxTextCtrl* m_RoutingProgressDetail;
   wxStaticText* m_RoutingProgressTiming;
   wxGauge* m_RoutingProgressGauge;

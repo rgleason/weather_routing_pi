@@ -55,6 +55,7 @@ public:
   ~ConfigurationDialog();
 
   void EditBoat();
+  void ShowDivertedCourseSetting();
 #ifdef __OCPN__ANDROID__
   void ShowAndroidSection(size_t section);
   void SetAndroidEndpoint(bool start, const wxString& name);

@@ -50,6 +50,7 @@
 #include "engine/meridian/ShorelineHints.h"
 #include "engine/adaptive/StandardRecovery.h"
 #include "engine/native/RouteGust.h"
+#include "engine/native/StandardCoastalCoverage.h"
 #include "quick2_routing/Engine.h"
 #include "atlas_routing/Engine.h"
 #include "engine/native/WeatherCoverage.h"
@@ -1262,6 +1263,7 @@ wr::RoutingResult RefineStandardCoastal(
   if (tail == incumbent.legs.begin()) return incumbent;
 
   const auto started = std::chrono::steady_clock::now();
+  overlay.FinishModernPreviewPhase(request.previewPhase);
   try {
     auto trial = request;
     trial.limits.maximumRouteDuration = std::min(trial.limits.maximumRouteDuration,
@@ -1294,11 +1296,17 @@ wr::RoutingResult RefineStandardCoastal(
     auto candidate = wr::QuickRoutingEngine{}.route(trial, environment, options).route;
     const auto remainingReversals = StandardRouteBacktracking(candidate).reversals;
     const bool earlierWithCoverage = corridor_routing::PreferGuidedDeparture(candidate, incumbent);
-    const bool improved = !trial.cancellation.cancelled() && earlierWithCoverage &&
+    const bool equivalentTerminalGap = !earlierWithCoverage &&
+        !trial.cancellation.cancelled() && backtracking.reversals >= 3 &&
+        remainingReversals == 0 && environment.grib &&
+        weather_routing::native::PreferStandardWithEquivalentTerminalWaveGap(
+            request, *environment.grib, candidate, incumbent);
+    const bool improved = !trial.cancellation.cancelled() &&
+        (earlierWithCoverage || equivalentTerminalGap) &&
         remainingReversals < backtracking.reversals &&
         AcceptAdaptiveGeometry(settings, request, candidate) && !trial.cancellation.cancelled();
-    wxLogMessage("WR_STANDARD_COASTAL guided=%d improved=%d earlier_with_coverage=%d status=%s baseline_s=%lld refined_s=%lld reversals=%u/%u generated=%llu prefix_legs=%llu elapsed_ms=%lld",
-                 water.available(), improved, earlierWithCoverage,
+    wxLogMessage("WR_STANDARD_COASTAL guided=%d improved=%d earlier_with_coverage=%d equivalent_terminal_wave_gap=%d status=%s baseline_s=%lld refined_s=%lld reversals=%u/%u generated=%llu prefix_legs=%llu elapsed_ms=%lld",
+                 water.available(), improved, earlierWithCoverage, equivalentTerminalGap,
                  wxString::FromUTF8(wr::toString(candidate.status).c_str()),
                  static_cast<long long>(incumbent.metrics.elapsed.count()),
                  static_cast<long long>(candidate.metrics.elapsed.count()),
@@ -1311,6 +1319,9 @@ wr::RoutingResult RefineStandardCoastal(
       candidate.searchVariant = "connected-water-standard-refinement";
       candidate.diagnostics.stageStopReasons.emplace_back(
           "Standard replayed the route before a reversal and found an earlier arrival.");
+      if (equivalentTerminalGap)
+        candidate.diagnostics.stageStopReasons.emplace_back(
+            "Both arrivals had the same short gap in wave coverage on the final approach.");
       weather_routing::UseValidatedSourceReporting(candidate);
       return candidate;
     }
@@ -1663,9 +1674,11 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         setup.Add({"search.departure_course", weather_routing::DiagnosticSeverity::Notice,
             _("Max Diverted Course may block the departure"),
             wxString::Format(
-                _("Land blocks the direct departure. The clear directions sampled from the start fall outside the configured %.0f-degree limit."),
+                _("Land blocks the direct departure. The clear directions sampled from the start fall outside the configured %.0f° limit."),
                 configuration.MaxDivertedCourse),
-            _("Review Max Diverted Course in Configuration > Basic > Constraints if you need to sail away from the destination to clear land."),
+            wxString::Format(
+                _("Review Max Diverted Course in Configuration > Basic > Constraints. The default is %d°."),
+                weather_routing::kDefaultMaxDivertedCourse),
             {}, true});
         wxLogMessage("WR_DEPARTURE_COURSE_ADVISORY route=\"%s to %s\" max_diverted_course=%.0f",
                      configuration.Start, configuration.End, configuration.MaxDivertedCourse);
@@ -1972,6 +1985,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             quickRequest, quickEnvironment, quickOptions);
         originalGenerated += quick.diagnostics.generatedStates;
       }
+      overlay.FinishModernPreviewPhase(quickRequest.previewPhase);
       wxLogMessage(
           "WR_PROFESSIONAL_QUICK status=%s validated=%d passage_s=%lld "
           "generated=%llu closest_nm=%.3f weather_samples=%llu "
@@ -3049,6 +3063,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             } else {
               results.push_back(wr::ProfessionalEngine{}.route(r, e));
             }
+            overlay.FinishModernPreviewPhase(r.previewPhase);
             return results;
           };
           auto perEngine = options;

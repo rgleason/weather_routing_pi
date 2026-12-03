@@ -12,6 +12,7 @@
 
 #include "engine/native/ComfortAlternatives.h"
 #include "engine/native/CoordinateNormalization.h"
+#include "engine/native/StandardCoastalCoverage.h"
 #include "engine/native/WeatherCoverage.h"
 #include "original_routing/Engine.h"
 #include "quick2_routing/Engine.h"
@@ -2306,6 +2307,90 @@ RoutingRequest WaveRequest(bool required) {
   r.options.destinationToleranceNm=.02;
   r.limits.maximumRouteDuration=std::chrono::hours{2}; return r;
 }
+
+class StandardCoastalWaveCoverage : public testing::Test {
+ protected:
+  using Source = EnvironmentalSource;
+
+  RoutingResult ValidatedArrival(Duration elapsed, Duration missing,
+                                 GeoPoint loss) const {
+    RoutingResult route;
+    route.status = RoutingStatus::Complete;
+    route.metrics.elapsed = elapsed;
+    auto& leg = route.legs.emplace_back();
+    leg.start = request.start;
+    leg.end = request.destination;
+    leg.startTime = request.departure;
+    leg.endTime = request.departure + elapsed;
+    route.validation.passed = true;
+    route.validation.environment.missingWaveDuration = missing;
+    route.validation.sourceTransitions = {
+        {EnvironmentalVariable::Waves, Source::Missing, Source::GribForecast,
+         request.start, request.departure + Duration{150}, TransitionReason::InitialSource},
+        {EnvironmentalVariable::Waves, Source::GribForecast, Source::Missing,
+         loss, leg.endTime - missing + Duration{30}, TransitionReason::ParameterUnavailable},
+    };
+    return route;
+  }
+
+  bool Prefer() const {
+    return weather_routing::native::PreferStandardWithEquivalentTerminalWaveGap(
+        request, spatialGap, candidate, baseline);
+  }
+
+  RoutingRequest request = WaveRequest(false);
+  WaveGapWeather spatialGap{WaveGapWeather::SpatialGap};
+  RoutingResult baseline = ValidatedArrival(std::chrono::hours{3}, Duration{200}, {0, .046});
+  RoutingResult candidate = ValidatedArrival(std::chrono::hours{2}, Duration{205}, {0, .0465});
+};
+
+TEST_F(StandardCoastalWaveCoverage, AcceptsCloseTerminalWaveLossWithSmallExtraExposure) {
+  EXPECT_TRUE(Prefer());
+  const WaveGapWeather covered{WaveGapWeather::Direct};
+  EXPECT_FALSE(weather_routing::native::PreferStandardWithEquivalentTerminalWaveGap(
+      request, covered, candidate, baseline));
+}
+
+TEST_F(StandardCoastalWaveCoverage, RejectsNewGapsAndLargerGapsAtTheSamePlace) {
+  const auto before = candidate;
+  baseline.validation.environment.missingWaveDuration = Duration::zero();
+  EXPECT_FALSE(Prefer());
+  baseline.validation.environment.missingWaveDuration = Duration{200};
+  candidate.validation.environment.missingWaveDuration = Duration{216};
+  EXPECT_FALSE(Prefer());
+  candidate = before;
+  auto loss = candidate.validation.sourceTransitions.back();
+  candidate.validation.sourceTransitions.back().time -= std::chrono::minutes{30};
+  EXPECT_FALSE(Prefer());
+  candidate.validation.sourceTransitions.push_back({
+      EnvironmentalVariable::Waves, Source::Missing, Source::GribForecast,
+      {0, .040}, loss.time - std::chrono::minutes{10}});
+  candidate.validation.sourceTransitions.push_back(loss);
+  EXPECT_FALSE(Prefer());
+  candidate = before;
+  candidate.validation.sourceTransitions.back().position = {.003, .046};
+  EXPECT_FALSE(Prefer());
+}
+
+TEST_F(StandardCoastalWaveCoverage, PreservesValidationAndOtherCoverageRequirements) {
+  request.environment.missingWaves = MissingWavePolicy::RequireExplicitAcknowledgement;
+  EXPECT_FALSE(Prefer());
+  request.environment.missingWaves = MissingWavePolicy::AllowWithWarning;
+  candidate.validation.passed = false;
+  EXPECT_FALSE(Prefer());
+  candidate.validation.passed = true;
+
+  auto& usage = candidate.validation.environment;
+  usage.currentAssumedZeroDuration = Duration{1};
+  EXPECT_FALSE(Prefer());
+  usage.currentAssumedZeroDuration = Duration::zero();
+  usage.climatologyWindDuration = Duration{1};
+  EXPECT_FALSE(Prefer());
+  usage.climatologyWindDuration = Duration::zero();
+  usage.estimatedWaveDuration = Duration{1};
+  EXPECT_FALSE(Prefer());
+}
+
 RoutingResult WaveRoute(int engine, WaveGapWeather::Kind kind, bool required) {
   auto r=WaveRequest(required); auto e=TestEnvironment();
   e.grib=std::make_shared<WaveGapWeather>(kind);
