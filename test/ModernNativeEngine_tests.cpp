@@ -1623,9 +1623,11 @@ TEST(QuickNativeEngine, RefinementReplaysPrefixBeforeExtendingRoute) {
   ASSERT_TRUE(refined.validation.passed) << refined.message;
   EXPECT_EQ(refined.validation.acceptedPrefixLegs, refined.legs.size());
   EXPECT_EQ(refined.legs.front().start, request.start);
-  EXPECT_EQ(refined.legs.front().startTime, request.departure);
+  EXPECT_EQ(refined.legs.front().startTime.time_since_epoch().count(),
+            request.departure.time_since_epoch().count());
   EXPECT_EQ(refined.legs[1].end, prefix[1].end);
-  EXPECT_EQ(refined.legs[1].endTime, prefix[1].endTime);
+  EXPECT_EQ(refined.legs[1].endTime.time_since_epoch().count(),
+            prefix[1].endTime.time_since_epoch().count());
   EXPECT_EQ(refined.legs.back().end, request.destination);
 
   prefix.back().startTime += Duration{1};
