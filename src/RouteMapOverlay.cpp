@@ -542,6 +542,7 @@ bool RouteMapOverlay::GetModernNativeProgress(wxString& stage,
 void RouteMapOverlay::RecordEngineOutcome(
     const wxString& engine, const supercpn::weather_routing::RoutingResult& result,
     std::uint64_t previewPhase, std::uint64_t generation) {
+  FinishModernPreviewPhase(previewPhase);
   const auto text = weather_routing::EngineOutcomeText(engine, result);
   wxMutexLocker lock(routemutex);
   if (generation != ModernProgressGeneration()) return;
@@ -569,14 +570,15 @@ wxString RouteMapOverlay::EngineOutcomeText() {
 
 void RouteMapOverlay::SetModernPreview(LivePreview value, std::uint64_t generation,
                                        supercpn::weather_routing::GeoPoint destination) {
+  if (!WantsModernPreview()) return;
+  wxMutexLocker lock(routemutex);
   if (!WantsModernPreview() || generation != ModernPreviewGeneration()) return;
   m_LivePreview.Publish(generation, value);
   ++m_LivePreviewPublished;
   if (value->path.size() < 2) return;
   const double remaining = supercpn::weather_routing::distanceNm(
       value->path.back(), destination);
-  wxMutexLocker lock(routemutex);
-  if (generation != ModernPreviewGeneration() || !std::isfinite(remaining)) return;
+  if (!std::isfinite(remaining)) return;
   auto [it, inserted] = m_ClosestSearchPreviews.try_emplace(
       value->phase, value, remaining);
   if (!inserted && remaining < it->second.second)
@@ -586,11 +588,22 @@ void RouteMapOverlay::SetModernPreview(LivePreview value, std::uint64_t generati
     m_ClosestSearchPreviews.erase(m_ClosestSearchPreviews.begin());
 }
 
+void RouteMapOverlay::FinishModernPreviewPhase(std::uint64_t phase) {
+  if (!phase) return;
+  wxMutexLocker lock(routemutex);
+  const auto latest = m_LivePreview.Read();
+  if (latest.value && latest.value->phase == phase)
+    m_LivePreview.Publish(latest.generation, {});
+  if (!m_LivePreviewFrames.empty() && m_LivePreviewFrames.back()->phase == phase) {
+    m_LivePreviewFrames.clear();
+    m_ValidatedRouteChanged.store(true);
+  }
+}
+
 bool RouteMapOverlay::ConsumeModernPreview() {
+  wxMutexLocker lock(routemutex);
   const auto snapshot = m_LivePreview.Read();
   if (!snapshot.value || snapshot.sequence == m_LivePreviewSequence) return false;
-  Lock();
-  if (snapshot.generation != ModernPreviewGeneration()) { Unlock(); return false; }
   m_LivePreviewSequence = snapshot.sequence;
   if (!m_LivePreviewFrames.empty() &&
       (snapshot.value->phase != m_LivePreviewFrames.back()->phase ||
@@ -604,7 +617,6 @@ bool RouteMapOverlay::ConsumeModernPreview() {
   constexpr std::size_t maximumFrames = 16;
   if (m_LivePreviewFrames.size() > maximumFrames)
     m_LivePreviewFrames.erase(m_LivePreviewFrames.begin());
-  Unlock();
   return true;
 }
 
@@ -665,8 +677,9 @@ bool RouteMapOverlay::HasPreviousCalculationCandidates() {
 void RouteMapOverlay::RenderModernPreview(SettingsDialog& settings, piDC& dc,
                                          PlugIn_ViewPort& vp, bool courseOnly) {
   Lock();
+  const bool showCourse = courseOnly && settings.m_sRouteThickness->GetValue() > 0;
   std::shared_ptr<const weather_routing::wr::RoutingResult> validated;
-  if (courseOnly && !m_LiveCandidates.empty()) {
+  if (showCourse && !m_LiveCandidates.empty()) {
     const auto chosen = std::find_if(m_LiveCandidates.begin(), m_LiveCandidates.end(),
         [&](const auto& c) { return c.id == m_SelectedLiveCandidateId; });
     const auto fastest = [](const auto& a, const auto& b) {
@@ -681,19 +694,17 @@ void RouteMapOverlay::RenderModernPreview(SettingsDialog& settings, piDC& dc,
     WR_GetCanvasPixLL(&vp, &pixel, p.latitude, p.longitude);
     return pixel;
   };
-  if (courseOnly && settings.m_sRouteThickness->GetValue() > 0) {
-    if (validated) {
-      dc.SetPen(wxPen(wxColour(0, 110, 140), 2));
-      auto previous = point(validated->legs.front().start);
-      for (const auto& leg : validated->legs) {
-        const auto end = point(leg.end);
-        if (std::abs(end.x - previous.x) < vp.pix_width / 2)
-          dc.DrawLine(previous.x, previous.y, end.x, end.y);
-        previous = end;
-      }
-      dc.DrawText(_("Validated route"), previous.x + 8, previous.y + 8);
-
+  if (validated) {
+    dc.SetPen(wxPen(wxColour(0, 110, 140), 2));
+    auto previous = point(validated->legs.front().start);
+    for (const auto& leg : validated->legs) {
+      const auto end = point(leg.end);
+      if (std::abs(end.x - previous.x) < vp.pix_width / 2)
+        dc.DrawLine(previous.x, previous.y, end.x, end.y);
+      previous = end;
     }
+    dc.SetTextForeground(wxColour(0, 90, 110));
+    dc.DrawText(_("Validated route"), previous.x + 8, previous.y + 8);
   }
   if (m_LivePreviewFrames.empty()) { Unlock(); return; }
   const auto polyline = [&](const auto& source, bool closed = false) {
@@ -729,13 +740,21 @@ void RouteMapOverlay::RenderModernPreview(SettingsDialog& settings, piDC& dc,
     }
   }
   const auto& path = m_LivePreviewFrames.back()->path;
-  if (courseOnly && !validated &&
-      settings.m_sRouteThickness->GetValue() > 0 && !path.empty()) {
-    dc.SetPen(wxPen(wxColour(0, 120, 145, 220), 2, wxPENSTYLE_SHORT_DASH));
+  if (showCourse && !path.empty()) {
+    // The brighter course remains legible where it overlaps the incumbent.
+    const auto color = validated ? wxColour(0, 155, 210) : wxColour(0, 120, 145, 220);
+    dc.SetPen(wxPen(color, validated ? 3 : 2, wxPENSTYLE_SHORT_DASH));
     polyline(path);
     const auto pixel = point(path.back());
     dc.SetTextForeground(wxColour(0, 90, 110));
-    dc.DrawText(_("Search preview (not validated)"), pixel.x + 8, pixel.y + 8);
+    const wxString label = _("Search preview (not validated)");
+    int labelY = pixel.y + 8;
+    if (validated) {
+      wxCoord width, height;
+      dc.GetTextExtent(label, &width, &height);
+      labelY = pixel.y - height - 8;
+    }
+    dc.DrawText(label, pixel.x + 8, labelY);
     ++m_LivePreviewRendered;
   }
   const auto drawUs = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -763,7 +782,6 @@ void RouteMapOverlay::InstallModernNativeResult(
                m_LivePreviewDrawCalls.load(),
                static_cast<unsigned long long>(m_LivePreviewDrawUs.load()),
                static_cast<unsigned long long>(m_LivePreviewMaxDrawUs.load()));
-  m_LivePreview.Begin();
   const bool resultComplete =
       result.status == wr::RoutingStatus::Complete ||
       result.status == wr::RoutingStatus::CompleteUsingReverseRecovery ||
@@ -780,6 +798,8 @@ void RouteMapOverlay::InstallModernNativeResult(
   const bool complete = resultComplete && !resourceExhausted;
   {
     wxMutexLocker lock(routemutex);
+    m_LivePreview.Begin();
+    m_LivePreviewFrames.clear();
     m_ClosestSearchPreviews.clear();
     m_LiveCandidates.clear();
     m_SelectedLiveCandidateId.clear();
@@ -883,7 +903,6 @@ void RouteMapOverlay::InstallModernNativeResult(
   m_ModernCursorLayer = std::numeric_limits<std::size_t>::max();
   m_ModernCursorTrace = std::numeric_limits<std::size_t>::max();
   m_ModernIsochrones.clear();
-  m_LivePreviewFrames.clear();
   destination_position = nullptr;
   last_destination_position = nullptr;
   last_cursor_position = nullptr;

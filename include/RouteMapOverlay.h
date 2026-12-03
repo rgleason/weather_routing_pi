@@ -378,6 +378,7 @@ public:
   std::uint64_t ModernPreviewGeneration() const { return m_LivePreview.Read().generation; }
   void SetModernPreview(std::shared_ptr<const supercpn::weather_routing::RoutingPreview>,
                         std::uint64_t, supercpn::weather_routing::GeoPoint destination);
+  void FinishModernPreviewPhase(std::uint64_t phase);
   bool WantsModernPreview() const { return m_LivePreviewWanted.load(std::memory_order_relaxed); }
   void RequestModernPreview(bool value) { m_LivePreviewWanted.store(value, std::memory_order_relaxed); }
   bool ConsumeModernPreview();

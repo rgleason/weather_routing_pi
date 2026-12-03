@@ -1262,6 +1262,7 @@ wr::RoutingResult RefineStandardCoastal(
   if (tail == incumbent.legs.begin()) return incumbent;
 
   const auto started = std::chrono::steady_clock::now();
+  overlay.FinishModernPreviewPhase(request.previewPhase);
   try {
     auto trial = request;
     trial.limits.maximumRouteDuration = std::min(trial.limits.maximumRouteDuration,
@@ -1972,6 +1973,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             quickRequest, quickEnvironment, quickOptions);
         originalGenerated += quick.diagnostics.generatedStates;
       }
+      overlay.FinishModernPreviewPhase(quickRequest.previewPhase);
       wxLogMessage(
           "WR_PROFESSIONAL_QUICK status=%s validated=%d passage_s=%lld "
           "generated=%llu closest_nm=%.3f weather_samples=%llu "
@@ -3049,6 +3051,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             } else {
               results.push_back(wr::ProfessionalEngine{}.route(r, e));
             }
+            overlay.FinishModernPreviewPhase(r.previewPhase);
             return results;
           };
           auto perEngine = options;
