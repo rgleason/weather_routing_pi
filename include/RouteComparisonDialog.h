@@ -13,6 +13,7 @@ class RouteComparisonDialog : public wxDialog {
  public:
   explicit RouteComparisonDialog(WeatherRouting& routing, bool partials = false,
                                  RouteMapOverlay* progressRoute = nullptr);
+  void RefreshCandidates(bool selectBest = true);
  private:
   struct Segment {
     RouteMapOverlay* owner{};
@@ -25,6 +26,7 @@ class RouteComparisonDialog : public wxDialog {
     weather_routing::RouteComfort fullComfort, windComfort;
     wxString engine;
     wxDateTime departure, eta;
+    bool previousCalculation{false};
   };
   void Collect();
   void Populate();

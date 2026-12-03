@@ -482,20 +482,53 @@ QuickRoutingResult QuickRoutingEngine::route(
     const auto& performance =
         environment.performance ? *environment.performance : fallback;
     const double totalDistance = distanceNm(request.start, request.destination);
+    const auto remainingNm = [&](GeoPoint position) {
+      const auto direct = distanceNm(position, request.destination);
+      return options.connectedWaterRemaining
+          ? options.connectedWaterRemaining(position, direct) : direct;
+    };
+    internal::MotionState root;
+    root.position = request.start;
+    root.time = request.departure;
+    if (environment.landAndBoundaries && request.constraints.landSafetyMarginNm > 0)
+      root.departureEgressActive = environment.landAndBoundaries->distanceToForbiddenNm(
+          request.start) < request.constraints.landSafetyMarginNm;
+    std::vector<RouteLeg> prefix;
+    prefix.reserve(options.refinementPrefix.size());
+    for (const auto& leg : options.refinementPrefix) {
+      work.check();
+      const auto duration = leg.endTime - leg.startTime;
+      std::vector<internal::MotionCandidate> choices;
+      if (leg.stationaryWait) {
+        auto waiting = internal::checkedWait(request, environment, root, duration,
+                                             result.diagnostics);
+        if (waiting) choices.push_back(std::move(*waiting));
+      } else {
+        choices = internal::checkedMotion(request, environment, performance,
+            root, leg.headingDegrees, duration, leg.integrationMaximumSlice,
+            result.diagnostics, nullptr);
+      }
+      const auto matched = std::find_if(choices.begin(), choices.end(), [&](const auto& choice) {
+        return root.time == leg.startTime && choice.state.time == leg.endTime &&
+               choice.state.mode == leg.propulsionMode && choice.state.tack == leg.tack &&
+               choice.state.sailPlan == leg.sailPlan && choice.state.profileIdentity == leg.profileIdentity &&
+               distanceNm(root.position, leg.start) <= 1e-6 &&
+               distanceNm(choice.state.position, leg.end) <= 1e-6;
+      });
+      if (matched == choices.end()) {
+        result.status = RoutingStatus::ValidationFailure;
+        result.message = "Standard refinement could not reproduce the incumbent prefix";
+        return output;
+      }
+      root = std::move(matched->state);
+      prefix.push_back(std::move(matched->leg));
+    }
     RoutingStatus dataFailure = RoutingStatus::Complete;
     for (unsigned attempt = 0; attempt < 2; ++attempt) {
       ++output.quick.attempts;
       Pool pool(&memory, output.quick);
       std::pmr::vector<std::uint32_t> frontier(&memory), nextFrontier(&memory);
       std::pmr::vector<Label> candidates(&memory), selected(&memory);
-      internal::MotionState root;
-      root.position = request.start;
-      root.time = request.departure;
-      if (environment.landAndBoundaries &&
-          request.constraints.landSafetyMarginNm > 0)
-        root.departureEgressActive =
-            environment.landAndBoundaries->distanceToForbiddenNm(
-                request.start) < request.constraints.landSafetyMarginNm;
       frontier.push_back(pool.add(pool.pack(root)));
       const unsigned beam =
           attempt ? options.recoveryBeamWidth : options.beamWidth;
@@ -597,6 +630,7 @@ QuickRoutingResult QuickRoutingEngine::route(
             ++output.quick.validatedCandidates;
             auto legs = reconstruct(request, environment, performance, pool, id,
                                     result.diagnostics, &memory);
+            if (!prefix.empty()) legs.insert(legs.begin(), prefix.begin(), prefix.end());
             legs.push_back(std::move(terminal->leg));
             if (options.comfortWeight > 0 && !std::isfinite(
                     routeDiscomfortSeconds(legs, options.comfortWindOnly))) {
@@ -722,10 +756,8 @@ QuickRoutingResult QuickRoutingEngine::route(
               n.depth = parent.depth + 1;
               n.duration = static_cast<std::uint32_t>(step.count());
               n.slice = static_cast<std::uint16_t>(slice.count());
-              const double remaining =
-                  distanceNm(n.position, request.destination);
               // Common positive speed keeps the score a ranking hint only.
-              n.score = objectiveCost(request, n) + remaining / 6.0 * 3600 +
+              n.score = objectiveCost(request, n) + remainingNm(n.position) / 6.0 * 3600 +
                   options.comfortWeight * n.discomfort;
               candidates.push_back(n);
             }
@@ -757,7 +789,7 @@ QuickRoutingResult QuickRoutingEngine::route(
               n.duration = static_cast<std::uint32_t>(step.count());
               n.flags |= 2;
               n.score = objectiveCost(request, n) +
-                        distanceNm(n.position, request.destination) / 6 * 3600 +
+                        remainingNm(n.position) / 6 * 3600 +
                         options.comfortWeight * n.discomfort;
               candidates.push_back(n);
             }

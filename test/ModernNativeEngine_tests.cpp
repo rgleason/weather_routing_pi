@@ -1608,6 +1608,35 @@ TEST(QuickNativeEngine, PreservesAuthoritativeCoastalEgress) {
   EXPECT_EQ(result.route.validation.acceptedPrefixLegs, result.route.legs.size());
 }
 
+TEST(QuickNativeEngine, RefinementReplaysPrefixBeforeExtendingRoute) {
+  const auto request = TestRequest();
+  const auto environment = TestEnvironment();
+  const QuickRoutingEngine engine;
+  const auto incumbent = engine.route(request, environment).route;
+  ASSERT_TRUE(incumbent.validation.passed) << incumbent.message;
+  ASSERT_GT(incumbent.legs.size(), 2U);
+
+  std::vector<RouteLeg> prefix(incumbent.legs.begin(), incumbent.legs.begin() + 2);
+  QuickRoutingOptions options;
+  options.refinementPrefix = prefix;
+  const auto refined = engine.route(request, environment, options).route;
+  ASSERT_TRUE(refined.validation.passed) << refined.message;
+  EXPECT_EQ(refined.validation.acceptedPrefixLegs, refined.legs.size());
+  EXPECT_EQ(refined.legs.front().start, request.start);
+  EXPECT_EQ(refined.legs.front().startTime.time_since_epoch().count(),
+            request.departure.time_since_epoch().count());
+  EXPECT_EQ(refined.legs[1].end, prefix[1].end);
+  EXPECT_EQ(refined.legs[1].endTime.time_since_epoch().count(),
+            prefix[1].endTime.time_since_epoch().count());
+  EXPECT_EQ(refined.legs.back().end, request.destination);
+
+  prefix.back().startTime += Duration{1};
+  const auto invalid = engine.route(request, environment, options).route;
+  EXPECT_EQ(invalid.status, RoutingStatus::ValidationFailure);
+  EXPECT_FALSE(invalid.validation.passed);
+  EXPECT_TRUE(invalid.legs.empty());
+}
+
 TEST(QuickNativeEngine, RejectsChartBlockedPassage) {
   auto request = TestRequest();
   request.options.maximumSearchAngleDegrees = 80.0;

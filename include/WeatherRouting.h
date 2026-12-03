@@ -61,6 +61,7 @@ class wxScrolledWindow;
 
 class weather_routing_pi;
 class WeatherRouting;
+namespace weather_routing { enum class RoutingDefaultsScope; }
 
 /**
  * Class representing a weather routing configuration and its associated route.
@@ -793,6 +794,9 @@ public:
   void ClearExternalPlanningScenario();
   void SaveLastUsedConfigurationDefaults(
       const RouteMapConfiguration& configuration);
+  bool CanRestoreRoutingDefaults(const std::list<RouteMapOverlay*>& routes);
+  bool RestoreSelectedRoutingDefaults(const std::list<RouteMapOverlay*>& routes,
+      weather_routing::RoutingDefaultsScope scope, bool remember);
   struct MultiLegOptimizationCandidate {
     int offsetMinutes;
     wxDateTime departureTime;

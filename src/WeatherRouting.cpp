@@ -20,6 +20,8 @@
 #include "WeatherRoutingMessageDialog.h"
 #include "WeatherRoutingBrowser.h"
 #include "RoutingEngineSettingsPersistence.h"
+#include "RoutingDefaults.h"
+#include "RouteComparisonDialog.h"
 #include "engine/adaptive/MemoryPolicy.h"
 #include "RoutingTimePersistence.h"
 #include "ShorelineSettings.h"
@@ -10507,6 +10509,7 @@ void WeatherRouting::SaveXML(wxString filename) {
 }
 
 void WeatherRouting::SetEnableConfigurationMenu() {
+  m_ConfigurationDialog.RefreshRoutingDefaultsButton();
   bool current = FirstCurrentRouteMap() != NULL;
   const bool clearSelected = CanClearComputedResults(CurrentRouteMaps());
   m_mClearResults->Enable(clearSelected);
@@ -14293,6 +14296,47 @@ void WeatherRouting::SaveLastUsedConfigurationDefaults(
       weather_routing::NormalizeRoutingEffortPercent(
           configuration.RoutingEffortPercent));
   pConf->Flush();
+}
+
+bool WeatherRouting::CanRestoreRoutingDefaults(
+    const std::list<RouteMapOverlay*>& routes) {
+  if (m_RoutePreparationDepth > 0 || m_DeferredRoutingStartPending) return false;
+  return !routes.empty() && std::all_of(routes.begin(), routes.end(), [this](auto* route) {
+    return RouteMapIsManaged(route) && !RouteComputationActive(route) &&
+           (!m_ActiveMultiLegDepartureOptimization ||
+            route->GetConfiguration().MultiLegGroupId != m_MultiLegOptimizationBaseGroupId);
+  });
+}
+
+bool WeatherRouting::RestoreSelectedRoutingDefaults(
+    const std::list<RouteMapOverlay*>& routes,
+    weather_routing::RoutingDefaultsScope scope, bool remember) {
+  if (routes != CurrentRouteMaps(false) || !CanRestoreRoutingDefaults(routes))
+    return false;
+
+  std::vector<RouteMapOverlay*> changed;
+  for (auto* route : routes) {
+    auto config = route->GetConfiguration();
+    if (!weather_routing::RestoreRoutingDefaults(config, scope)) continue;
+    route->SetRestoredRoutingConfiguration(config);
+    changed.push_back(route);
+  }
+  if (remember)
+    if (auto* preferences = GetOCPNConfigObject())
+      weather_routing::SaveRoutingDefaultsForNewRoutes(*preferences, scope,
+                                                     routes.front()->GetConfiguration());
+
+  if (!changed.empty()) {
+    for (auto* route : changed) UpdateRouteMap(route);
+    m_ReportDialog.m_bReportStale = true;
+    ScheduleAutoSave();
+    OnWeatherRouteSelected();
+    for (auto* child : GetChildren()) {
+      auto* comparison = dynamic_cast<RouteComparisonDialog*>(child);
+      if (comparison && comparison->IsShown()) comparison->RefreshCandidates(false);
+    }
+  }
+  return true;
 }
 
 void WeatherRouting::ApplyLastUsedConfigurationDefaults(

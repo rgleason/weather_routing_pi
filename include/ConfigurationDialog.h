@@ -97,6 +97,7 @@ public:
    */
   void RefreshTimeZoneControls();
   void RefreshDepartureChartDisplayControls();
+  void RefreshRoutingDefaultsButton();
 
   wxDateTime m_GribTimelineTime;
 
@@ -174,6 +175,8 @@ private:
   wxSpinCtrl* m_sPassageDurationDays = nullptr;
   bool HandleEngineEdit(wxObject* control);
   void RefreshEnginePresetStatus();
+  void OnRestoreRoutingDefaults(wxCommandEvent& event);
+  wxButton* m_RestoreRoutingDefaults{};
 
   void SetStartDateTime(wxDateTime datetime);
 
