@@ -1212,6 +1212,117 @@ bool AcceptAdaptiveGeometry(const RouteMapConfiguration& configuration,
   return true;
 }
 
+struct StandardBacktracking {
+  unsigned reversals{};
+  wr::TimePoint firstReversal{};
+};
+
+StandardBacktracking StandardRouteBacktracking(const wr::RoutingResult& route) {
+  StandardBacktracking observed;
+  const wr::RouteLeg* previous = nullptr;
+  for (const auto& leg : route.legs) {
+    if (leg.stationaryWait || wr::distanceNm(leg.start, leg.end) <= .25) {
+      previous = nullptr;
+      continue;
+    }
+    if (previous) {
+      const auto outgoing = wr::initialBearingDegrees(leg.start, leg.end);
+      const auto incoming = wr::initialBearingDegrees(previous->start, previous->end);
+      if (std::abs(wr::angularDifferenceDegrees(incoming, outgoing)) > 150.) {
+        if (observed.reversals == 0) observed.firstReversal = leg.startTime;
+        ++observed.reversals;
+      }
+    }
+    previous = &leg;
+  }
+  return observed;
+}
+
+wr::RoutingResult RefineStandardCoastal(
+    RouteMapOverlay& overlay, const RouteMapConfiguration& settings,
+    const wr::RoutingRequest& request, const wr::RoutingEnvironment& environment,
+    wr::RoutingResult incumbent) {
+  if (!settings.AutomaticAdaptiveSettings || settings.chart_safety_scout_preview ||
+      settings.TimeMode != RouteMapConfiguration::ROUTE_BY_DEPARTURE_TIME ||
+      !settings.DetectLand || !settings.shoreline_dataset ||
+      request.cancellation.cancelled() ||
+      !weather_routing::native::AcceptedRoute(incumbent) ||
+      wr::distanceNm(request.start, request.destination) > 300. ||
+      (request.objective.kind != wr::ObjectiveKind::Fastest &&
+       request.objective.kind != wr::ObjectiveKind::FastestUnderSafetyLimits))
+    return incumbent;
+
+  const auto backtracking = StandardRouteBacktracking(incumbent);
+  if (backtracking.reversals == 0) return incumbent;
+  // Leave room to choose a different approach before the first U-turn. This
+  // refinement needs a real sailing prefix and never restarts at departure.
+  const auto cutoff = backtracking.firstReversal - std::chrono::hours{6};
+  const auto tail = std::find_if(incumbent.legs.begin(), incumbent.legs.end(),
+      [&](const auto& leg) { return leg.endTime > cutoff; });
+  if (tail == incumbent.legs.begin()) return incumbent;
+
+  const auto started = std::chrono::steady_clock::now();
+  try {
+    auto trial = request;
+    trial.limits.maximumRouteDuration = std::min(trial.limits.maximumRouteDuration,
+                                                 incumbent.metrics.elapsed);
+    trial.passageDurationLimit.reset();
+    trial.partials.reset();
+    trial.preview = {};
+    trial.cancellation = request.cancellation.bounded(started + std::chrono::seconds{65}, {});
+    trial.progress = [&overlay, generation = overlay.ModernProgressGeneration()](const auto& progress) {
+      overlay.SetModernNativeProgress(progress, generation, _("Standard coastal refinement"));
+    };
+    trial.progress({wr::RoutingProgressStage::Preflight});
+
+    wr::QuickRoutingOptions options;
+    options.memoryBudgetMiB = settings.EngineSettings.quick.memoryBudgetMiB;
+    options.offshoreStep = std::chrono::minutes{30};
+    options.headingStepDegrees = 10.;
+    options.maximumGeneratedStates = std::min<std::uint64_t>(
+        450000, trial.limits.maximumGeneratedStates);
+    options.refinementPrefix = {incumbent.legs.data(),
+                                static_cast<std::size_t>(tail - incumbent.legs.begin())};
+
+    const meridian_routing::ShorelineHints shore(settings.shoreline_dataset);
+    const corridor_routing::ConnectedWaterGuide water(trial, shore);
+    if (water.available())
+      options.connectedWaterRemaining = [&](wr::GeoPoint point, double direct) {
+        return std::lerp(direct, water.estimate(point, direct, direct), .65);
+      };
+
+    auto candidate = wr::QuickRoutingEngine{}.route(trial, environment, options).route;
+    const auto remainingReversals = StandardRouteBacktracking(candidate).reversals;
+    const bool earlierWithCoverage = corridor_routing::PreferGuidedDeparture(candidate, incumbent);
+    const bool improved = !trial.cancellation.cancelled() && earlierWithCoverage &&
+        remainingReversals < backtracking.reversals &&
+        AcceptAdaptiveGeometry(settings, request, candidate) && !trial.cancellation.cancelled();
+    wxLogMessage("WR_STANDARD_COASTAL guided=%d improved=%d earlier_with_coverage=%d status=%s baseline_s=%lld refined_s=%lld reversals=%u/%u generated=%llu prefix_legs=%llu elapsed_ms=%lld",
+                 water.available(), improved, earlierWithCoverage,
+                 wxString::FromUTF8(wr::toString(candidate.status).c_str()),
+                 static_cast<long long>(incumbent.metrics.elapsed.count()),
+                 static_cast<long long>(candidate.metrics.elapsed.count()),
+                 backtracking.reversals, remainingReversals,
+                 static_cast<unsigned long long>(candidate.diagnostics.generatedStates),
+                 static_cast<unsigned long long>(options.refinementPrefix.size()),
+                 static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - started).count()));
+    if (improved) {
+      candidate.searchVariant = "connected-water-standard-refinement";
+      candidate.diagnostics.stageStopReasons.emplace_back(
+          "Standard replayed the route before a reversal and found an earlier arrival.");
+      weather_routing::UseValidatedSourceReporting(candidate);
+      return candidate;
+    }
+    incumbent.diagnostics.stageStopReasons.emplace_back(
+        "Standard kept the validated route after trying a shorter coastal approach.");
+  } catch (const std::exception& error) {
+    wxLogMessage("WR_STANDARD_COASTAL kept incumbent after refinement error: %s",
+                 wxString::FromUTF8(error.what()));
+  }
+  return incumbent;
+}
+
 void EnableStepWorkers(RouteMapOverlay& overlay,
     const RouteMapConfiguration& configuration,
     const std::shared_ptr<std::atomic_bool>& stop,
@@ -2216,6 +2327,9 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     }
 
     auto regular = solveAdaptive(solveRequest, solveEnvironment, settings, methodStop, onRepair);
+    if (selected == RoutingEngine::Quick)
+      return RefineStandardCoastal(overlay, settings, solveRequest,
+                                   solveEnvironment, std::move(regular));
     if (regular.searchVariant == "coastal-professional-incumbent" ||
         !HasCoastalRecovery(selected) || settings.chart_safety_scout_preview ||
         settings.TimeMode == RouteMapConfiguration::ROUTE_BY_ARRIVAL_TIME ||

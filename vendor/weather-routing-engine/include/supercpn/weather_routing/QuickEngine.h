@@ -3,6 +3,8 @@
 
 #include "supercpn/weather_routing/Engine.h"
 
+#include <span>
+
 namespace supercpn::weather_routing {
 
 // Limits apply to Quick's tracked search containers, not GRIB/host memory or
@@ -22,6 +24,12 @@ struct QuickRoutingOptions {
   bool comfortWindOnly{true};
   unsigned maximumComfortAlternatives{4};
   std::chrono::milliseconds maximumSearchTime{};
+  // Optional ordering hint for a separate coastal refinement. Motion and
+  // validation still use the original land and boundary providers.
+  std::function<double(GeoPoint, double)> connectedWaterRemaining;
+  // Optional incumbent prefix. Reproduce each motion to recover the exact
+  // manoeuvre and propulsion history before searching from its last state.
+  std::span<const RouteLeg> refinementPrefix;
 };
 
 struct QuickRoutingDiagnostics {
