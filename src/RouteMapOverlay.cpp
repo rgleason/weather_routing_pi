@@ -340,6 +340,7 @@ bool RouteMapOverlay::Start(wxString& error) {
   m_ComfortStop->store(false);
   m_ExploringComfort.store(false);
   m_RetainedCandidates.clear();
+  m_PreviousCalculationCandidates = false;
   m_SelectedRetainedCandidateId.clear();
   m_PartialCandidates.clear();
   m_SelectedPartialCandidateId.clear();
@@ -634,10 +635,31 @@ weather_routing::RetainedRouteCandidate RouteMapOverlay::PublishCandidate(
 
 std::vector<weather_routing::RetainedRouteCandidate>
 RouteMapOverlay::ComparisonCandidates() {
-  if (!Running()) return RetainedCandidates();
+  if (!Running()) {
+    {
+      wxMutexLocker lock(routemutex);
+      if (m_PreviousCalculationCandidates) return m_RetainedCandidates;
+    }
+    return RetainedCandidates();
+  }
   if (CancellationFlag()->load()) return {};
   wxMutexLocker lock(routemutex);
   return m_LiveCandidates;
+}
+
+void RouteMapOverlay::SetRestoredRoutingConfiguration(const RouteMapConfiguration& config) {
+  const bool completed = Valid() && Finished() && ReachedDestination() &&
+                         GetDiagnosticError().empty();
+  if (completed) {
+    wxMutexLocker lock(routemutex);
+    m_PreviousCalculationCandidates = !m_RetainedCandidates.empty();
+  }
+  SetConfiguration(config);
+}
+
+bool RouteMapOverlay::HasPreviousCalculationCandidates() {
+  wxMutexLocker lock(routemutex);
+  return m_PreviousCalculationCandidates;
 }
 
 void RouteMapOverlay::RenderModernPreview(SettingsDialog& settings, piDC& dc,
@@ -1004,6 +1026,7 @@ void RouteMapOverlay::SetRetainedCandidates(
     std::vector<weather_routing::RetainedRouteCandidate> candidates) {
   Lock();
   m_RetainedCandidates = std::move(candidates);
+  m_PreviousCalculationCandidates = false;
   for (const auto& candidate : m_RetainedCandidates)
     wxLogMessage("WR_COMFORT_RETAINED id=%s engine=%s legs=%lu processing_ms=%.3f exposure=%.4f wave_covered_s=%lld worst_leg=%lu worst_severity=%.4f",
         wxString::FromUTF8(candidate.id.c_str()), wxString::FromUTF8(candidate.result->engineIdentity.c_str()),
@@ -2861,6 +2884,7 @@ void RouteMapOverlay::Clear() {
   m_SelectedLiveCandidateId.clear();
   m_LivePreviewSequence = 0;
   decltype(m_RetainedCandidates)().swap(m_RetainedCandidates);
+  m_PreviousCalculationCandidates = false;
   m_SelectedRetainedCandidateId.clear();
   decltype(m_PartialCandidates)().swap(m_PartialCandidates);
   m_SelectedPartialCandidateId.clear();

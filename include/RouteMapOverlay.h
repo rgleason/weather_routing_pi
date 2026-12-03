@@ -414,6 +414,8 @@ public:
   weather_routing::RetainedRouteCandidate PublishCandidate(
       weather_routing::RetainedRouteCandidate candidate);
   std::vector<weather_routing::RetainedRouteCandidate> ComparisonCandidates();
+  void SetRestoredRoutingConfiguration(const RouteMapConfiguration& config);
+  bool HasPreviousCalculationCandidates();
   bool ValidatedRouteNeedsRefresh() { return m_ValidatedRouteChanged.exchange(false); }
   bool ExploringMethods() const { return m_ExploringMethods.load(); }
   void SetExploringMethods(bool active) { m_ExploringMethods.store(active); }
@@ -570,6 +572,7 @@ private:
   std::shared_ptr<std::atomic_bool> m_ComfortStop{std::make_shared<std::atomic_bool>(false)};
   std::atomic_bool m_ExploringComfort{false};
   std::vector<weather_routing::RetainedRouteCandidate> m_RetainedCandidates;
+  bool m_PreviousCalculationCandidates{false};
   std::string m_SelectedRetainedCandidateId;
   std::vector<weather_routing::RetainedRouteCandidate> m_PartialCandidates;
   std::string m_SelectedPartialCandidateId;

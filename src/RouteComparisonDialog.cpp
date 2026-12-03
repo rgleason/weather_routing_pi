@@ -183,13 +183,7 @@ RouteComparisonDialog::RouteComparisonDialog(WeatherRouting& routing, bool parti
     actions->Add(refresh, 1, wxALL | wxEXPAND, 5);
     actions->Add(m_Export, 1, wxALL | wxEXPAND, 5);
     layout->Add(actions, 0, wxEXPAND);
-    refresh->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-      Collect(); Populate();
-      const auto selected = std::find_if(m_Entries.begin(), m_Entries.end(),
-          [&](const auto& entry) { return entry.metric.id == m_PreviewId; });
-      if (selected != m_Entries.end()) Preview(selected - m_Entries.begin());
-      else Choose();
-    });
+    refresh->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { RefreshCandidates(); });
     m_Export->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ExportSelected(); });
   }
 #ifdef __OCPN__ANDROID__
@@ -210,6 +204,7 @@ RouteComparisonDialog::RouteComparisonDialog(WeatherRouting& routing, bool parti
         for (const auto& segment : entry.segments) if (!Current(segment)) {
           Preview(&entry - m_Entries.data()); return;
         }
+        if (entry.previousCalculation) return;
         m_Routing.ShowAndroidRouteOnChart();
         Destroy(); return;
       }
@@ -424,6 +419,23 @@ void RouteComparisonDialog::RunHostContract(bool lifecycle) {
   if (!passed) std::_Exit(4);
 }
 
+void RouteComparisonDialog::RefreshCandidates(bool selectBest) {
+  Collect();
+  Populate();
+  const auto selected = std::find_if(m_Entries.begin(), m_Entries.end(),
+      [&](const auto& entry) { return entry.metric.id == m_PreviewId; });
+  if (selected != m_Entries.end()) Preview(selected - m_Entries.begin());
+  else if (selectBest || m_Entries.empty()) Choose();
+  else {
+    m_PreviewId.clear();
+    if (m_Export) m_Export->Disable();
+    m_Summary->SetLabel(_("Select a candidate to view its details."));
+#ifdef __OCPN__ANDROID__
+    RefreshAndroidComparison();
+#endif
+  }
+}
+
 void RouteComparisonDialog::Collect() {
   m_Entries.clear();
   auto selected = m_Routing.CurrentRouteMaps();
@@ -452,7 +464,8 @@ void RouteComparisonDialog::Collect() {
     Entry entry;
     std::vector<weather_routing::wr::RouteLeg> legs;
     for (auto* owner : routes) {
-      const auto candidates = owner->RetainedCandidates();
+      const bool previous = owner->HasPreviousCalculationCandidates();
+      const auto candidates = previous ? owner->ComparisonCandidates() : owner->RetainedCandidates();
       if (candidates.empty()) return;
       const auto chosen = owner->SelectedRetainedCandidateId();
       const auto it = std::find_if(candidates.begin(), candidates.end(),
@@ -471,6 +484,7 @@ void RouteComparisonDialog::Collect() {
       }
       legs.insert(legs.end(), next.begin(), next.end());
       entry.segments.push_back({owner, owner->ModernProgressGeneration(), *it});
+      entry.previousCalculation |= previous;
       if (!entry.metric.id.empty()) entry.metric.id += "+";
       entry.metric.id += it->id;
     }
@@ -505,6 +519,7 @@ void RouteComparisonDialog::Collect() {
     for (const auto& candidate : owner->ComparisonCandidates()) {
       Entry entry;
       entry.segments.push_back({owner, owner->ModernProgressGeneration(), candidate});
+      entry.previousCalculation = owner->HasPreviousCalculationCandidates();
       entry.metric = {candidate.id, candidate.result->metrics.elapsed.count(), candidate.comfort};
       entry.fullComfort = candidate.comfort;
       entry.windComfort = candidate.windOnlyComfort;
@@ -592,7 +607,8 @@ void RouteComparisonDialog::Populate() {
         wxString::Format("%.0f%%", e.fullComfort.durationSeconds > 0 ?
             100.0 * e.fullComfort.waveCoveredSeconds / e.fullComfort.durationSeconds : 0.0),
         TableDuration(e.fullComfort.durationSeconds - e.fullComfort.waveCoveredSeconds),
-        m_Partials ? _("Prefix pass - Incomplete") : _("Pass")});
+        m_Partials ? _("Prefix pass - Incomplete") :
+        e.previousCalculation ? _("Previous calculation") : _("Pass")});
     if (m_Partials) {
       const auto& candidate = e.segments.front().candidate;
       const auto end = candidate.result->legs.back().end;
@@ -683,7 +699,11 @@ void RouteComparisonDialog::Preview(std::size_t index) {
       return;
     }
   const auto started = std::chrono::steady_clock::now();
-  if (m_PreviewId != entry.metric.id) {
+  const bool previous = std::any_of(entry.segments.begin(), entry.segments.end(),
+      [](const auto& segment) { return segment.owner->HasPreviousCalculationCandidates(); });
+  if (previous) {
+    m_PreviewId = entry.metric.id;
+  } else if (m_PreviewId != entry.metric.id) {
     m_Routing.m_positionOnRoute = nullptr;
     for (const auto& segment : entry.segments) {
       if (!(m_Partials ? segment.owner->SelectPartialCandidate(segment.candidate.id) :
@@ -721,6 +741,7 @@ void RouteComparisonDialog::Preview(std::size_t index) {
         entry.engine, end.latitude, end.longitude, UtcText(entry.eta),
         DurationText(entry.metric.elapsedSeconds), candidate.remainingNm);
   }
+  if (previous) text.Prepend(_("Previous calculation. Compute again to apply the restored settings.\n"));
   const auto& full = entry.fullComfort;
   text += wxString::Format(_("Wave coverage: %.0f%%. Missing waves: %s.\n"),
       full.durationSeconds > 0 ? 100.0 * full.waveCoveredSeconds / full.durationSeconds : 0.0,
@@ -768,11 +789,13 @@ void RouteComparisonDialog::RefreshAndroidComparison() {
   m_Updating = true;
   m_AndroidCandidate->Clear();
   wxString details;
+  bool previous = false;
   for (long row = 0; row < m_List->GetItemCount(); ++row) {
     m_AndroidCandidate->Append(wxString::Format(_("Candidate %ld | %s | %s"),
         row + 1, m_RowValues[row][1], m_RowValues[row][4]));
     const auto index = m_List->GetItemData(row);
     if (m_Entries[index].metric.id != m_PreviewId) continue;
+    previous = m_Entries[index].previousCalculation;
     m_AndroidCandidate->SetSelection(row);
     for (int column = 0; column < m_List->GetColumnCount(); ++column) {
       wxListItem heading;
@@ -785,7 +808,7 @@ void RouteComparisonDialog::RefreshAndroidComparison() {
     }
   }
   m_AndroidCandidate->Enable(!m_Entries.empty());
-  m_AndroidShowChart->Enable(!m_PreviewId.empty());
+  m_AndroidShowChart->Enable(!m_PreviewId.empty() && !previous);
   const int width = std::max(160, m_AndroidScroll->GetClientSize().x - 80);
   WR_WrapAndroidText(m_Summary, m_Summary->GetLabel(), width);
   WR_WrapAndroidText(m_AndroidDetails, details, width);

@@ -42,6 +42,7 @@
 #include "RouteMapOverlay.h"
 #include "DepartureScheduler.h"
 #include "RoutingResourcePolicy.h"
+#include "RoutingDefaults.h"
 #include "ConfigurationDialog.h"
 #include "ChartSafetyDefaults.h"
 #include "BoatDialog.h"
@@ -419,6 +420,16 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
       m_WeatherRouting.SetDepartureChartDisplay(route, mode);
     RefreshDepartureChartDisplayControls();
   });
+
+  auto* footer = new wxBoxSizer(wxHORIZONTAL);
+  GetSizer()->Detach(m_bOK);
+  footer->Add(m_bOK, 0);
+  footer->AddStretchSpacer();
+  m_RestoreRoutingDefaults = new wxButton(this, wxID_ANY, _("Restore routing defaults…"));
+  m_RestoreRoutingDefaults->Disable();
+  m_RestoreRoutingDefaults->Bind(wxEVT_BUTTON, &ConfigurationDialog::OnRestoreRoutingDefaults, this);
+  footer->Add(m_RestoreRoutingDefaults, 0);
+  GetSizer()->Add(footer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
 #ifdef __OCPN__ANDROID__
   // Route settings keep the shared immediate-save behaviour. Done commits any
@@ -1792,6 +1803,102 @@ void ConfigurationDialog::RefreshEnginePresetStatus() {
 #else
   m_tEnginePresetStatus->SetLabel(_("Current settings: ") + status);
 #endif
+}
+
+void ConfigurationDialog::RefreshRoutingDefaultsButton() {
+  if (!m_RestoreRoutingDefaults) return;
+  m_RestoreRoutingDefaults->Enable(m_WeatherRouting.CanRestoreRoutingDefaults(
+      m_WeatherRouting.CurrentRouteMaps(false)));
+}
+
+void ConfigurationDialog::OnRestoreRoutingDefaults(wxCommandEvent&) {
+  using weather_routing::RoutingDefaultsScope;
+  const auto routes = m_WeatherRouting.CurrentRouteMaps(false);
+  if (!m_WeatherRouting.CanRestoreRoutingDefaults(routes)) return;
+
+  wxDialog dialog(this, wxID_ANY, _("Restore routing defaults"), wxDefaultPosition,
+                  wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+  auto* layout = new wxBoxSizer(wxVERTICAL);
+  auto* scope = new wxChoice(&dialog, wxID_ANY);
+  scope->Append(_("Basic routing settings"));
+  scope->Append(_("Advanced routing settings"));
+  scope->Append(_("Basic and Advanced routing settings"));
+#ifdef __OCPN__ANDROID__
+  scope->SetSelection(m_notebook7->GetSelection() == 5 ? 1 : 0);
+  const int width = std::max(260, std::min(650, GetClientSize().x - 40));
+#else
+  scope->SetSelection(m_notebook7->GetSelection() == 1 ? 1 : 0);
+  const int width = FromDIP(520);
+#endif
+  layout->Add(scope, 0, wxEXPAND | wxALL, 10);
+  auto* preview = new wxTextCtrl(&dialog, wxID_ANY, wxEmptyString, wxDefaultPosition,
+      wxSize(width, WR_FromDIP(&dialog, 223)), wxTE_MULTILINE | wxTE_READONLY | wxTE_WORDWRAP);
+  layout->Add(preview, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+  auto* kept = new wxStaticText(&dialog, wxID_ANY,
+      _("Keeps the boat, polars, sailing and motoring settings, endpoints, dates, "
+        "weather sources, and passage safety settings."));
+  kept->Wrap(width);
+  layout->Add(kept, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+  auto* remember = new wxCheckBox(&dialog, wxID_ANY, _("Use these defaults for new routes too"));
+  remember->Enable(GetOCPNConfigObject() != nullptr);
+  layout->Add(remember, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+  auto* actions = new wxStdDialogButtonSizer();
+  auto* apply = new wxButton(&dialog, wxID_OK, _("Restore defaults"));
+  auto* cancel = new wxButton(&dialog, wxID_CANCEL);
+  actions->AddButton(apply);
+  actions->AddButton(cancel);
+  actions->Realize();
+  layout->Add(actions, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+
+  const auto selectedScope = [scope] {
+    return static_cast<RoutingDefaultsScope>(scope->GetSelection());
+  };
+  const auto refresh = [&] {
+    const auto selected = selectedScope();
+    wxString text;
+    if (selected != RoutingDefaultsScope::Advanced)
+      text += wxString::Format(_("Basic: Auto, Max Diverted Course %d°, "
+          "extra fastest / comfort alternatives off, Optimize Tacking off.\n\n"),
+          weather_routing::kDefaultMaxDivertedCourse);
+    if (selected != RoutingDefaultsScope::Basic)
+      text += _("Advanced: Automatic adaptive settings on; all nine engines for Auto and All; "
+          "Balanced search (1-hour nominal step, Standard 3-hour offshore step, 10° headings, "
+          "120° Max Search Angle, 100% configured effort, reverse reachability recovery off). "
+          "Passage duration limit off (30 days if enabled).\n\n");
+    unsigned changed = 0;
+    text += _("Routes to update:\n");
+    if (m_WeatherRouting.CanRestoreRoutingDefaults(routes)) {
+      for (auto* route : routes) {
+        auto config = route->GetConfiguration();
+        if (!weather_routing::RestoreRoutingDefaults(config, selected)) continue;
+        ++changed;
+        text += wxString::Format(_("%s to %s"), config.Start, config.End);
+        const bool arrival = config.TimeMode == RouteMapConfiguration::ROUTE_BY_ARRIVAL_TIME;
+        const auto time = arrival ? config.PlannedArrivalTime : config.StartTime;
+        if (time.IsValid())
+          text += wxString::Format(arrival ? _(" (arrive %s UTC)") : _(" (depart %s UTC)"),
+              time.Format("%Y-%m-%d %H:%M", wxDateTime::UTC));
+        text += "\n";
+      }
+    }
+    if (changed == 0) text += _("No selected route needs these defaults.");
+    preview->ChangeValue(text);
+    preview->SetInsertionPoint(0);
+    apply->Enable(changed != 0 || remember->IsChecked());
+  };
+  scope->Bind(wxEVT_CHOICE, [&](wxCommandEvent&) { refresh(); });
+  remember->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) { refresh(); });
+  refresh();
+#ifdef __OCPN__ANDROID__
+  WR_StyleAndroidControls(&dialog);
+#endif
+  dialog.SetSizerAndFit(layout);
+  dialog.CentreOnParent();
+  cancel->SetFocus();
+  if (dialog.ShowModal() != wxID_OK) return;
+  if (!m_WeatherRouting.RestoreSelectedRoutingDefaults(routes, selectedScope(), remember->IsChecked()))
+    WR_MessageBox(_("The route selection or calculation state changed. Review the selected routes and try again."),
+                  _("Restore routing defaults"), wxOK | wxICON_INFORMATION, this);
 }
 
 void ConfigurationDialog::OnResetAdvanced(wxCommandEvent&) {

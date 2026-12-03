@@ -5,6 +5,7 @@
 #include "ProfessionalQuickPolicy.h"
 #include "BundledDataUpgradePolicy.h"
 #include "RoutingEngineSettingsPersistence.h"
+#include "RoutingDefaults.h"
 #include "ShorelineSettings.h"
 
 namespace wr = weather_routing;
@@ -209,6 +210,7 @@ namespace {
 // Search actions accept the same fields as RouteMapConfiguration without
 // coupling persistence tests to the OpenCPN host and routing worker lifecycle.
 struct Configuration {
+  static constexpr int kDefaultPassageDurationDays = 30;
   wr::RoutingEngineSettings EngineSettings;
   int ShorelineResolution{3};
   int QuickShorelineResolution{0};
@@ -220,8 +222,105 @@ struct Configuration {
   bool UseReverseReachabilityRecovery{true};
   double MinimumDepthMeters{12}, SafetyMarginLand{2}, UpwindEfficiency{0.83};
   bool UseMotor{true}, AllowDataDeficient{false};
+  int MaxDivertedCourse{75}, PassageDurationDays{42};
+  bool ExploreComfortAlternatives{true}, OptimizeTacking{true};
+  bool AutomaticAdaptiveSettings{false}, LimitPassageDuration{true};
   bool IsQuick() const { return EngineSettings.engine == wr::RoutingEngine::Quick; }
 };
+}
+
+TEST(RoutingDefaults, BasicRestoresSearchEntryPointsOnly) {
+  Configuration c;
+  c.EngineSettings.SetEngineId("all");
+  c.EngineSettings.autoEngines = 4;
+  c.EngineSettings.allEngines = 0;
+  const auto before = c;
+  EXPECT_TRUE(wr::RestoreRoutingDefaults(c, wr::RoutingDefaultsScope::Basic));
+  EXPECT_EQ(c.EngineSettings.engine, wr::RoutingEngine::Auto);
+  EXPECT_EQ(c.MaxDivertedCourse, wr::kDefaultMaxDivertedCourse);
+  EXPECT_FALSE(c.ExploreComfortAlternatives);
+  EXPECT_FALSE(c.OptimizeTacking);
+  EXPECT_EQ(c.EngineSettings.autoEngines, before.EngineSettings.autoEngines);
+  EXPECT_EQ(c.EngineSettings.allEngines, before.EngineSettings.allEngines);
+  EXPECT_EQ(c.DeltaTime, before.DeltaTime);
+  EXPECT_EQ(c.LimitPassageDuration, before.LimitPassageDuration);
+  EXPECT_EQ(c.SafetyMarginLand, before.SafetyMarginLand);
+  EXPECT_FALSE(wr::RestoreRoutingDefaults(c, wr::RoutingDefaultsScope::Basic));
+}
+
+TEST(RoutingDefaults, AdvancedUsesFreshEngineSettingsAndKeepsLimitsOutsideScope) {
+  Configuration c;
+  c.EngineSettings.SetEngineId("all");
+  c.EngineSettings.autoEngines = 0;
+  c.EngineSettings.allEngines = 2;
+  c.EngineSettings.quick.memoryBudgetMiB = 768;
+  c.EngineSettings.original.memoryBudgetMiB = 512;
+  c.EngineSettings.originalGribTimelineCacheMiB = 2000;
+  c.EngineSettings.quick.offshoreStepMinutes = 240;
+  EXPECT_TRUE(wr::RestoreRoutingDefaults(c, wr::RoutingDefaultsScope::Advanced));
+  EXPECT_EQ(c.EngineSettings.engine, wr::RoutingEngine::All);
+  EXPECT_EQ(c.EngineSettings.autoEngines, wr::kFirstInstallEnginesMask);
+  EXPECT_EQ(c.EngineSettings.allEngines, wr::kFirstInstallEnginesMask);
+  EXPECT_EQ(c.EngineSettings.mainPreset.id, "balanced");
+  EXPECT_EQ(c.EngineSettings.quick.offshoreStepMinutes, 180);
+  EXPECT_EQ(c.EngineSettings.quick.memoryBudgetMiB, 768);
+  EXPECT_EQ(c.EngineSettings.original.memoryBudgetMiB, 512);
+  EXPECT_EQ(c.EngineSettings.originalGribTimelineCacheMiB, 2000);
+  EXPECT_TRUE(c.AutomaticAdaptiveSettings);
+  EXPECT_EQ(c.DeltaTime, 3600);
+  EXPECT_EQ(c.ByDegrees, wr::kDefaultHeadingStepDegrees);
+  EXPECT_EQ(c.MaxSearchAngle, 120);
+  EXPECT_EQ(c.RoutingEffortPercent, 100);
+  EXPECT_FALSE(c.UseReverseReachabilityRecovery);
+  EXPECT_FALSE(c.LimitPassageDuration);
+  EXPECT_EQ(c.PassageDurationDays, 30);
+  EXPECT_EQ(c.MaxDivertedCourse, 75);
+  EXPECT_TRUE(c.ExploreComfortAlternatives);
+  EXPECT_TRUE(c.OptimizeTacking);
+  EXPECT_TRUE(c.UseMotor);
+  EXPECT_TRUE(c.DetectLand);
+  EXPECT_EQ(c.MinimumDepthMeters, 12.0);
+  EXPECT_EQ(c.SafetyMarginLand, 2.0);
+  EXPECT_EQ(c.UpwindEfficiency, 0.83);
+  EXPECT_FALSE(wr::RestoreRoutingDefaults(c, wr::RoutingDefaultsScope::Advanced));
+}
+
+TEST(RoutingDefaults, RememberedDefaultsAreAllowlistedIndependentlyOfTheSelectedRoute) {
+  const wxString path = "/PlugIns/WeatherRouting/LastUsedConfiguration";
+  wxStringInputStream input("[PlugIns/WeatherRouting/LastUsedConfiguration]\n"
+      "Boat=MyBoat.xml\nUseGrib=0\nSafetyMarginLand=3.5\nRoutingEngine=main\n"
+      "AutoEngineMask=4\nAllEngineMask=0\nQuickMemoryBudgetMiB=1024\n");
+  wxFileConfig preferences(input);
+  Configuration c;
+  const auto scope = wr::RoutingDefaultsScope::Both;
+  ASSERT_TRUE(wr::RestoreRoutingDefaults(c, scope));
+  wr::SaveRoutingDefaultsForNewRoutes(preferences, scope, c);
+  preferences.SetPath(path);
+  EXPECT_EQ(preferences.Read("Boat", ""), "MyBoat.xml");
+  EXPECT_FALSE(preferences.ReadBool("UseGrib", true));
+  EXPECT_DOUBLE_EQ(preferences.ReadDouble("SafetyMarginLand", 0), 3.5);
+  EXPECT_EQ(preferences.ReadLong("QuickMemoryBudgetMiB", 0), 1024);
+  EXPECT_EQ(wr::ReadRoutingEngineSettings(preferences).engine, wr::RoutingEngine::Auto);
+  EXPECT_EQ(wr::ReadRoutingEngineSettings(preferences).allEngines, wr::kFirstInstallEnginesMask);
+  EXPECT_EQ(preferences.ReadLong("MaxDivertedCourse", 0), 120);
+  EXPECT_EQ(preferences.ReadLong("DeltaTime", 0), 3600);
+  EXPECT_TRUE(preferences.ReadBool("/PlugIns/WeatherRouting/AdaptiveSettingsPreference/Enabled", false));
+}
+
+TEST(RoutingDefaults, RememberingOnlyBasicKeepsFreshEngineMembership) {
+  wxStringInputStream input(wxEmptyString);
+  wxFileConfig preferences(input);
+  Configuration c;
+  const auto scope = wr::RoutingDefaultsScope::Basic;
+  ASSERT_TRUE(wr::RestoreRoutingDefaults(c, scope));
+  wr::SaveRoutingDefaultsForNewRoutes(preferences, scope, c);
+  preferences.SetPath("/PlugIns/WeatherRouting/LastUsedConfiguration");
+  const auto engine = wr::ReadRoutingEngineSettings(preferences);
+  EXPECT_EQ(engine.engine, wr::RoutingEngine::Auto);
+  EXPECT_EQ(engine.autoEngines, wr::kFirstInstallEnginesMask);
+  EXPECT_EQ(engine.allEngines, wr::kFirstInstallEnginesMask);
+  EXPECT_FALSE(preferences.HasEntry("DeltaTime"));
+  EXPECT_FALSE(preferences.HasEntry("/PlugIns/WeatherRouting/AdaptiveSettingsPreference/Enabled"));
 }
 
 TEST(RoutingEngineSettings, LegacyXmlSelectsMainWithoutResettingSavedValues) {
