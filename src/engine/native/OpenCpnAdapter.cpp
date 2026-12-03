@@ -1674,9 +1674,11 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         setup.Add({"search.departure_course", weather_routing::DiagnosticSeverity::Notice,
             _("Max Diverted Course may block the departure"),
             wxString::Format(
-                _("Land blocks the direct departure. The clear directions sampled from the start fall outside the configured %.0f-degree limit."),
+                _("Land blocks the direct departure. The clear directions sampled from the start fall outside the configured %.0f° limit."),
                 configuration.MaxDivertedCourse),
-            _("Review Max Diverted Course in Configuration > Basic > Constraints if you need to sail away from the destination to clear land."),
+            wxString::Format(
+                _("Review Max Diverted Course in Configuration > Basic > Constraints. The default is %d°."),
+                weather_routing::kDefaultMaxDivertedCourse),
             {}, true});
         wxLogMessage("WR_DEPARTURE_COURSE_ADVISORY route=\"%s to %s\" max_diverted_course=%.0f",
                      configuration.Start, configuration.End, configuration.MaxDivertedCourse);

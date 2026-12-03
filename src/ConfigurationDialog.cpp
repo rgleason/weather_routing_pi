@@ -690,6 +690,23 @@ void ConfigurationDialog::RefreshTimeZoneControls() {
   m_cTimeZone->Enable(m_cbUseLocalTimeZone->GetValue());
 }
 
+void ConfigurationDialog::ShowDivertedCourseSetting() {
+  for (auto* parent = m_sMaxDivertedCourse->GetParent(); parent;
+       parent = parent->GetParent()) {
+    const auto page = m_notebook7->FindPage(parent);
+    if (page == wxNOT_FOUND) continue;
+#ifdef __OCPN__ANDROID__
+    ShowAndroidSection(page);
+#else
+    m_notebook7->SetSelection(page);
+    Show();
+    Raise();
+#endif
+    m_sMaxDivertedCourse->SetFocus();
+    return;
+  }
+}
+
 ConfigurationDialog::~ConfigurationDialog() {
   if (getenv("WR_HEADLESS_ROUTE_TEST")) {
     wxLogMessage(

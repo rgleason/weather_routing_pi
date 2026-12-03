@@ -1792,6 +1792,8 @@ WeatherRouting::~WeatherRouting() {
     m_RoutingProgressDialog->Destroy();
     m_RoutingProgressDialog = NULL;
     m_RoutingProgressStage = NULL;
+    m_RoutingDepartureAdvisory = nullptr;
+    m_ReviewDepartureCourseButton = nullptr;
     m_RoutingProgressDetail = NULL;
     m_RoutingProgressTiming = NULL;
     m_RoutingProgressGauge = NULL;
@@ -2640,6 +2642,33 @@ void WeatherRouting::ShowRoutingProgress(const wxString& title) {
         new wxStaticText(m_RoutingProgressDialog, wxID_ANY, wxEmptyString);
     m_RoutingProgressStage->SetFont(m_RoutingProgressStage->GetFont().Bold());
     topSizer->Add(m_RoutingProgressStage, 0, wxALL | wxEXPAND, 8);
+    m_RoutingDepartureAdvisory =
+        new wxStaticText(m_RoutingProgressDialog, wxID_ANY, wxEmptyString);
+    m_RoutingDepartureAdvisory->SetFont(m_RoutingDepartureAdvisory->GetFont().Bold());
+    m_RoutingDepartureAdvisory->Hide();
+    topSizer->Add(m_RoutingDepartureAdvisory, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 8);
+    m_ReviewDepartureCourseButton = new wxButton(
+        m_RoutingProgressDialog, wxID_ANY, _("Stop and review course limit"));
+    m_ReviewDepartureCourseButton->Hide();
+    m_ReviewDepartureCourseButton->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+      if (!CanStopAndReviewDepartureCourse()) return;
+      auto* route = m_RunningRouteMaps.front();
+      StopAll();
+      FinishRoutingProgress(_("Stopped"), _("Route stopped for departure review."));
+      CloseRoutingProgress();
+      auto* list = m_panel->m_lWeatherRoutes;
+      m_bSkipUpdateCurrentItems = true;
+      for (long row = 0; row < list->GetItemCount(); ++row) {
+        auto* entry = reinterpret_cast<WeatherRoute*>(wxUIntToPtr(list->GetItemData(row)));
+        list->SetItemState(row, entry && entry->routemapoverlay == route ? wxLIST_STATE_SELECTED : 0,
+                           wxLIST_STATE_SELECTED);
+      }
+      m_bSkipUpdateCurrentItems = false;
+      OnWeatherRouteSelected();
+      OnEditConfiguration();
+      m_ConfigurationDialog.ShowDivertedCourseSetting();
+    });
+    topSizer->Add(m_ReviewDepartureCourseButton, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
     m_RoutingProgressDetail = new wxTextCtrl(
         m_RoutingProgressDialog, wxID_ANY, wxEmptyString, wxDefaultPosition,
         wxSize(kProgressTextWidth, 220), wxTE_MULTILINE | wxTE_READONLY);
@@ -2734,7 +2763,8 @@ void WeatherRouting::ShowRoutingProgress(const wxString& title) {
     primaryButtons->Add(stop, 1, wxALL | wxEXPAND, 5);
     buttons->Add(primaryButtons, 0, wxEXPAND);
     topSizer->Add(buttons, 0, wxEXPAND);
-    for (auto* button : {hide, stop, stopExtra, m_CompareProgressButton}) {
+    for (auto* button : {hide, stop, stopExtra, m_CompareProgressButton,
+                         m_ReviewDepartureCourseButton}) {
       button->SetMinSize(wxSize(180, 72));
       button->GetHandle()->setStyleSheet(
           "QPushButton { font-size: 17pt; padding: 8px; color: #173849; "
@@ -2772,6 +2802,7 @@ void WeatherRouting::ShowRoutingProgress(const wxString& title) {
   m_RoutingProgressStageStartTime = m_RoutingProgressStartTime;
   m_RoutingProgressCurrentStage.Clear();
   m_RoutingProgressPreviousStage.Clear();
+  ShowRoutingDepartureAdvisory(wxEmptyString);
   m_RoutingProgressPreviousStageDuration = wxTimeSpan(0);
   m_RoutingProgressFinished = false;
   m_RoutingProgressGauge->Show();
@@ -2819,6 +2850,7 @@ void WeatherRouting::FinishRoutingProgress(const wxString& stage,
                                            const wxString& detail) {
   UpdateRoutingProgress(stage, detail);
   m_RoutingProgressFinished = true;
+  if (m_ReviewDepartureCourseButton) m_ReviewDepartureCourseButton->Hide();
   RefreshRoutingProgressTiming();
   if (m_tRoutingProgress.IsRunning()) m_tRoutingProgress.Stop();
 }
@@ -2828,6 +2860,45 @@ void WeatherRouting::CloseRoutingProgress() {
   if (m_RoutingProgressDialog) m_RoutingProgressDialog->Hide();
 }
 
+bool WeatherRouting::CanStopAndReviewDepartureCourse() {
+  if (m_RunningRouteMaps.size() != 1 || !m_WaitingRouteMaps.empty() ||
+      m_DeferredRoutingStartPending || m_RoutePreparationDepth > 0 ||
+      !m_PreparingChartSafetyRoutes.empty() || m_ActiveMultiLegSequence ||
+      m_ActiveMultiLegDepartureOptimization)
+    return false;
+  auto* route = m_RunningRouteMaps.front();
+  if (!RouteMapIsManaged(route) || route->GetConfiguration().DepartureTimeOptimizationCandidate)
+    return false;
+  const auto report = route->GetDiagnostics();
+  return std::any_of(report.items.begin(), report.items.end(), [](const auto& item) {
+    return item.code == "search.departure_course";
+  });
+}
+
+void WeatherRouting::ShowRoutingDepartureAdvisory(const wxString& text) {
+  const bool changed = m_RoutingDepartureAdvisoryText != text;
+  if (changed) {
+    m_RoutingDepartureAdvisoryText = text;
+    m_RoutingDepartureAdvisory->SetLabel(text);
+#ifdef __OCPN__ANDROID__
+    WR_WrapAndroidText(m_RoutingDepartureAdvisory, text,
+                      std::max(220, m_RoutingProgressDialog->GetClientSize().x - 40));
+#else
+    m_RoutingDepartureAdvisory->Wrap(FromDIP(540));
+#endif
+    m_RoutingDepartureAdvisory->Show(!text.IsEmpty());
+  }
+  m_ReviewDepartureCourseButton->Show(!text.IsEmpty() && CanStopAndReviewDepartureCourse());
+#ifndef __OCPN__ANDROID__
+  if (changed && !text.IsEmpty()) {
+    const wxSize size = m_RoutingProgressDialog->GetClientSize();
+    const wxSize minimum = m_RoutingProgressDialog->GetSizer()->CalcMin();
+    if (size.y < minimum.y)
+      m_RoutingProgressDialog->SetClientSize(size.x, minimum.y);
+  }
+#endif
+}
+
 void WeatherRouting::OnRoutingProgressTimer(wxTimerEvent&) {
   RefreshRoutingProgressTiming();
   if (m_RoutingProgressFinished || m_RunningRouteMaps.empty()) return;
@@ -2835,7 +2906,7 @@ void WeatherRouting::OnRoutingProgressTimer(wxTimerEvent&) {
   if (!m_RoutingProgressDialog || !m_RoutingProgressDialog->IsShown()) return;
   // Preparation counts are not a percentage of the route search.
   m_RoutingProgressGauge->Hide();
-  wxString details, currentStage;
+  wxString details, currentStage, departureAdvisory;
   size_t shown = 0;
   for (RouteMapOverlay* route : m_RunningRouteMaps) {
     if (!route || shown++ >= 6) continue;
@@ -2856,8 +2927,13 @@ void WeatherRouting::OnRoutingProgressTimer(wxTimerEvent&) {
           configuration.StartTime.Format("%Y-%m-%d %H:%M", wxDateTime::UTC));
     const auto report = route->GetDiagnostics();
     for (const auto& item : report.items) {
-      if (item.code != "search.departure_course" &&
-          item.code != "provider.forecast_ended" &&
+      if (item.code == "search.departure_course") {
+        if (departureAdvisory.IsEmpty()) {
+          departureAdvisory = wxString::Format(_("%s to %s\n%s\n%s\n%s"),
+              configuration.Start, configuration.End, item.title, item.detail, item.action);
+          continue;
+        }
+      } else if (item.code != "provider.forecast_ended" &&
           item.code != "coverage.forecast_end" &&
           !(item.severity == weather_routing::DiagnosticSeverity::Warning &&
             (item.code == "coverage.wind_unavailable" ||
@@ -2874,6 +2950,7 @@ void WeatherRouting::OnRoutingProgressTimer(wxTimerEvent&) {
   if (!m_WaitingRouteMaps.empty())
     details += wxString::Format(_("\n%lu routes waiting."),
                static_cast<unsigned long>(m_WaitingRouteMaps.size()));
+  ShowRoutingDepartureAdvisory(departureAdvisory);
   const wxString displayedStage =
       m_RunningRouteMaps.size() == 1 ? currentStage : _("Computing routes");
   if (displayedStage != m_RoutingProgressCurrentStage) {
@@ -4615,9 +4692,33 @@ bool WeatherRouting::ComputeMultiLegDepartureOptimizationNow(
   return true;
 }
 
-void WeatherRouting::OnHeadlessRouteTestTimer(wxTimerEvent&) {
+void WeatherRouting::OnHeadlessRouteTestTimer(wxTimerEvent& event) {
   if (!m_HeadlessRouteTestState) {
     m_tHeadlessRouteTest.Stop();
+    return;
+  }
+
+  if (EnvString("WR_HEADLESS_DEPARTURE_ADVISORY_CONTRACT") == "1" &&
+      CanStopAndReviewDepartureCourse()) {
+    auto* route = m_RunningRouteMaps.front();
+    const auto limit = route->GetConfiguration().MaxDivertedCourse;
+    if (!m_RoutingProgressDialog) ShowRoutingProgress(_("Weather Routing Progress"));
+    OnRoutingProgressTimer(event);
+    const bool shown = m_RoutingDepartureAdvisory->IsShown() &&
+        m_ReviewDepartureCourseButton->IsShown() &&
+        m_RoutingDepartureAdvisoryText.Contains(wxString::Format("%.0f°", limit)) &&
+        m_RoutingDepartureAdvisoryText.Contains(wxString::Format(
+            "%d°", weather_routing::kDefaultMaxDivertedCourse));
+    if (shown) {
+      wxCommandEvent review(wxEVT_BUTTON, m_ReviewDepartureCourseButton->GetId());
+      m_ReviewDepartureCourseButton->GetEventHandler()->ProcessEvent(review);
+    }
+    const bool editorShown = m_ConfigurationDialog.IsShown();
+    const bool stopped = !RouteComputationActive(route);
+    const bool passed = shown && editorShown && stopped && route->GetConfiguration().MaxDivertedCourse == limit;
+    wxLogMessage("WR_DEPARTURE_ADVISORY_CONTRACT passed=%d shown=%d editor=%d stopped=%d limit=%.0f",
+                 passed, shown, editorShown, stopped, limit);
+    FinishHeadlessRouteTestProcess(passed ? 0 : 4);
     return;
   }
 
