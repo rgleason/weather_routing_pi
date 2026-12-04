@@ -10345,7 +10345,8 @@ bool WeatherRouting::OpenXML(wxString filename, bool reportfailure) {
                                                                 0);
 
         configuration.MaxDivertedCourse =
-            AttributeDouble(e, "MaxDivertedCourse", 90);
+            AttributeDouble(e, "MaxDivertedCourse",
+                            weather_routing::kDefaultMaxDivertedCourse);
         configuration.MaxCourseAngle =
             AttributeDouble(e, "MaxCourseAngle", 180);
         configuration.MaxSearchAngle =

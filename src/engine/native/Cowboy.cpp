@@ -253,6 +253,53 @@ bool checkPoweredArrival(const cowboy_legacy::IsoChron& contour,
   return result.validation.passed;
 }
 
+bool replayWindSourceChange(const wr::RoutingRequest& request,
+                            const wr::RoutingEnvironment& environment,
+                            const cowboy_legacy::Position& origin,
+                            cowboy_legacy::ProposalContext& context,
+                            std::vector<wr::RouteLeg>& legs,
+                            wr::RoutingResult& result) {
+  const auto failed = result.validation.acceptedPrefixLegs;
+  if (failed >= legs.size() || context.stopped()) return false;
+  const auto& failedLeg = legs[failed];
+  const auto startsUsingClimatology = [&](const wr::EnvironmentalSourceTransition& transition) {
+    return transition.variable == wr::EnvironmentalVariable::Wind &&
+           transition.previousSource == wr::EnvironmentalSource::GribForecast &&
+           transition.newSource == wr::EnvironmentalSource::Climatology &&
+           transition.time >= failedLeg.startTime && transition.time <= failedLeg.endTime;
+  };
+  if (std::none_of(result.validation.sourceTransitions.begin(),
+                   result.validation.sourceTransitions.end(), startsUsingClimatology))
+    return false;
+
+  auto state = cowboy_legacy::motionStateAt(origin, request.departure);
+  if (!state) return false;
+  const auto& performance = *environment.performance;
+  std::vector<wr::RouteLeg> replayed;
+  replayed.reserve(legs.size());
+  for (const auto& leg : legs) {
+    if (!cowboy_legacy::AdmitProposal()) return false;
+    const auto window = 2 * (leg.endTime - leg.startTime);
+    auto sailed = &leg == &legs.back()
+        ? wr::internal::checkedConnection(request, environment, performance, *state,
+                                          window, result.diagnostics)
+        : wr::internal::checkedWaypointConnection(request, environment, performance, *state,
+                                                  leg.end, window, result.diagnostics);
+    if (!sailed || !request.withinPassageTime(sailed->state.time)) return false;
+    state = std::move(sailed->state);
+    replayed.push_back(std::move(sailed->leg));
+  }
+  if (context.stopped()) return false;
+  auto validation = wr::RouteValidator{}.validate(request, environment, performance,
+                                                  replayed, &result.diagnostics);
+  if (!validation.passed || context.stopped()) return false;
+  legs = std::move(replayed);
+  result.validation = std::move(validation);
+  result.diagnostics.stageStopReasons.emplace_back(
+      "Cowboy re-sailed the proposed track across the change from GRIB wind to climatology");
+  return true;
+}
+
 }  // namespace
 
 wr::RoutingResult RouteCowboy(const wr::RoutingRequest& request,
@@ -435,29 +482,33 @@ wr::RoutingResult RouteCowboy(const wr::RoutingRequest& request,
   strict.options.destinationToleranceNm = kArrivalToleranceNm;
   result.validation = wr::RouteValidator{}.validate(strict, environment, *environment.performance,
                                                      legs, &result.diagnostics);
+  const bool replayed = !result.validation.passed &&
+      replayWindSourceChange(strict, environment, *chain.front(), context, legs, result);
   if (request.cancellation.cancelled())
     return failure(std::move(result), wr::RoutingStatus::Cancelled, "Cowboy cancelled during validation");
   if (!result.validation.passed) {
     const auto reason = result.validation.failureReason;
     return failure(std::move(result), wr::RoutingStatus::ValidationFailure, reason);
   }
-  for (auto& leg : legs) {
-    const auto sample = wr::internal::resolveEnvironment(request, environment, leg.start, leg.startTime);
-    const auto& snapshot = sample.snapshot;
-    leg.wind = snapshot.wind.velocity;
-    leg.windSource = snapshot.wind.metadata;
-    leg.current = snapshot.current.velocity;
-    leg.currentSource = snapshot.current.metadata;
-    leg.waves = snapshot.waves;
-    leg.waveSource = snapshot.waves.metadata;
-    leg.trueWindSpeedKnots = wr::vectorMagnitudeKnots(leg.wind);
-    leg.trueWindAngleDegrees = wr::trueWindAngleDegrees(leg.wind, leg.courseThroughWaterDegrees);
-    leg.courseOverGroundDegrees = wr::initialBearingDegrees(leg.start, leg.end);
-    leg.speedOverGroundKnots = wr::distanceNm(leg.start, leg.end) * 3600.0 /
-                              (leg.endTime - leg.startTime).count();
-    leg.speedThroughWaterKnots = environment.performance->evaluateAt(
-        leg.start, leg.startTime, leg.propulsionMode, leg.profileRole, leg.profileIdentity,
-        leg.trueWindSpeedKnots, leg.trueWindAngleDegrees, leg.waves).speedThroughWaterKnots;
+  if (!replayed) {
+    for (auto& leg : legs) {
+      const auto sample = wr::internal::resolveEnvironment(request, environment, leg.start, leg.startTime);
+      const auto& snapshot = sample.snapshot;
+      leg.wind = snapshot.wind.velocity;
+      leg.windSource = snapshot.wind.metadata;
+      leg.current = snapshot.current.velocity;
+      leg.currentSource = snapshot.current.metadata;
+      leg.waves = snapshot.waves;
+      leg.waveSource = snapshot.waves.metadata;
+      leg.trueWindSpeedKnots = wr::vectorMagnitudeKnots(leg.wind);
+      leg.trueWindAngleDegrees = wr::trueWindAngleDegrees(leg.wind, leg.courseThroughWaterDegrees);
+      leg.courseOverGroundDegrees = wr::initialBearingDegrees(leg.start, leg.end);
+      leg.speedOverGroundKnots = wr::distanceNm(leg.start, leg.end) * 3600.0 /
+                                (leg.endTime - leg.startTime).count();
+      leg.speedThroughWaterKnots = environment.performance->evaluateAt(
+          leg.start, leg.startTime, leg.propulsionMode, leg.profileRole, leg.profileIdentity,
+          leg.trueWindSpeedKnots, leg.trueWindAngleDegrees, leg.waves).speedThroughWaterKnots;
+    }
   }
   result.legs = std::move(legs);
   result.status = wr::RoutingStatus::Complete;
