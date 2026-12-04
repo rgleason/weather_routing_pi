@@ -156,7 +156,7 @@ TEST(RoutingEngineSettings, FirstInstallAutoButUpgradePreservesEveryExistingSele
   EXPECT_EQ(reloaded, fresh);
 }
 
-TEST(RoutingEngineSettings, BundledFirstInstallExamplesSelectAuto) {
+TEST(RoutingEngineSettings, BundledFirstInstallExamplesUseRoutingDefaults) {
   TiXmlDocument document(WEATHER_ROUTING_SOURCE_DIR "/data/WeatherRoutingConfiguration.xml");
   ASSERT_TRUE(document.LoadFile());
   auto* root = document.RootElement();
@@ -168,6 +168,10 @@ TEST(RoutingEngineSettings, BundledFirstInstallExamplesSelectAuto) {
     EXPECT_EQ(settings.engine, wr::RoutingEngine::Auto);
     EXPECT_EQ(settings.autoEngines, wr::kFirstInstallEnginesMask);
     EXPECT_EQ(settings.allEngines, wr::kFirstInstallEnginesMask);
+    int maxDivertedCourse = 0;
+    EXPECT_EQ(element->QueryIntAttribute("MaxDivertedCourse", &maxDivertedCourse),
+              TIXML_SUCCESS);
+    EXPECT_EQ(maxDivertedCourse, wr::kDefaultMaxDivertedCourse);
     ++configurations;
   }
   EXPECT_GT(configurations, 0);

@@ -425,7 +425,7 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
   GetSizer()->Detach(m_bOK);
   footer->Add(m_bOK, 0);
   footer->AddStretchSpacer();
-  m_RestoreRoutingDefaults = new wxButton(this, wxID_ANY, _("Restore routing defaults…"));
+  m_RestoreRoutingDefaults = new wxButton(this, wxID_ANY, _("Restore routing defaults..."));
   m_RestoreRoutingDefaults->Disable();
   m_RestoreRoutingDefaults->Bind(wxEVT_BUTTON, &ConfigurationDialog::OnRestoreRoutingDefaults, this);
   footer->Add(m_RestoreRoutingDefaults, 0);
@@ -1874,13 +1874,13 @@ void ConfigurationDialog::OnRestoreRoutingDefaults(wxCommandEvent&) {
     const auto selected = selectedScope();
     wxString text;
     if (selected != RoutingDefaultsScope::Advanced)
-      text += wxString::Format(_("Basic: Auto, Max Diverted Course %d°, "
+      text += wxString::Format(_("Basic: Auto, Max Diverted Course %d degrees, "
           "extra fastest / comfort alternatives off, Optimize Tacking off.\n\n"),
           weather_routing::kDefaultMaxDivertedCourse);
     if (selected != RoutingDefaultsScope::Basic)
       text += _("Advanced: Automatic adaptive settings on; all nine engines for Auto and All; "
-          "Balanced search (1-hour nominal step, Standard 3-hour offshore step, 10° headings, "
-          "120° Max Search Angle, 100% configured effort, reverse reachability recovery off). "
+          "Balanced search (1-hour nominal step, Standard 3-hour offshore step, 10-degree headings, "
+          "120-degree Max Search Angle, 100% configured effort, reverse reachability recovery off). "
           "Passage duration limit off (30 days if enabled).\n\n");
     unsigned changed = 0;
     text += _("Routes to update:\n");
