@@ -162,6 +162,10 @@ protected:
   void OnClose(wxCommandEvent& event) { Hide(); }
 
 private:
+  void SaveReadOnlyGribForecastSettings();
+  wxCheckBox* m_cbReadOnlyGribForecast{};
+  wxChoice* m_cReadOnlyGribAllowance{};
+  wxSpinCtrl* m_sReadOnlyGribLimitMiB{};
 #ifdef __OCPN__ANDROID__
   wxStaticText* m_androidMemoryStatus{nullptr};
   wxStaticText* m_androidBoatName{nullptr};

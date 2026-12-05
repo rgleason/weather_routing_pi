@@ -236,3 +236,109 @@ TEST(GribTimelineFrameCache, PreservesConfirmedEndOnlyForLaterMissingWind) {
   EXPECT_EQ(cache.Acquire(201, 100, {}).windForecastEnd, 200);
   EXPECT_EQ(cache.Acquire(201, 100, {}).windForecastEnd, 200);
 }
+
+namespace {
+
+class TestGribGrid : public GribRecord {
+public:
+  TestGribGrid(double value, bool missing_corner = false) {
+    Ni = Nj = 3;
+    Lo1 = lonMin = 0;
+    La1 = latMin = 0;
+    Lo2 = lonMax = 2;
+    La2 = latMax = 2;
+    Di = Dj = 1;
+    isAdjacentI = true;
+    ok = true;
+    data = new double[9];
+    for (int cell = 0; cell < 9; ++cell) data[cell] = value + cell;
+    if (missing_corner) data[8] = GRIB_NOTDEF;
+  }
+};
+
+}  // namespace
+
+TEST(GribTimelineFrameCache, ForecastSourceMatchesMaterializationWithoutHostRequests) {
+  Cache cache;
+  cache.Configure(64, true, 32768);
+  cache.SetRequestWakeup([] { ADD_FAILURE() << "Snapshot read entered the host broker"; });
+  struct Forecast {
+    TestGribGrid u1{16}, v1{1}, u2{1}, v2{16}, waves1{3}, waves2{5, true};
+    GribRecordSet earlier{1}, later{1};
+  };
+  const auto forecast = std::make_shared<Forecast>();
+  auto& [u1, v1, u2, v2, waves1, waves2, earlier, later] = *forecast;
+  earlier.m_Reference_Time = 0;
+  later.m_Reference_Time = 3600;
+  earlier.m_GribRecordPtrArray[Idx_WIND_VX] = &u1;
+  earlier.m_GribRecordPtrArray[Idx_WIND_VY] = &v1;
+  earlier.m_GribRecordPtrArray[Idx_HTSIGW] = &waves1;
+  later.m_GribRecordPtrArray[Idx_WIND_VX] = &u2;
+  later.m_GribRecordPtrArray[Idx_WIND_VY] = &v2;
+  later.m_GribRecordPtrArray[Idx_HTSIGW] = &waves2;
+  const GribRecordSet* rows[] = {&earlier, &later};
+  ASSERT_TRUE(cache.ImportSource(rows, 2, forecast, 64, 0));
+  GribRecord* y = nullptr;
+  const std::unique_ptr<GribRecord> expectedX(
+      GribRecord::Interpolated2DRecord(y, u1, v1, u2, v2, .5));
+  const std::unique_ptr<GribRecord> expectedY(y);
+  const std::unique_ptr<GribRecord> expectedWaves(
+      GribRecord::InterpolatedRecord(waves1, waves2, .5));
+  ASSERT_TRUE(expectedX && expectedY && expectedWaves);
+  const auto reply = cache.Acquire(1800, 10, {});
+  ASSERT_EQ(reply.status, Status::Available);
+  const auto* frame = reply.frame.GetGribRecordSet();
+  for (int j = 0; j < 3; ++j)
+    for (int i = 0; i < 3; ++i) {
+      EXPECT_DOUBLE_EQ(frame->m_GribRecordPtrArray[Idx_WIND_VX]->getValue(i, j),
+                       expectedX->getValue(i, j));
+      EXPECT_DOUBLE_EQ(frame->m_GribRecordPtrArray[Idx_WIND_VY]->getValue(i, j),
+                       expectedY->getValue(i, j));
+      EXPECT_DOUBLE_EQ(frame->m_GribRecordPtrArray[Idx_HTSIGW]->getValue(i, j),
+                       expectedWaves->getValue(i, j));
+    }
+  EXPECT_EQ(cache.Acquire(3601, 10, {}).status, Status::NoWind);
+  EXPECT_EQ(cache.Stats().timeouts, 0U);
+}
+
+TEST(GribTimelineFrameCache, BorrowedForecastKeepsNativeAndDeferredRecordsAlive) {
+  struct Forecast {
+    TestGribGrid u{11}, v{5};
+    GribRecordSet a{1}, b{1};
+
+    Forecast() {
+      for (auto* row : {&a, &b}) {
+        row->m_GribRecordPtrArray[Idx_WIND_VX] = &u;
+        row->m_GribRecordPtrArray[Idx_WIND_VY] = &v;
+      }
+      a.m_Reference_Time = 0;
+      b.m_Reference_Time = 3600;
+    }
+  };
+  Cache cache;
+  cache.Configure(64, true, 32768);
+  auto forecast = std::make_shared<Forecast>();
+  std::weak_ptr<Forecast> alive = forecast;
+  const GribRecordSet* rows[] = {&forecast->a, &forecast->b};
+  EXPECT_FALSE(cache.ImportSource(rows, 2, {}, 64, 0));
+  EXPECT_FALSE(cache.ImportSource(rows, 2, forecast, 64, 60 * 1024 * 1024));
+  EXPECT_EQ(cache.SourceBytes(), 0U);
+  EXPECT_EQ(cache.EffectiveMiB(), 64);
+  ASSERT_TRUE(cache.ImportSource(rows, 2, forecast, 384, 60 * 1024 * 1024));
+  EXPECT_GT(cache.SourceBytes(), 60U * 1024 * 1024);
+  auto native = cache.Acquire(0, 100, {}).frame;
+  ASSERT_TRUE(native.GetGribRecordSet());
+  EXPECT_EQ(native.GetGribRecordSet()->m_GribRecordPtrArray[Idx_WIND_VX],
+            &forecast->u);
+  auto deferred = cache.Acquire(1800, 100, {}).frame;
+  ASSERT_TRUE(deferred.GetGribRecordSet());
+  forecast.reset();
+  cache.Clear();
+  EXPECT_FALSE(alive.expired());
+  EXPECT_DOUBLE_EQ(native.GetGribRecordSet()->m_GribRecordPtrArray[Idx_WIND_VX]->getValue(0, 0), 11);
+  native.SetGribRecordSet(nullptr);
+  EXPECT_FALSE(alive.expired());
+  EXPECT_DOUBLE_EQ(deferred.GetGribRecordSet()->m_GribRecordPtrArray[Idx_WIND_VX]->getValue(0, 0), 11);
+  deferred.SetGribRecordSet(nullptr);
+  EXPECT_TRUE(alive.expired());
+}

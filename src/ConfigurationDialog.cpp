@@ -43,6 +43,7 @@
 #include "DepartureScheduler.h"
 #include "RoutingResourcePolicy.h"
 #include "RoutingDefaults.h"
+#include "ReadOnlyGribForecastSettings.h"
 #include "ConfigurationDialog.h"
 #include "ChartSafetyDefaults.h"
 #include "BoatDialog.h"
@@ -321,6 +322,54 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
       [this](wxSpinEvent& event) { HandleEngineEdit(event.GetEventObject()); });
   m_sPassageDurationDays->Bind(wxEVT_TEXT,
       [this](wxCommandEvent& event) { HandleEngineEdit(event.GetEventObject()); });
+
+  auto* forecastBox = new wxStaticBoxSizer(
+      wxVERTICAL, engineSettingsBox, _("Forecast access"));
+  auto* forecastParent = forecastBox->GetStaticBox();
+  m_cbReadOnlyGribForecast = new wxCheckBox(
+      forecastParent, wxID_ANY, _("Use read-only GRIB forecasts"));
+  m_cbReadOnlyGribForecast->SetToolTip(
+      _("Share the loaded forecast with routing workers. This setting applies "
+        "to all routes from the next calculation. If sharing is unavailable, "
+        "routing uses the existing GRIB timeline service."));
+  forecastBox->Add(m_cbReadOnlyGribForecast, 0, wxEXPAND | wxALL, 5);
+  auto* forecastLimitRow = new wxBoxSizer(wxHORIZONTAL);
+  forecastLimitRow->Add(new wxStaticText(forecastParent, wxID_ANY, _("Memory limit")),
+                        0, wxALIGN_CENTER_VERTICAL | wxALL, 5);
+  m_cReadOnlyGribAllowance = new wxChoice(forecastParent, wxID_ANY);
+  m_cReadOnlyGribAllowance->Append(_("Automatic"));
+  m_cReadOnlyGribAllowance->Append(_("Custom"));
+  m_cReadOnlyGribAllowance->SetToolTip(
+      _("Limit memory retained for the shared forecast and its views. "
+        "Available RAM can reduce a custom limit."));
+  forecastLimitRow->Add(m_cReadOnlyGribAllowance, 0, wxALIGN_CENTER_VERTICAL | wxALL, 5);
+  m_sReadOnlyGribLimitMiB = new wxSpinCtrl(
+      forecastParent, wxID_ANY, wxEmptyString, wxDefaultPosition,
+      wxSize(92, -1), wxSP_ARROW_KEYS,
+      weather_routing::kMinimumReadOnlyForecastMiB,
+      weather_routing::NormalizeReadOnlyForecastMiB(
+          weather_routing::kGribTimelineCacheMaximum64BitMiB));
+  forecastLimitRow->Add(m_sReadOnlyGribLimitMiB, 0, wxALIGN_CENTER_VERTICAL | wxALL, 5);
+  forecastLimitRow->Add(new wxStaticText(forecastParent, wxID_ANY, _("MiB")),
+                        0, wxALIGN_CENTER_VERTICAL | wxALL, 5);
+  forecastBox->Add(forecastLimitRow, 0, wxEXPAND);
+  m_pMainEngine->GetContainingSizer()->Add(forecastBox, 0, wxEXPAND | wxALL, 5);
+  const auto forecastSettings =
+      weather_routing::ReadOnlyGribForecastSettings::Load(*GetOCPNConfigObject());
+  m_cbReadOnlyGribForecast->SetValue(forecastSettings.enabled);
+  m_cReadOnlyGribAllowance->SetSelection(forecastSettings.automatic ? 0 : 1);
+  m_sReadOnlyGribLimitMiB->SetValue(forecastSettings.limit_mib);
+  m_cReadOnlyGribAllowance->Enable(forecastSettings.enabled);
+  m_sReadOnlyGribLimitMiB->Enable(forecastSettings.enabled && !forecastSettings.automatic);
+  const auto saveForecast = [this](wxCommandEvent&) { SaveReadOnlyGribForecastSettings(); };
+  m_cbReadOnlyGribForecast->Bind(wxEVT_CHECKBOX, saveForecast);
+  m_cReadOnlyGribAllowance->Bind(wxEVT_CHOICE, saveForecast);
+  m_sReadOnlyGribLimitMiB->Bind(wxEVT_SPINCTRL,
+      [this](wxSpinEvent&) { SaveReadOnlyGribForecastSettings(); });
+  m_sReadOnlyGribLimitMiB->Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& event) {
+    SaveReadOnlyGribForecastSettings();
+    event.Skip();
+  });
   m_cShorelineResolution->Bind(wxEVT_CHOICE,
       [this](wxCommandEvent& event) {
         const int selection = m_cShorelineResolution->GetSelection();
@@ -441,13 +490,15 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
     bool typedPassageDuration = false;
     for (auto* spin : GetHandle()->findChildren<QAbstractSpinBox*>()) {
       if (auto* editor = spin->findChild<QLineEdit*>()) {
-        typedSpinValue |= editor->isModified();
+        if (static_cast<QWidget*>(spin) != m_sReadOnlyGribLimitMiB->GetHandle())
+          typedSpinValue |= editor->isModified();
         if (static_cast<QWidget*>(spin) == m_sPassageDurationDays->GetHandle())
           typedPassageDuration = editor->isModified();
       }
       spin->interpretText();
     }
     if (typedPassageDuration) HandleEngineEdit(m_sPassageDurationDays);
+    SaveReadOnlyGribForecastSettings();
     // Display choices use their own presentation setter. An unchanged Done
     // must not apply all hidden controls (including rounded/clamped values)
     // and invalidate an already computed departure candidate.
@@ -554,6 +605,10 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
     for (auto* child : parent->GetChildren()) {
       const auto changed = [this, child]() {
         if (m_bBlockUpdate) return;
+        if (child == m_sReadOnlyGribLimitMiB) {
+          SaveReadOnlyGribForecastSettings();
+          return;
+        }
         wxCommandEvent event;
         event.SetEventObject(child);
         OnUpdate(event);
@@ -615,6 +670,18 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
   pConf->Read(_T ( "ConfigurationY" ), &p.y, p.y);
   SetPosition(p);
 #endif
+}
+
+void ConfigurationDialog::SaveReadOnlyGribForecastSettings() {
+  const weather_routing::ReadOnlyGribForecastSettings settings{
+      m_cbReadOnlyGribForecast->GetValue(),
+      m_cReadOnlyGribAllowance->GetSelection() != 1,
+      m_sReadOnlyGribLimitMiB->GetValue()};
+  m_cReadOnlyGribAllowance->Enable(settings.enabled);
+  m_sReadOnlyGribLimitMiB->Enable(settings.enabled && !settings.automatic);
+  auto* config = GetOCPNConfigObject();
+  settings.Save(*config);
+  config->Flush();
 }
 
 #ifdef __OCPN__ANDROID__

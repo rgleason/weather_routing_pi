@@ -23,6 +23,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <cstring>  // memcpy
 #include <vector>
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <functional>
 #include <memory>
 #include <limits>
 #include <stdexcept>
@@ -47,6 +50,33 @@ static double interp_angle(double a0, double a1, double d, double p) {
   double a = (1 - d) * a0 + d * a1;
   if (a < (p == 180. ? 0. : -p)) a += 2 * p;
   return a;
+}
+
+// Resolve overlap modulo 360, preserving a regional grid's entire wrapped
+// extent when the other record is cyclic. This is also used at model handovers.
+static bool longitude_intersection(const GribRecord& first, const GribRecord& second,
+                                   double& west, double& east) {
+  const auto cyclic = [](const GribRecord& record) {
+    const double step = std::abs(record.getDi());
+    return std::abs(step * record.getNi() - 360.0) < 1e-5 ||
+           std::abs(step * (record.getNi()-1) - 360.0) < 1e-5;
+  };
+  const bool a_global = cyclic(first), b_global = cyclic(second);
+  if (a_global && b_global) {
+    west = first.getLonMin();
+    east = west + 360.0 - std::max(std::abs(first.getDi()), std::abs(second.getDi()));
+    return true;
+  }
+  if (a_global) { west = second.getLonMin(); east = second.getLonMax(); return true; }
+  if (b_global) { west = first.getLonMin(); east = first.getLonMax(); return true; }
+  double best = -1.0;
+  const double base = 360.0 * std::round((first.getLonMin()-second.getLonMin())/360.0);
+  for (double shift : {base-360.0, base, base+360.0}) {
+    const double left = std::max(first.getLonMin(), second.getLonMin()+shift);
+    const double right = std::min(first.getLonMax(), second.getLonMax()+shift);
+    if (right-left > best) { best=right-left; west=left; east=right; }
+  }
+  return best >= 0.0;
 }
 
 //-------------------------------------------------------------------------------
@@ -404,6 +434,12 @@ bool GribRecord::GetInterpolatedParameters(
     La1 = std::min(rec1.La1, rec2.La1), La2 = std::max(rec1.La2, rec2.La2);
 
   Lo1 = std::max(rec1.Lo1, rec2.Lo1), Lo2 = std::min(rec1.Lo2, rec2.Lo2);
+  double wrappedWest = 0.0, wrappedEast = 0.0;
+  if (!longitude_intersection(rec1, rec2, wrappedWest, wrappedEast)) return false;
+  // Direct array offsets cannot address a shifted/cyclic second record.
+  // The spatial fallback samples the equivalent longitude in each record.
+  if (std::abs(Lo1-wrappedWest) > 1e-7 || std::abs(Lo2-wrappedEast) > 1e-7)
+    return false;
 
   // align gribs on integer boundaries
   int i, j;
@@ -506,8 +542,8 @@ bool GribRecord::GetSpatialInterpolationGrid(
   if (Di <= 0.0 || absDj <= 0.0) return false;
   Dj = rec1.getDj() > 0.0 ? absDj : -absDj;
 
-  const double lonMin = std::max(rec1.getLonMin(), rec2.getLonMin());
-  const double lonMax = std::min(rec1.getLonMax(), rec2.getLonMax());
+  double lonMin = 0.0, lonMax = 0.0;
+  if (!longitude_intersection(rec1, rec2, lonMin, lonMax)) return false;
   const double latMin = std::max(rec1.getLatMin(), rec2.getLatMin());
   const double latMax = std::min(rec1.getLatMax(), rec2.getLatMax());
   if (lonMin > lonMax || latMin > latMax) return false;
@@ -1005,7 +1041,7 @@ double GribRecord::getInterpolatedValue(double px, double py,
                                         bool dir) const {
   // The finite grid-coordinate checks below validate the query and spacing
   // before conversion. Only ownership/count need checking here.
-  if (!ok || !data || !dataCount()) return GRIB_NOTDEF;
+  if (!ok || (!data && !HasDeferredValues()) || !dataCount()) return GRIB_NOTDEF;
 
   // Validate in grid coordinates once. The common interior path needs no
   // longitude seam calculation or repeated geographic coverage checks.
@@ -1131,7 +1167,9 @@ bool GribRecord::getInterpolatedValues(double &M, double &A,
                                        double py, bool numericalInterpolation) {
   if (!GRX || !GRY) return false;
 
-  if (!GRX->ok || !GRY->ok || !GRX->data || !GRY->data ||
+  if (!GRX->ok || !GRY->ok ||
+      (!GRX->data && !GRX->HasDeferredValues()) ||
+      (!GRY->data && !GRY->HasDeferredValues()) ||
       !GRX->dataCount() || !GRX->sameGrid(*GRY))
     return false;
 
@@ -1275,4 +1313,136 @@ bool GribRecord::getInterpolatedValues(double &M, double &A,
     }
     return val;
 #endif
+}
+
+namespace {
+
+class DeferredGribRecord final : public GribRecord {
+public:
+  using Cell = std::function<double(int, int)>;
+
+  DeferredGribRecord(const GribRecord& metadata, Cell cell)
+      : cell_(std::move(cell)), id_(next_id_.fetch_add(1, std::memory_order_relaxed)) {
+    copyMetadata(metadata);
+    hasBMS = false;
+    BMSsize = 0;
+    isAdjacentI = true;
+    m_bfilled = false;
+  }
+
+  double Value(int i, int j) const {
+    // Avoid recalculating nearby cells while a worker expands one time slice.
+    // An identity independent of address prevents reuse after an eviction.
+    constexpr std::size_t slot_count = 8192;
+    struct CellValue {
+      std::uint64_t id{};
+      std::size_t index{};
+      double value{};
+    };
+    static thread_local std::array<CellValue, slot_count> cells;
+    const std::size_t index = std::size_t(j) * getNi() + i;
+    auto& slot = cells[(id_ * 1099511628211ULL + index) % slot_count];
+    if (slot.id != id_ || slot.index != index)
+      slot = {id_, index, cell_(i, j)};
+    return slot.value;
+  }
+
+private:
+  Cell cell_;
+  std::uint64_t id_;
+  static inline std::atomic<std::uint64_t> next_id_{1};
+};
+
+}  // namespace
+
+bool GribRecord::HasDeferredValues() const {
+  return dynamic_cast<const DeferredGribRecord*>(this) != nullptr;
+}
+
+double GribRecord::DeferredValue(int i, int j) const {
+  const auto* view = dynamic_cast<const DeferredGribRecord*>(this);
+  return view ? view->Value(i, j) : GRIB_NOTDEF;
+}
+
+std::size_t GribRecord::StorageBytes() const noexcept {
+  if (!data && HasDeferredValues()) return sizeof(DeferredGribRecord) + 192;
+  const auto count = dataCount();
+  const auto fields = count * sizeof(double);
+  const auto bitmap = count / 8 + (count % 8 != 0);
+  if (fields > std::numeric_limits<std::size_t>::max() - bitmap - sizeof(GribRecord))
+    return std::numeric_limits<std::size_t>::max();
+  return fields + bitmap + sizeof(GribRecord);
+}
+
+GribRecord* GribRecord::DeferredScalar(std::shared_ptr<const GribRecord> before,
+                                       std::shared_ptr<const GribRecord> after,
+                                       double fraction, bool direction) {
+  double la1, lo1, la2, lo2, di, dj;
+  int ni, nj, im1, jm1, im2, jm2, i1, j1, i2, j2;
+  if (!GetInterpolatedParameters(*before, *after, la1, lo1, la2, lo2, di, dj,
+                                 im1, jm1, im2, jm2, ni, nj, i1, j1, i2, j2))
+    return InterpolatedRecord(*before, *after, fraction, direction);
+
+  auto* record = new DeferredGribRecord(*before, [=](int i, int j) -> double {
+    const int ix = i * im1 + i1, jx = j * jm1 + j1;
+    const int iy = i * im2 + i2, jy = j * jm2 + j2;
+    const double x = before->getValue(ix, jx), y = after->getValue(iy, jy);
+    if (x == GRIB_NOTDEF || y == GRIB_NOTDEF ||
+        !before->hasValue(ix, jx) || !after->hasValue(iy, jy)) return GRIB_NOTDEF;
+    return direction ? interp_angle(x, y, fraction, 180.) :
+                       (1 - fraction) * x + fraction * y;
+  });
+  record->Di = di, record->Dj = dj;
+  record->Ni = ni, record->Nj = nj;
+  record->La1 = la1, record->La2 = la2;
+  record->Lo1 = lo1, record->Lo2 = lo2;
+  record->latMin = std::min(la1, la2), record->latMax = std::max(la1, la2);
+  record->lonMin = lo1, record->lonMax = lo2;
+  return record;
+}
+
+GribRecord* GribRecord::DeferredVector(GribRecord*& y,
+    std::shared_ptr<const GribRecord> beforeX, std::shared_ptr<const GribRecord> beforeY,
+    std::shared_ptr<const GribRecord> afterX, std::shared_ptr<const GribRecord> afterY,
+    double fraction) {
+  double la1, lo1, la2, lo2, di, dj;
+  int ni, nj, im1, jm1, im2, jm2, i1, j1, i2, j2;
+  if (!beforeX->sameGrid(*beforeY) || !afterX->sameGrid(*afterY) ||
+      !beforeY->validGrid() || !afterY->validGrid() || !beforeY->ok || !afterY->ok ||
+      !GetInterpolatedParameters(*beforeX, *afterX, la1, lo1, la2, lo2, di, dj,
+                                 im1, jm1, im2, jm2, ni, nj, i1, j1, i2, j2))
+    return Interpolated2DRecord(y, *beforeX, *beforeY, *afterX, *afterY, fraction);
+
+  const auto make_grid = [&](bool yComponent) {
+    auto record = std::make_unique<DeferredGribRecord>(*beforeX, [=](int i, int j) -> double {
+      const int ix = i * im1 + i1, jx = j * jm1 + j1;
+      const int iy = i * im2 + i2, jy = j * jm2 + j2;
+      const double x1 = beforeX->getValue(ix, jx), y1 = beforeY->getValue(ix, jx);
+      const double x2 = afterX->getValue(iy, jy), y2 = afterY->getValue(iy, jy);
+      if (x1 == GRIB_NOTDEF || y1 == GRIB_NOTDEF ||
+          x2 == GRIB_NOTDEF || y2 == GRIB_NOTDEF) return GRIB_NOTDEF;
+
+      const double mag1 = sqrt(pow(x1, 2) + pow(y1, 2));
+      const double mag2 = sqrt(pow(x2, 2) + pow(y2, 2));
+      const double magnitude = (1 - fraction) * mag1 + fraction * mag2;
+      double dir1 = atan2(y1, x1), dir2 = atan2(y2, x2);
+      if (dir1 - dir2 > kPi) dir1 -= 2 * kPi;
+      else if (dir2 - dir1 > kPi) dir2 -= 2 * kPi;
+      const double direction = (1 - fraction) * dir1 + fraction * dir2;
+      return magnitude * (yComponent ? sin(direction) : cos(direction));
+    });
+    record->Di = di, record->Dj = dj;
+    record->Ni = ni, record->Nj = nj;
+    record->La1 = la1, record->La2 = la2;
+    record->Lo1 = lo1, record->Lo2 = lo2;
+    record->latMin = std::min(la1, la2), record->latMax = std::max(la1, la2);
+    record->lonMin = lo1, record->lonMax = lo2;
+    return record;
+  };
+  auto x = make_grid(false);
+  auto north = make_grid(true);
+  north->dataType = beforeY->dataType;
+  north->dataKey = makeKey(north->dataType, north->levelType, north->levelValue);
+  y = north.release();
+  return x.release();
 }

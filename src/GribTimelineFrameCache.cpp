@@ -9,6 +9,8 @@
 #include "GribTimelineFrameCache.h"
 
 #include <algorithm>
+#include <array>
+#include <vector>
 #include <chrono>
 #include <limits>
 
@@ -35,6 +37,162 @@ std::size_t MiBToBytes(std::uint64_t mib) {
 }  // namespace
 
 namespace weather_routing {
+
+namespace {
+
+constexpr std::array routing_fields{
+    Idx_WIND_VX, Idx_WIND_VY, Idx_SEACURRENT_VX, Idx_SEACURRENT_VY,
+    Idx_HTSIGW, Idx_WVDIR, Idx_WVPER, Idx_WIND_GUST, Idx_AIR_TEMP, Idx_CAPE,
+    Idx_CLOUD_TOT, Idx_HUMID_RE, Idx_PRECIP_TOT, Idx_SEA_TEMP, Idx_PRESSURE,
+    Idx_COMP_REFL};
+
+}  // namespace
+
+class GribTimelineFrameCache::ForecastSource {
+public:
+  struct Field {
+    std::int64_t time{};
+    std::shared_ptr<const GribRecord> grid;
+    std::shared_ptr<const GribRecord> partner;
+  };
+
+  bool Import(const GribRecordSet* const* records, std::size_t count,
+              std::size_t byte_limit, std::size_t provider_bytes,
+              const std::shared_ptr<const void>& lease) {
+    if (!records[0]) return false;
+    first_ = records[0]->m_Reference_Time;
+    id_ = records[0]->m_ID;
+    // The lease can keep the whole provider forecast alive after a reload.
+    // Charge the larger of the provider estimate and the exposed data.
+    std::size_t grid_bytes = 0;
+    std::size_t index_bytes = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+      if (!records[i]) return false;
+      for (const auto index : routing_fields) {
+        const auto* grid = records[i]->m_GribRecordPtrArray[index];
+        if (!grid) continue;
+        const auto storage = grid->StorageBytes();
+        if (storage > byte_limit - grid_bytes) return false;
+        grid_bytes += storage;
+        constexpr auto overhead = sizeof(Field) + 64;
+        if (overhead > byte_limit - index_bytes) return false;
+        index_bytes += overhead;
+      }
+    }
+
+    bytes_ = std::max(grid_bytes, provider_bytes);
+    if (bytes_ > byte_limit - index_bytes) return false;
+    bytes_ += index_bytes;
+
+    std::int64_t previous = first_;
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto& row = *records[i];
+      if (row.m_Reference_Time < previous) return false;
+      previous = row.m_Reference_Time;
+      std::array<std::shared_ptr<const GribRecord>, Idx_COUNT> grids;
+      for (const auto index : routing_fields) {
+        const auto* grid = row.m_GribRecordPtrArray[index];
+        if (!grid) continue;
+        grids[index] = std::shared_ptr<const GribRecord>(lease, grid);
+      }
+      for (const auto index : routing_fields) {
+        if (!grids[index]) continue;
+        const auto partner = index == Idx_WIND_VX ? grids[Idx_WIND_VY] :
+                             index == Idx_SEACURRENT_VX ? grids[Idx_SEACURRENT_VY] : nullptr;
+        fields_[index].push_back({previous, grids[index], partner});
+      }
+    }
+    if (fields_[Idx_WIND_VX].empty() || fields_[Idx_WIND_VY].empty()) return false;
+    last_wind_ = std::min(fields_[Idx_WIND_VX].back().time,
+                          fields_[Idx_WIND_VY].back().time);
+    return true;
+  }
+
+  Reply FrameAt(std::int64_t time) const {
+    if (time > last_wind_) return {{}, Status::NoWind, last_wind_};
+
+    auto result = std::make_shared<WR_GribRecordSet>(id_);
+    result->m_Reference_Time = time;
+    for (const auto index : routing_fields) {
+      if (result->m_GribRecordPtrArray[index]) continue;
+      const auto& field = fields_[index];
+      const auto after = std::lower_bound(field.begin(), field.end(), time,
+          [](const Field& a, std::int64_t b) { return a.time < b; });
+      if (after == field.end()) continue;
+      if (after->time == time) {
+        result->SetSharedGribRecord(index, after->grid);
+        continue;
+      }
+      if (after == field.begin()) continue;
+      const auto before = std::prev(after);
+      const auto start = (before->time - first_) / 60;
+      const auto end = (after->time - first_) / 60;
+      const auto now = (time - first_) / 60;
+      if (end < start || now < start || now > end) continue;
+      if (start == end) {
+        result->SetSharedGribRecord(index, before->grid);
+        continue;
+      }
+      const auto fraction = static_cast<double>(now - start) / (end - start);
+      if (index == Idx_WIND_VY || index == Idx_SEACURRENT_VY) continue;
+      if ((index == Idx_WIND_VX || index == Idx_SEACURRENT_VX) &&
+          before->partner && after->partner) {
+        GribRecord* y = nullptr;
+        auto* x = GribRecord::DeferredVector(
+            y, before->grid, before->partner, after->grid, after->partner, fraction);
+        const auto y_index = index == Idx_WIND_VX ? Idx_WIND_VY : Idx_SEACURRENT_VY;
+        result->SetUnRefGribRecord(index, x);
+        result->SetUnRefGribRecord(y_index, y);
+      } else {
+        const auto direction = index == Idx_WVDIR;
+        result->SetUnRefGribRecord(index,
+            GribRecord::DeferredScalar(before->grid, after->grid, fraction, direction));
+      }
+    }
+    if (!result->m_GribRecordPtrArray[Idx_WIND_VX] ||
+        !result->m_GribRecordPtrArray[Idx_WIND_VY]) return {{}, Status::NoWind};
+    return {Shared_GribRecordSet(std::move(result)), Status::Available, last_wind_};
+  }
+
+  std::size_t Bytes() const { return bytes_; }
+
+private:
+  std::array<std::vector<Field>, Idx_COUNT> fields_;
+  std::int64_t first_{};
+  std::int64_t last_wind_{};
+  unsigned int id_{};
+  std::size_t bytes_{};
+};
+
+bool GribTimelineFrameCache::ImportSource(
+    const GribRecordSet* const* records, std::size_t count,
+    std::shared_ptr<const void> lease, int allowance_mib,
+    std::size_t provider_bytes) {
+  if (!records || !count || count > kFrameCapacity || !lease ||
+      !configured_ || allowance_mib < kMinimumReadOnlyForecastMiB)
+    return false;
+  const auto allowed = MiBToBytes(allowance_mib);
+  const auto minimum_views = MiBToBytes(8);
+  try {
+    auto source = std::make_shared<ForecastSource>();
+    if (!source->Import(records, count, allowed - minimum_views,
+                        provider_bytes, lease))
+      return false;
+    source_bytes_ = source->Bytes();
+    source_ = std::move(source);
+    effective_mib_ = current_limit_mib_ = allowance_mib;
+    required_reserve_mib_ = kGribTimelineCacheBaseReserveMiB + 2ULL * allowance_mib;
+    const auto views_available = allowed - source_bytes_;
+    // Most views hold references and interpolation metadata. The weight
+    // limit also bounds the materialized views of mixed-resolution grids.
+    source_view_limit_bytes_ = std::min(
+        views_available, MiBToBytes(std::clamp<std::uint64_t>(8 + count / 6, 8, 64)));
+    cache_.SetMaximumWeight(source_view_limit_bytes_);
+    return true;
+  } catch (const std::bad_alloc&) {
+    return false;
+  }
+}
 
 GribTimelineFrameCache::GribTimelineFrameCache()
     : cache_(kFrameCapacity,
@@ -69,6 +227,19 @@ GribTimelineFrameCache::Reply GribTimelineFrameCache::Acquire(
   Reply reply;
   cache_.AcquireRequest(key, &reply, timeout_milliseconds,
       [this](const Request& request) {
+        if (source_) {
+          const auto started = std::chrono::steady_clock::now();
+          try {
+            Publish(request, source_->FrameAt(request.key));
+          } catch (const std::bad_alloc&) {
+            PublishOutOfMemory(request);
+          }
+          local_build_microseconds_.fetch_add(
+              std::chrono::duration_cast<std::chrono::microseconds>(
+                  std::chrono::steady_clock::now() - started).count(),
+              std::memory_order_relaxed);
+          return;
+        }
         std::function<void()> wakeup;
         {
           std::lock_guard<std::mutex> guard(queue_mutex_);
@@ -171,31 +342,9 @@ void GribTimelineFrameCache::PublishFrame(
   try {
     auto copied = std::make_shared<WR_GribRecordSet>(id);
     copied->m_Reference_Time = grib->m_Reference_Time;
-    for (int i = 0; i < Idx_COUNT; i++) {
-      switch (i) {
-        case Idx_HTSIGW:
-        case Idx_WVDIR:
-        case Idx_WVPER:
-        case Idx_WIND_GUST:
-        case Idx_WIND_VX:
-        case Idx_WIND_VY:
-        case Idx_SEACURRENT_VX:
-        case Idx_SEACURRENT_VY:
-        case Idx_AIR_TEMP:
-        case Idx_CAPE:
-        case Idx_CLOUD_TOT:
-        case Idx_HUMID_RE:
-        case Idx_PRECIP_TOT:
-        case Idx_SEA_TEMP:
-        case Idx_PRESSURE:
-        case Idx_COMP_REFL:
-          if (grib->m_GribRecordPtrArray[i]) {
-            copied->SetUnRefGribRecord(
-                i, new GribRecord(*grib->m_GribRecordPtrArray[i]));
-          }
-          break;
-        default:
-          break;
+    for (const auto i : routing_fields) {
+      if (grib->m_GribRecordPtrArray[i]) {
+        copied->SetUnRefGribRecord(i, new GribRecord(*grib->m_GribRecordPtrArray[i]));
       }
     }
     Shared_GribRecordSet frame(std::move(copied));
@@ -232,6 +381,10 @@ std::size_t GribTimelineFrameCache::Clear(bool reset_statistics) {
   requests_.clear();
   next_slices_.clear();
   cache_.Clear(reset_statistics);
+  source_.reset();
+  source_bytes_ = 0;
+  source_view_limit_bytes_ = 0;
+  local_build_microseconds_ = 0;
   next_memory_check_milliseconds_ = 0;
   return released;
 }
@@ -248,13 +401,14 @@ GribTimelineFrameCache::Statistics GribTimelineFrameCache::Stats() const {
 
 void GribTimelineFrameCache::ApplyRuntimeMemoryGuard() {
   if (!runtime_guard_enabled_) return;
+  std::lock_guard<std::mutex> guard(memory_mutex_);
   const std::int64_t now = MonotonicMilliseconds();
   if (now < next_memory_check_milliseconds_) return;
   next_memory_check_milliseconds_ = now + 1000;
 
   const std::uint64_t available_mib = AvailablePhysicalMemoryMiB();
   if (!available_mib) return;
-  const std::uint64_t current_mib = (cache_.TotalWeight() + kMiB - 1) / kMiB;
+  const std::uint64_t current_mib = (cache_.TotalWeight() + source_bytes_ + kMiB - 1) / kMiB;
   const std::uint64_t growable_mib =
       available_mib > required_reserve_mib_
           ? available_mib - required_reserve_mib_
@@ -277,7 +431,9 @@ void GribTimelineFrameCache::ApplyRuntimeMemoryGuard() {
         static_cast<unsigned long long>(required_reserve_mib_));
     current_limit_mib_ = guarded_mib;
   }
-  cache_.SetMaximumWeight(MiBToBytes(guarded_mib));
+  const auto bytes = MiBToBytes(guarded_mib);
+  const auto available = bytes > source_bytes_ ? bytes - source_bytes_ : 0;
+  cache_.SetMaximumWeight(source_ ? std::min(available, source_view_limit_bytes_) : available);
 }
 
 }  // namespace weather_routing

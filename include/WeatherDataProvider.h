@@ -24,6 +24,7 @@
 
 #include <functional>
 #include <limits>
+#include <array>
 #include <memory>
 #include <utility>
 
@@ -138,9 +139,19 @@ public:
     if (m_GribRecordUnref[i] == true) {
       delete m_GribRecordPtrArray[i];
     }
+    shared_grids_[i].reset();
     m_GribRecordPtrArray[i] = pGR;
     m_GribRecordUnref[i] = true;
   }
+
+  void SetSharedGribRecord(int i, std::shared_ptr<const GribRecord> record) {
+    SetUnRefGribRecord(i, nullptr);
+    m_GribRecordUnref[i] = false;
+    shared_grids_[i] = std::move(record);
+    m_GribRecordPtrArray[i] = const_cast<GribRecord*>(shared_grids_[i].get());
+  }
+
+  bool SharesGrid(int i) const noexcept { return bool(shared_grids_[i]); }
 
   void RemoveGribRecords() {
     for (int i = 0; i < Idx_COUNT; i++) {
@@ -159,6 +170,7 @@ private:
   // grib records files are stored and owned by reader mapGribRecords
   // interpolated grib are not, keep track of them
   bool m_GribRecordUnref[Idx_COUNT];
+  std::array<std::shared_ptr<const GribRecord>, Idx_COUNT> shared_grids_;
 };
 
 // ------
@@ -199,23 +211,8 @@ public:
     };
     for (int i = 0; i < Idx_COUNT; ++i) {
       const GribRecord* record = record_set->m_GribRecordPtrArray[i];
-      if (!record) continue;
-      add_saturated(sizeof(GribRecord));
-      const int raw_ni = record->getNi();
-      const int raw_nj = record->getNj();
-      if (raw_ni <= 0 || raw_nj <= 0) continue;
-      const std::size_t ni = static_cast<std::size_t>(raw_ni);
-      const std::size_t nj = static_cast<std::size_t>(raw_nj);
-      if (nj != 0 && ni <= std::numeric_limits<std::size_t>::max() / nj) {
-        const std::size_t cells = ni * nj;
-        if (cells <= std::numeric_limits<std::size_t>::max() / sizeof(double))
-          add_saturated(cells * sizeof(double));
-        else
-          total = std::numeric_limits<std::size_t>::max();
-        // Some records also own a validity bitmap. Its protected allocation
-        // size is conservatively estimated from the grid dimensions.
-        add_saturated(cells / 8 + (cells % 8 != 0 ? 1 : 0));
-      }
+      if (!record || record_set->SharesGrid(i)) continue;
+      add_saturated(record->StorageBytes());
     }
     return total;
   }
