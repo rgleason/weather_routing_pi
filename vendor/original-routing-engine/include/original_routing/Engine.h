@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <chrono>
+#include <functional>
 #include "supercpn/weather_routing/Engine.h"
 
 namespace original_routing {
@@ -26,6 +27,13 @@ struct Options {
   // under the original request before it can be accepted.
   bool allowProfessionalInterimBridge{false};
   bool optimizeTacking{false};
+  bool recoverRepeatedPrefix{false};
+  bool retryDiverseDeparture{false};
+  bool reanchorContours{false};
+  bool rejectLocalCrossings{false};
+  std::function<double(wr::GeoPoint)> departureRemaining;
+  std::function<double(wr::GeoPoint)> arrivalRemaining;
+  std::function<double(wr::GeoPoint, wr::TimePoint)> forecastAdjustment;
 };
 
 // Stateless, reentrant engine. Providers belong to the request; sharing one
@@ -36,5 +44,9 @@ public:
   wr::RoutingResult route(const wr::RoutingRequest& request,
                           const wr::RoutingEnvironment& environment,
                           const Options& options = {}) const;
+  wr::RoutingResult refineDeparture(const wr::RoutingRequest& request,
+                                    const wr::RoutingEnvironment& environment,
+                                    const Options& options,
+                                    wr::RoutingResult incumbent) const;
 };
 }  // namespace original_routing

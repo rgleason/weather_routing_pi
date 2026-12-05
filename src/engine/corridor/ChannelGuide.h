@@ -194,6 +194,12 @@ public:
   std::uint64_t queries() const { return queries_; }
   double length() const { return length_; }
 
+  std::vector<wr::GeoPoint> waypoints() const {
+    std::vector<wr::GeoPoint> result;
+    for (const auto& section : sections_) result.push_back(position(section.to));
+    return result;
+  }
+
   double estimate(wr::GeoPoint point, double direct) const {
     if (!available()) return direct;
     const auto p = nearest(point);

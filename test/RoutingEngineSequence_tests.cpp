@@ -34,11 +34,14 @@ wr::RoutingResult Failure(
   return result;
 }
 
-TEST(RoutingEngineSequence, FreshDefaultsIncludeCowboyAndQuickRemainsFirst) {
+TEST(RoutingEngineSequence, FreshDefaultsIncludeWayfinderAndCowboyIsOptIn) {
   using namespace weather_routing;
   const auto cowboy = EngineBit(RoutingEngine::Cowboy);
   EXPECT_EQ(cowboy, 1U << 8);
-  EXPECT_EQ(kFirstInstallEnginesMask & cowboy, cowboy);
+  EXPECT_EQ(kFirstInstallEnginesMask & cowboy, 0U);
+  EXPECT_EQ(EngineBit(RoutingEngine::Wayfinder), 1U << 9);
+  EXPECT_EQ(EngineBit(RoutingEngine::QuickOld), 0U);
+  EXPECT_EQ(kFirstInstallEnginesMask | cowboy, kSelectableEnginesMask);
   EXPECT_EQ((kAutoEnginesMask | kAllEnginesMask) & cowboy, 0U);
   RoutingEngineSettings saved;
   saved.SetEngineId("cowboy");
@@ -211,11 +214,7 @@ TEST(RoutingEngineSequence, AllCanSelectAtlasForQualityAndRejectItsInvalidRoute)
           return Success(engine == SequenceEngine::Atlas ? 90 : 100,
                          engine != SequenceEngine::Atlas || validated);
         }, {}, weather_routing::kSelectableEnginesMask);
-    ASSERT_EQ(calls.size(), 9U);
-    EXPECT_EQ(calls, (std::vector{SequenceEngine::Original, SequenceEngine::Quick2,
-        SequenceEngine::Atlas, SequenceEngine::Meridian, SequenceEngine::Quick,
-        SequenceEngine::Corridor, SequenceEngine::Alternative, SequenceEngine::Main,
-        SequenceEngine::Cowboy}));
+    EXPECT_TRUE(std::ranges::equal(calls, native::kMethodOrder));
     EXPECT_EQ(calls.back(), SequenceEngine::Cowboy);
     EXPECT_EQ(result.engineIdentity, validated ? "atlas" : "original");
   }
@@ -231,18 +230,18 @@ TEST(RoutingEngineSequence, RejectedAtlasInAutoFallsBackToProfessional) {
   EXPECT_EQ(calls, (std::vector{SequenceEngine::Atlas, SequenceEngine::Main}));
   EXPECT_EQ(result.engineIdentity, "main");
 }
-TEST(RoutingEngineSequence, AutoStopsAtAtlasAfterEarlierEnginesFail) {
+TEST(RoutingEngineSequence, AutoStopsAtWayfinderAfterEarlierEnginesFail) {
   std::vector<SequenceEngine> calls;
   const auto result = native::RunRoutingEngineSequence(
       RoutingEngine::Auto, {}, [&](auto engine) {
         calls.push_back(engine);
         if (engine == SequenceEngine::Original || engine == SequenceEngine::Quick2)
           return Failure(wr::RoutingStatus::SearchIncomplete);
-        return Success(engine == SequenceEngine::Atlas ? 90 : 100);
+        return Success(100);
       }, {}, weather_routing::kSelectableEnginesMask);
   EXPECT_EQ(calls, (std::vector{SequenceEngine::Original,
-      SequenceEngine::Quick2, SequenceEngine::Atlas}));
-  EXPECT_EQ(result.engineIdentity, "atlas");
+      SequenceEngine::Quick2, SequenceEngine::Wayfinder}));
+  EXPECT_EQ(result.engineIdentity, "wayfinder");
 }
 TEST(RoutingEngineSequence, AutoFallsBackOnMissingWavesAndStopsAtStandard) {
   std::vector<SequenceEngine> calls;
@@ -691,7 +690,7 @@ TEST(RoutingMethodExecution, AutoLoserCancellationDoesNotCancelValidatedRoute) {
   EXPECT_TRUE(best.attemptFailures.empty());
 }
 
-TEST(RoutingEngineSequence, OptInMeridianRunsAfterAtlasAndBeforeStandard) {
+TEST(RoutingEngineSequence, MeridianRunsBeforeAtlasAndStandard) {
   std::vector<SequenceEngine> calls;
   const auto selected = weather_routing::EngineBit(RoutingEngine::Atlas) |
       weather_routing::EngineBit(RoutingEngine::Meridian) |
@@ -699,7 +698,7 @@ TEST(RoutingEngineSequence, OptInMeridianRunsAfterAtlasAndBeforeStandard) {
   const auto result = native::RunRoutingEngineSequence(RoutingEngine::Auto, {},
       [&](auto engine) { calls.push_back(engine); return engine == SequenceEngine::Meridian
           ? Success(100) : Failure(); }, {}, selected);
-  EXPECT_EQ(calls, (std::vector{SequenceEngine::Atlas, SequenceEngine::Meridian}));
+  EXPECT_EQ(calls, (std::vector{SequenceEngine::Meridian}));
   EXPECT_EQ(result.engineIdentity, "meridian");
   EXPECT_TRUE(native::AcceptedRoute(result));
 }
@@ -713,14 +712,14 @@ TEST(RoutingEngineSequence, InvalidMeridianFallsThroughAndAllKeepsArrivalOrderin
         [&](auto engine) { calls.push_back(engine); return Success(
             engine == SequenceEngine::Meridian ? 50 : 100,
             engine != SequenceEngine::Meridian || valid); }, {}, selected);
-    EXPECT_EQ(calls, (std::vector{SequenceEngine::Atlas, SequenceEngine::Meridian, SequenceEngine::Quick}));
+    EXPECT_EQ(calls, (std::vector{SequenceEngine::Meridian, SequenceEngine::Atlas, SequenceEngine::Quick}));
     EXPECT_EQ(result.engineIdentity, valid ? "meridian" : "atlas");
   }
   std::vector<SequenceEngine> calls;
   const auto result = native::RunRoutingEngineSequence(RoutingEngine::Auto, {},
       [&](auto engine) { calls.push_back(engine); return engine == SequenceEngine::Atlas
           ? Failure() : Success(100, engine != SequenceEngine::Meridian); }, {}, selected);
-  EXPECT_EQ(calls, (std::vector{SequenceEngine::Atlas, SequenceEngine::Meridian, SequenceEngine::Quick}));
+  EXPECT_EQ(calls, (std::vector{SequenceEngine::Meridian, SequenceEngine::Atlas, SequenceEngine::Quick}));
   EXPECT_EQ(result.engineIdentity,"quick");
 }
 TEST(RoutingEngineSequence, MeridianCanBeTheOnlySelectedMethodAndHonoursCancellation) {
@@ -743,12 +742,13 @@ TEST(RoutingMethodExecution, DisplayAndParallelOrdersMatchSerialMembership) {
   for (std::size_t i=0;i<native::kMethodOrder.size();++i)
     EXPECT_EQ(native::SequenceRoutingEngine(native::kMethodOrder[i]),weather_routing::kRoutingEngineOrder[i]);
   EXPECT_EQ(native::kMethodOrder, (std::array{
-      SequenceEngine::Original, SequenceEngine::Quick2, SequenceEngine::Atlas,
-      SequenceEngine::Meridian, SequenceEngine::Quick, SequenceEngine::Corridor,
-      SequenceEngine::Alternative, SequenceEngine::Main, SequenceEngine::Cowboy}));
+      SequenceEngine::Original, SequenceEngine::Quick2, SequenceEngine::Wayfinder,
+      SequenceEngine::Corridor, SequenceEngine::Meridian, SequenceEngine::Atlas,
+      SequenceEngine::Quick, SequenceEngine::Alternative, SequenceEngine::Main,
+      SequenceEngine::Cowboy}));
 }
 
-TEST(RoutingEngineSequence, CorridorFollowsStandardAndCanWinAutoOrAll) {
+TEST(RoutingEngineSequence, CorridorPrecedesStandardAndCanWinAutoOrAll) {
   const auto selected = weather_routing::EngineBit(RoutingEngine::Quick) |
       weather_routing::EngineBit(RoutingEngine::Corridor) |
       weather_routing::EngineBit(RoutingEngine::Alternative) |
@@ -761,9 +761,9 @@ TEST(RoutingEngineSequence, CorridorFollowsStandardAndCanWinAutoOrAll) {
       return Success(engine == SequenceEngine::Corridor ? 90 : 100);
     }, {}, selected);
     if (mode == RoutingEngine::Auto)
-      EXPECT_EQ(calls, (std::vector{SequenceEngine::Quick, SequenceEngine::Corridor}));
+      EXPECT_EQ(calls, (std::vector{SequenceEngine::Corridor}));
     else
-      EXPECT_EQ(calls, (std::vector{SequenceEngine::Quick, SequenceEngine::Corridor,
+      EXPECT_EQ(calls, (std::vector{SequenceEngine::Corridor, SequenceEngine::Quick,
                                   SequenceEngine::Alternative, SequenceEngine::Main}));
     EXPECT_EQ(result.engineIdentity, "corridor");
     EXPECT_TRUE(native::AcceptedRoute(result));

@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "supercpn/weather_routing/Engine.h"
+
+namespace wayfinder {
+namespace wr = supercpn::weather_routing;
+
+struct Result {
+  wr::RoutingResult route;
+  std::optional<double> firstArrivalSeconds;
+  std::optional<wr::Duration> firstPassage;
+  unsigned layers{};
+  unsigned checkedArrivals{};
+  std::uint64_t rejectedLoops{};
+  std::vector<wr::GeoPoint> closestTrack;
+};
+
+Result route(const wr::RoutingRequest&, const wr::RoutingEnvironment&);
+}  // namespace wayfinder

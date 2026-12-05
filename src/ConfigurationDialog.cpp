@@ -1626,7 +1626,8 @@ void ConfigurationDialog::UpdateEngineControls() {
   const bool meridian = engine == weather_routing::RoutingEngine::Meridian;
   const bool corridor = engine == weather_routing::RoutingEngine::Corridor;
   const bool cowboy = engine == weather_routing::RoutingEngine::Cowboy;
-  const bool fixedSearchPolicy = meridian || corridor;
+  const bool wayfinder = engine == weather_routing::RoutingEngine::Wayfinder;
+  const bool fixedSearchPolicy = meridian || corridor || wayfinder;
   bool nativeSettings = true;
   for (auto* route : m_WeatherRouting.CurrentRouteMaps(false)) {
     const auto c = route->GetConfiguration();
@@ -1733,9 +1734,11 @@ void ConfigurationDialog::UpdateEngineControls() {
       : engine == weather_routing::RoutingEngine::All
       ? _("All (slow): compares every engine selected in Advanced and keeps the earliest validated arrival. Enable alternatives to compare passage time and comfort.")
       : meridian
-      ? _("Meridian: standalone time-dependent best-first search with a full-circle heading fan, finer coastal steps and reserved refinement. Runs after Atlas in Auto and All. Uses the same weather and safety checks.")
+      ? _("Meridian: standalone time-dependent best-first search with a full-circle heading fan, finer coastal steps and reserved refinement. Runs after Corridor in Auto and All. Uses the same weather and safety checks.")
       : corridor
-      ? _("Corridor: tries different coastal approaches and can refine an offshore route using the forecast. In Auto and All it runs after Standard when selected.")
+      ? _("Corridor: tries different coastal approaches and can refine an offshore route using the forecast. In Auto and All it runs after Wayfinder when selected.")
+      : wayfinder
+      ? _("Wayfinder: searches time layers using connected water and forecast guidance, then validates the complete track.")
       : cowboy
       ? _("Cowboy: experimental contour search. Uses the passage motoring settings and independently validates arrival. Requires anchoring to be disabled.")
       : engine == weather_routing::RoutingEngine::Quick2
@@ -1878,7 +1881,7 @@ void ConfigurationDialog::OnRestoreRoutingDefaults(wxCommandEvent&) {
           "extra fastest / comfort alternatives off, Optimize Tacking off.\n\n"),
           weather_routing::kDefaultMaxDivertedCourse);
     if (selected != RoutingDefaultsScope::Basic)
-      text += _("Advanced: Automatic adaptive settings on; all nine engines for Auto and All; "
+      text += _("Advanced: Automatic adaptive settings on; all engines except Cowboy enabled for Auto and All. "
           "Balanced search (1-hour nominal step, Standard 3-hour offshore step, 10-degree headings, "
           "120-degree Max Search Angle, 100% configured effort, reverse reachability recovery off). "
           "Passage duration limit off (30 days if enabled).\n\n");
@@ -1925,6 +1928,7 @@ void ConfigurationDialog::OnResetAdvanced(wxCommandEvent&) {
   if (m_bBlockUpdate || engine == weather_routing::RoutingEngine::Unsupported ||
       engine == weather_routing::RoutingEngine::Atlas ||
       engine == weather_routing::RoutingEngine::Corridor ||
+      engine == weather_routing::RoutingEngine::Wayfinder ||
       engine == weather_routing::RoutingEngine::Cowboy || m_cEnginePreset->GetSelection() != 0)
     return;
   const auto routes = m_WeatherRouting.CurrentRouteMaps(false);

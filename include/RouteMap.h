@@ -261,7 +261,7 @@ struct RouteMapConfiguration {
   int& FastShorelineResolution() {
     return ShorelineResolution;
   }
-  bool IsOriginal() const { return EngineSettings.engine == weather_routing::RoutingEngine::Original; }
+  bool IsOriginal() const { return weather_routing::EngineFamily(EngineSettings.engine) == weather_routing::RoutingEngine::Original; }
   bool IsFastEngine() const { return IsOriginal() || IsQuick(); }
   int SelectedShorelineResolution() const {
     return ShorelineResolution;

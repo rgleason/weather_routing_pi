@@ -221,7 +221,9 @@ bool RouteMapOverlay::Start(wxString& error) {
     return false;
   }
 
-  if (configuration.EngineSettings.engine == weather_routing::RoutingEngine::Unsupported) {
+  if (configuration.EngineSettings.engine == weather_routing::RoutingEngine::Unsupported ||
+      (configuration.EngineSettings.engine == weather_routing::RoutingEngine::QuickOld &&
+       !wxGetEnv("WR_HEADLESS_ROUTE_TEST", nullptr))) {
     error = _("Unsupported routing engine: ") +
         wxString::FromUTF8(configuration.EngineSettings.EngineId().c_str());
     return false;

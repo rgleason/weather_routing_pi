@@ -39,24 +39,27 @@ TEST(RoutingEngineSettings, ExperimentalProfessionalIdMigratesToMain) {
   EXPECT_EQ(settings.engine, wr::RoutingEngine::Main);
   EXPECT_EQ(settings.EngineId(), "main");
 }
-TEST(RoutingEngineSettings, EightAdvancedTitlesKeepStableSavedIds) {
+TEST(RoutingEngineSettings, AdvancedTitlesKeepStableSavedIds) {
   wr::RoutingEngineSettings settings;
-  const char* titles[] = {"Auto", "Quick", "Quick2", "Atlas", "Standard", "Alternative", "Professional", "All (slow)"};
-  const char* ids[] = {"auto", "original", "quick2", "atlas", "quick", "alternative", "main", "all"};
-  for (int i = 0; i < 8; ++i) {
-    settings.engine = wr::EngineFromSelection(i);
+  const char* titles[] = {"Auto", "All (slow)", "Quick", "Quick2", "Wayfinder", "Corridor",
+      "Meridian", "Atlas", "Standard", "Alternative", "Professional", "Cowboy",
+      "Quick2_old", "Professional_old", "Atlas_old"};
+  const char* ids[] = {"auto", "all", "original", "quick2", "wayfinder", "corridor",
+      "meridian", "atlas", "quick", "alternative", "main", "cowboy",
+      "quick2_old", "professional_old", "atlas_old"};
+  for (int i = 0; i < std::ssize(ids); ++i) {
+    settings.SetEngineId(ids[i]);
+    EXPECT_EQ(wr::EngineFromSelection(i), settings.engine);
     EXPECT_EQ(wr::EngineSelection(settings.engine), i);
     EXPECT_STREQ(wr::EngineTitle(settings.engine), titles[i]);
     EXPECT_EQ(settings.EngineId(), ids[i]);
   }
   EXPECT_EQ(wr::EngineFromSelection(-1), wr::RoutingEngine::Unsupported);
-  EXPECT_EQ(wr::EngineFromSelection(8), wr::RoutingEngine::Meridian);
-  EXPECT_EQ(wr::EngineFromSelection(9), wr::RoutingEngine::Corridor);
-  EXPECT_EQ(wr::EngineFromSelection(10), wr::RoutingEngine::ProfessionalOld);
-  EXPECT_EQ(wr::EngineFromSelection(11), wr::RoutingEngine::Quick2Old);
-  EXPECT_EQ(wr::EngineFromSelection(12), wr::RoutingEngine::AtlasOld);
-  EXPECT_EQ(wr::EngineFromSelection(13), wr::RoutingEngine::Cowboy);
-  EXPECT_EQ(wr::EngineFromSelection(14), wr::RoutingEngine::Unsupported);
+  EXPECT_EQ(wr::EngineFromSelection(std::size(ids)), wr::RoutingEngine::Unsupported);
+  settings.SetEngineId("quick_old");
+  EXPECT_EQ(settings.EngineId(), "quick_old");
+  EXPECT_EQ(wr::EngineFamily(settings.engine), wr::RoutingEngine::Original);
+  EXPECT_EQ(wr::EngineSelection(settings.engine), -1);
   settings.SetEngineId("alternative");
   EXPECT_EQ(settings.engine, wr::RoutingEngine::Alternative);
 }
@@ -103,7 +106,7 @@ TEST(RoutingEngineSettings, PromotedEnginesRetainTheirIdsAndLegacyChoicesRoundTr
     EXPECT_EQ(wr::ReadRoutingEngineSettings(profile), settings);
   }
 }
-TEST(RoutingEngineSettings, SavedEngineBitsAppendCorridor) {
+TEST(RoutingEngineSettings, SavedEngineBitsAppendWayfinder) {
   wr::RoutingEngineSettings settings;
   settings.SetEngineId("meridian");
   EXPECT_EQ(settings.engine, wr::RoutingEngine::Meridian);
@@ -113,7 +116,7 @@ TEST(RoutingEngineSettings, SavedEngineBitsAppendCorridor) {
   EXPECT_EQ(settings.allEngines & 64U, 0U);
   settings.autoEngines |= 64U;
   settings.allEngines = 64U;
-  EXPECT_EQ(wr::kSequenceEngines.size(), 9U);
+  EXPECT_EQ(wr::kSequenceEngines.size(), 10U);
   settings.SetEngineId("corridor");
   EXPECT_EQ(settings.engine, wr::RoutingEngine::Corridor);
   EXPECT_EQ(settings.EngineId(), "corridor");
@@ -132,8 +135,8 @@ TEST(RoutingEngineSettings, FirstInstallAutoButUpgradePreservesEveryExistingSele
   wr::RoutingEngineSettings fresh;
   wr::ApplyFirstUseEngineDefaults(fresh, false);
   EXPECT_EQ(fresh.engine, wr::RoutingEngine::Auto);
-  EXPECT_EQ(fresh.autoEngines, wr::kSelectableEnginesMask);
-  EXPECT_EQ(fresh.allEngines, wr::kSelectableEnginesMask);
+  EXPECT_EQ(fresh.autoEngines, wr::kFirstInstallEnginesMask);
+  EXPECT_EQ(fresh.allEngines, wr::kFirstInstallEnginesMask);
   for (const char* id : {"original", "quick", "main", "auto", "all", "unknown"}) {
     TiXmlElement xml("Configuration");
     xml.SetAttribute("RoutingEngine", id);
@@ -596,7 +599,7 @@ TEST(RoutingEngineSettings, IndependentMembershipDefaultsAndPersistence) {
   EXPECT_EQ(wr::ReadRoutingEngineSettings(profile), settings);
   xml.SetAttribute("AutoEngineMask", "0");
   EXPECT_EQ(wr::ReadRoutingEngineSettings(xml).autoEngines, 0U);
-  xml.SetAttribute("AllEngineMask", "999");
+  xml.SetAttribute("AllEngineMask", "1024");
   EXPECT_EQ(wr::ReadRoutingEngineSettings(xml).allEngines, 0U);
 }
 TEST(RoutingEngineSettings, ExperimentalAtlasMembershipRoundTripsWithoutChangingDefaults) {
@@ -738,10 +741,10 @@ TEST(RoutingEngineSettings, AdditionalEngineReleasePreservesExistingBundledData)
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(204, 2, 11));
 }
 
-TEST(RoutingEngineSettings, ExistingMembershipIsPreservedWithBothNewBits) {
+TEST(RoutingEngineSettings, ExistingMembershipIsPreservedWhenAddingWayfinder) {
   const auto bit=wr::EngineBit(wr::RoutingEngine::Meridian);
   ASSERT_EQ(bit,64U);
-  for (unsigned mask : {0U,23U,31U,63U,64U,96U,127U,128U,255U,511U}) {
+  for (unsigned mask : {0U,23U,31U,63U,64U,96U,127U,128U,255U,511U,512U,767U,1023U}) {
     wr::RoutingEngineSettings selected;selected.engine=wr::RoutingEngine::Auto;
     selected.autoEngines=mask;selected.allEngines=mask;
     TiXmlElement xml("Configuration");wr::WriteRoutingEngineSettings(selected,xml);
@@ -753,8 +756,8 @@ TEST(RoutingEngineSettings, ExistingMembershipIsPreservedWithBothNewBits) {
     EXPECT_EQ(selected.autoEngines,mask);EXPECT_EQ(selected.allEngines,mask);
   }
   wr::RoutingEngineSettings fresh;wr::ApplyFirstUseEngineDefaults(fresh,false);
-  EXPECT_EQ(fresh.autoEngines, 511U);
-  EXPECT_EQ(fresh.allEngines, 511U);
+  EXPECT_EQ(fresh.autoEngines, 767U);
+  EXPECT_EQ(fresh.allEngines, 767U);
   EXPECT_NE(fresh.autoEngines & bit, 0U);
   EXPECT_NE(fresh.allEngines & bit, 0U);
   const wr::RoutingEngine oldBits[]={wr::RoutingEngine::Original,wr::RoutingEngine::Quick2,
@@ -779,4 +782,9 @@ TEST(RoutingEngineSettings, CoastalEngineUpgradeKeepsInstalledDataAndExamples) {
 TEST(RoutingEngineSettings, TackingAndNewtonUpgradeKeepsInstalledData) {
   EXPECT_TRUE(wr::CanSkipBundledDataUpdate(147, 1, 48));
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(0, 1, 48));
+}
+
+TEST(RoutingEngineSettings, WayfinderUpgradeKeepsInstalledData) {
+  EXPECT_TRUE(wr::CanSkipBundledDataUpdate(148, 1, 49));
+  EXPECT_FALSE(wr::CanSkipBundledDataUpdate(0, 1, 49));
 }
