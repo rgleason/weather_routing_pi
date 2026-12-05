@@ -10,6 +10,7 @@
 #include <functional>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <queue>
 #include <utility>
 #include <vector>
@@ -105,4 +106,21 @@ public:
                      std::min(1., edgeDistance / (8. * step_)));
   }
 };
+
+inline std::function<double(wr::GeoPoint)> GuidedArrivalDistance(
+    const wr::RoutingRequest& request,
+    std::shared_ptr<const wr::LandAndBoundaryProvider> shore) {
+  return [&request, shore = std::move(shore), coarse = std::optional<ArrivalGuide>{},
+          fine = std::optional<ArrivalGuide>{}](wr::GeoPoint point) mutable {
+    const double direct = wr::distanceNm(point, request.destination);
+    if (!shore || direct > 270.) return direct;
+    if (!coarse) coarse.emplace(request, *shore, 6.);
+    double distance = coarse->available() ? coarse->estimate(point, direct, direct) : direct;
+    if (direct <= 82.) {
+      if (!fine) fine.emplace(request, *shore, 1.5);
+      if (fine->available()) distance = fine->estimate(point, direct, distance);
+    }
+    return distance;
+  };
+}
 }  // namespace corridor_routing

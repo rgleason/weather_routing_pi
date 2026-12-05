@@ -3108,7 +3108,7 @@ void WeatherRouting::RecordChartSafetyPreparationFailure(
 
 bool WeatherRouting::ValidateRoutingEndpoints(
     RouteMapOverlay* route, const RouteMapConfiguration& configuration,
-    bool useChartSafety, bool enforceChartSafety) {
+    bool useChartSafety, bool enforceChartSafety, int departureCount) {
   using weather_routing::EndpointSurface;
   using weather_routing::RoutingEndpointProbe;
   if (!route || configuration.chart_safety_scout_preview ||
@@ -3290,6 +3290,22 @@ bool WeatherRouting::ValidateRoutingEndpoints(
                                     enforceChartSafety))
     return false;
   if (!warnings.empty()) {
+    // These are confirmed water endpoints. For a departure sweep, report
+    // the shared advisory once and retain the warning on each route.
+    if (departureCount > 0 ||
+        (configuration.DepartureTimeOptimizationCandidate &&
+         !configuration.IsMultiLegGenerated)) {
+      if (departureCount > 0) {
+        wxLogMessage("WR_ENDPOINT_MARGIN_ADVISORY route=\"%s -> %s\" departures=%d",
+            endpoints.Start, endpoints.End, departureCount);
+        if (m_RoutingProgressDialog && m_RoutingProgressDialog->IsShown())
+          UpdateRoutingProgress(_("Endpoint shore-margin warning"),
+              warnings + "\n\n" +
+                  wxString::Format(_("Continuing with %d departures. Each route will be validated."), departureCount),
+              -1, -1);
+      }
+      return true;
+    }
     const auto key = "margin:" + warnings;
     auto found = m_EndpointPreflightDecisions.find(key);
     if (found == m_EndpointPreflightDecisions.end()) {
@@ -5591,7 +5607,8 @@ void WeatherRouting::RunHeadlessRouteTestFromEnv() {
     } preparation_deadline(timeout_ms);
     bool started = false;
     if (departure_opt) {
-      started = ComputeDepartureTimeOptimization(selected_route);
+      started = ComputeDepartureTimeOptimization(selected_route) ==
+          DepartureOptimizationStart::Started;
     } else {
       selected_config.ChartSafetyPropagationFallbackTried = false;
       ApplyAuthoritativeChartSearchPolicy(selected_config);
@@ -5634,7 +5651,8 @@ void WeatherRouting::RunHeadlessRouteTestFromEnv() {
           "WR_HEADLESS_ROUTE_TEST abort route=\"%s to %s\" "
           "reason=start_failed.",
           selected_config.Start, selected_config.End);
-      write_scenario_result("failed", "start_failed", {selected_route});
+      write_scenario_result("failed", m_ChartSafetyPreparationFailure.IsEmpty()
+          ? wxString("start_failed") : m_ChartSafetyPreparationFailure, {selected_route});
       FinishHeadlessRouteTestProcess(2);
       return;
     }
@@ -7988,9 +8006,10 @@ void WeatherRouting::ShowMultiLegDepartureOptimizationResults() {
   dialog.ShowModal();
 }
 
-bool WeatherRouting::ComputeDepartureTimeOptimization(
+WeatherRouting::DepartureOptimizationStart
+WeatherRouting::ComputeDepartureTimeOptimization(
     RouteMapOverlay* routemapoverlay) {
-  if (!routemapoverlay) return false;
+  if (!routemapoverlay) return DepartureOptimizationStart::NotRequested;
 
   RouteMapConfiguration base = routemapoverlay->GetConfiguration();
   const wxString previousCandidateGroup =
@@ -7999,19 +8018,8 @@ bool WeatherRouting::ComputeDepartureTimeOptimization(
   // search. It must remain one route calculation rather than being expanded
   // into the fixed departure-optimisation batch.
   if (base.TimeMode == RouteMapConfiguration::ROUTE_BY_ARRIVAL_TIME)
-    return false;
-  if (!base.DepartureTimeOptimizationEnabled) return false;
-  if (weather_routing::ShouldPromoteDepartureOptimizationCandidate(
-          base.DepartureTimeOptimizationEnabled,
-          base.DepartureTimeOptimizationCandidate)) {
-    wxLogMessage(
-        "WR_DEPARTURE_PROMOTE source=scheduler old_group=\"%s\" "
-        "old_offset_minutes=%d start=\"%s\" end=\"%s\".",
-        base.DepartureTimeOptimizationGroupId,
-        base.DepartureTimeOptimizationOffsetMinutes, base.Start, base.End);
-    base.PromoteDepartureTimeOptimizationCandidate();
-    routemapoverlay->SetConfiguration(base);
-  }
+    return DepartureOptimizationStart::NotRequested;
+  if (!base.DepartureTimeOptimizationEnabled) return DepartureOptimizationStart::NotRequested;
 
   int rangeMinutes = base.DepartureTimeOptimizationRangeMinutes;
   int stepMinutes = base.DepartureTimeOptimizationStepMinutes;
@@ -8021,7 +8029,7 @@ bool WeatherRouting::ComputeDepartureTimeOptimization(
                            "negative."),
                          _("Weather Routing"), wxOK | wxICON_ERROR);
     mdlg.ShowModal();
-    return true;
+    return DepartureOptimizationStart::Aborted;
   }
   if (stepMinutes <= 0) {
     WR_MessageDialog mdlg(this,
@@ -8029,7 +8037,7 @@ bool WeatherRouting::ComputeDepartureTimeOptimization(
                            "than zero."),
                          _("Weather Routing"), wxOK | wxICON_ERROR);
     mdlg.ShowModal();
-    return true;
+    return DepartureOptimizationStart::Aborted;
   }
 
   std::vector<int> offsets;
@@ -8051,7 +8059,31 @@ bool WeatherRouting::ComputeDepartureTimeOptimization(
             (int)offsets.size(), MAX_DEPARTURE_OPTIMIZATION_CANDIDATES),
         _("Weather Routing"), wxOK | wxICON_ERROR);
     mdlg.ShowModal();
-    return true;
+    return DepartureOptimizationStart::Aborted;
+  }
+
+  // Check the shared endpoints before replacing results or creating rows.
+  // Chart scouts and each candidate's normal start still check passage safety.
+  if (m_RoutePreparationDepth == 0)
+    m_ChartSafetyPreparationCancelled.store(false, std::memory_order_relaxed);
+  ScopedRoutePreparation preparation(m_RoutePreparationDepth);
+  bool useChartSafety = false;
+  bool enforceChartSafety = false;
+  ReadExperimentalChartSafetySettings(useChartSafety, enforceChartSafety);
+  if (!ValidateRoutingEndpoints(routemapoverlay, base, useChartSafety,
+                                enforceChartSafety, static_cast<int>(offsets.size())))
+    return DepartureOptimizationStart::Aborted;
+
+  if (weather_routing::ShouldPromoteDepartureOptimizationCandidate(
+          base.DepartureTimeOptimizationEnabled,
+          base.DepartureTimeOptimizationCandidate)) {
+    wxLogMessage(
+        "WR_DEPARTURE_PROMOTE source=scheduler old_group=\"%s\" "
+        "old_offset_minutes=%d start=\"%s\" end=\"%s\".",
+        base.DepartureTimeOptimizationGroupId,
+        base.DepartureTimeOptimizationOffsetMinutes, base.Start, base.End);
+    base.PromoteDepartureTimeOptimizationCandidate();
+    routemapoverlay->SetConfiguration(base);
   }
 
   std::list<RouteMapOverlay*> oldOptimizationRoutes;
@@ -8150,11 +8182,14 @@ bool WeatherRouting::ComputeDepartureTimeOptimization(
   // raster without collapsing the candidates' distinct temporal searches.
   PrepareChartSafetyScoutEnvelopes(candidate_routes,
                                    _("departure optimisation scouts"));
+  if (weather_routing::chart_safety_host::PrewarmCancellationRequested())
+    return DepartureOptimizationStart::Aborted;
   for (std::vector<RouteMapOverlay*>::iterator route = candidate_routes.begin();
        route != candidate_routes.end(); ++route)
     Start(*route);
 
-  return true;
+  m_PreparingChartSafetyRoutes.erase(routemapoverlay);
+  return DepartureOptimizationStart::Started;
 }
 
 void WeatherRouting::StartCurrentRouteComputations() {
@@ -8165,10 +8200,11 @@ void WeatherRouting::StartCurrentRouteComputations() {
   for (auto it = currentroutemaps.begin(); it != currentroutemaps.end(); it++) {
     if (!RouteMapIsManaged(*it)) continue;
     RouteMapConfiguration configuration = (*it)->GetConfiguration();
-    if (ComputeDepartureTimeOptimization(*it)) {
+    const auto optimization = ComputeDepartureTimeOptimization(*it);
+    if (optimization == DepartureOptimizationStart::Started) {
       optimizationNominalStartTime = configuration.StartTime;
       showOptimizationResults = true;
-    } else {
+    } else if (optimization == DepartureOptimizationStart::NotRequested) {
       configuration.ChartSafetyPropagationFallbackTried = false;
       ApplyAuthoritativeChartSearchPolicy(configuration);
       configuration.chart_safety_missing_tile_retry_count = 0;

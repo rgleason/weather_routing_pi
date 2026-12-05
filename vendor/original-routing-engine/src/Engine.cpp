@@ -227,6 +227,47 @@ struct State {
   double fuel{};
   wr::Duration waitDuration{};
 };
+
+std::pair<double, double> localDelta(wr::GeoPoint a, wr::GeoPoint b) {
+  return {60 * wr::normalizeLongitude(b.longitude - a.longitude) *
+                 std::cos((a.latitude + b.latitude) * std::acos(-1.) / 360.),
+          60 * (b.latitude - a.latitude)};
+}
+
+double localDistance(wr::GeoPoint a, wr::GeoPoint b) {
+  const auto [x, y] = localDelta(a, b);
+  return std::hypot(x, y);
+}
+
+bool localCross(wr::GeoPoint a, wr::GeoPoint b, wr::GeoPoint c, wr::GeoPoint d) {
+  const auto det = [](wr::GeoPoint origin, wr::GeoPoint one, wr::GeoPoint two) {
+    const auto [x, y] = localDelta(origin, one);
+    const auto [u, v] = localDelta(origin, two);
+    return x * v - y * u;
+  };
+  return det(a, b, c) * det(a, b, d) < -1e-9 &&
+         det(c, d, a) * det(c, d, b) < -1e-9;
+}
+
+// Match the independent exported-track audit: strict intersections, two
+// non-adjacent segments, and at most 30 NM travelled between them.
+bool hasLocalCrossing(const std::vector<wr::RouteLeg>& legs) {
+  std::vector<wr::GeoPoint> points;
+  if (!legs.empty()) points.push_back(legs.front().start);
+  for (const auto& leg : legs)
+    if (localDistance(points.back(), leg.end) > .002) points.push_back(leg.end);
+  for (std::size_t i = 0; i + 3 < points.size(); ++i) {
+    double sailed = localDistance(points[i], points[i + 1]);
+    for (std::size_t j = i + 1; j + 1 < points.size(); ++j) {
+      sailed += localDistance(points[j], points[j + 1]);
+      if (sailed > 30.) break;
+      if (j > i + 1 && localCross(points[i], points[i + 1], points[j], points[j + 1]))
+        return true;
+    }
+  }
+  return false;
+}
+
 class Search {
 public:
   const wr::RoutingRequest& request;
@@ -257,10 +298,36 @@ public:
   };
   std::vector<BridgeCacheEntry> interimBridgeCache;
   unsigned interimBridgeCalls{}, interimBridgesThisCandidate{};
+  struct ReplayTarget {
+    wr::GeoPoint point;
+    wr::TimePoint time;
+    bool wait;
+  };
+  struct FailedEdge {
+    wr::GeoPoint from, to;
+    wr::TimePoint departure, plannedArrival;
+    unsigned profile;
+    bool operator==(const FailedEdge&) const = default;
+  };
+  struct FailedReplay {
+    FailedEdge edge;
+    State state;
+    wr::TimePoint proposedStart;
+    std::vector<wr::RouteLeg> prefix;
+    std::vector<ReplayTarget> tail;
+    double remaining;
+  };
+  std::vector<FailedEdge> observedFailures;
+  std::vector<FailedReplay> failedReplays;
+  bool checkedAlternateBranches{};
+  bool refineDeparture{};
+  unsigned reanchoredLayers{};
+  unsigned confirmedMotions{};
   original_routing::VisualizationSampler visualizationSampler;
   Search(const wr::RoutingRequest& r, const wr::RoutingEnvironment& e,
-         const Options& o)
-      : request(r), options(o), arena(r, o), preview(r), environment(e) {
+         const Options& o, bool refine = false)
+      : request(r), options(o), arena(r, o), preview(r), environment(e),
+        refineDeparture(refine) {
     if (e.grib)
       environment.grib = std::make_shared<GuardWeather>(
           e.grib, arena, result.diagnostics.weatherSamples);
@@ -813,10 +880,10 @@ public:
   // only if the complete prefix passes independent chronological replay.
   std::optional<std::vector<Motion>> interimBridge(
       const State& s, wr::GeoPoint target, wr::Duration allowance,
-      const std::vector<wr::RouteLeg>& prefix) {
-    if (!options.allowProfessionalInterimBridge || prefix.empty() ||
+      const std::vector<wr::RouteLeg>& prefix, bool recovery = false) {
+    if ((!options.allowProfessionalInterimBridge && !recovery) || prefix.empty() ||
         interimBridgesThisCandidate >= 4 ||
-        wr::distanceNm(s.point, target) > 30.0)
+        wr::distanceNm(s.point, target) > (recovery ? 60.0 : 30.0))
       return {};
     for (const auto& cached : interimBridgeCache) {
       if (cached.time != s.time || cached.profile != s.profile ||
@@ -864,8 +931,15 @@ public:
     bridge.destination = target;
     bridge.departure = s.time;
     bridge.progress = {};
+    if (recovery) {
+      bridge.preview = {};
+      bridge.partials.reset();
+      bridge.options.allowWaiting = false;
+      bridge.cancellation = request.cancellation.bounded(
+          std::chrono::steady_clock::now() + std::chrono::seconds{3}, {});
+    }
     bridge.options.timeStep =
-        std::min(bridge.options.timeStep, wr::Duration{3600});
+        std::min(bridge.options.timeStep, wr::Duration{recovery ? 900 : 3600});
     bridge.options.headingStepDegrees =
         std::min(bridge.options.headingStepDegrees, 5.0);
     bridge.options.routingEffortPercent = 100;
@@ -891,6 +965,15 @@ public:
         std::min<std::uint64_t>(bridge.limits.maximumRetainedStates, 50000);
     bridge.limits.maximumGraphLabels =
         std::min<std::uint64_t>(bridge.limits.maximumGraphLabels, 50000);
+    if (recovery) {
+      const auto workLeft = request.limits.maximumGeneratedStates -
+          result.diagnostics.generatedStates;
+      bridge.limits.maximumGeneratedStates = std::min<std::uint64_t>(workLeft, 25000);
+      if (bridge.limits.maximumGeneratedStates == 0) return rememberFailure();
+      bridge.limits.maximumForwardGeneratedStates = bridge.limits.maximumGeneratedStates;
+      bridge.limits.maximumFrontierRecoveryGeneratedStates = bridge.limits.maximumGeneratedStates;
+      bridge.limits.maximumGraphGeneratedStates = bridge.limits.maximumGeneratedStates;
+    }
     if (bridge.vessel.propulsion.maximumMotorTime) {
       if (s.motorTime >= *bridge.vessel.propulsion.maximumMotorTime)
         return rememberFailure();
@@ -902,6 +985,11 @@ public:
       *bridge.vessel.propulsion.maximumFuelLitres -= s.fuel;
     }
     const auto local = wr::RoutingEngine{}.route(bridge, environment);
+    if (recovery) {
+      result.diagnostics.generatedStates += std::min(
+          local.diagnostics.generatedStates, bridge.limits.maximumGeneratedStates);
+      result.diagnostics.landChecks += local.diagnostics.landChecks;
+    }
     const bool complete =
         local.status == wr::RoutingStatus::Complete ||
         local.status == wr::RoutingStatus::CompleteUsingReverseRecovery ||
@@ -973,9 +1061,10 @@ public:
       // does not, so do not cache a prefix-specific rejection.
       return {};
     }
-    if (result.diagnostics.stageStopReasons.size() < 8)
+    if (recovery || result.diagnostics.stageStopReasons.size() < 8)
       result.diagnostics.stageStopReasons.push_back(
-          "Professional Quick interim bridge: " +
+          std::string(recovery ? "Quick repaired a repeated prefix: "
+                               : "Professional Quick interim bridge: ") +
           std::to_string(prefix.size()) + " prior legs, " +
           std::to_string(local.legs.size()) + " bridge legs, " +
           std::to_string(local.metrics.elapsed.count()) + " seconds, solver=" +
@@ -984,6 +1073,38 @@ public:
     interimBridgeCache.push_back(std::move(cached));
     return interimBridgeCache.back().motions;
   }
+  void rememberFailure(const State& state, const std::vector<wr::RouteLeg>& prefix,
+                       const std::vector<Trace*>& chain, std::size_t node) {
+    if (!options.recoverRepeatedPrefix || prefix.empty() ||
+        node >= (refineDeparture ? 96U : 32U) ||
+        node >= chain.size() / 2 || chain.size() > 1024)
+      return;
+    const auto& failed = *chain[node];
+    const FailedEdge edge{state.point, failed.point, state.time, failed.time,
+                          state.profile};
+    const bool repeated = std::find(observedFailures.begin(), observedFailures.end(), edge) !=
+                          observedFailures.end();
+    if (!repeated) {
+      if (observedFailures.size() < options.maximumValidatedCandidates)
+        observedFailures.push_back(edge);
+      return;
+    }
+    const double remaining = wr::distanceNm(chain.back()->point, request.destination);
+    auto slot = std::find_if(failedReplays.begin(), failedReplays.end(),
+                             [&](const auto& saved) { return saved.edge == edge; });
+    if (slot != failedReplays.end() && slot->remaining <= remaining) return;
+    if (slot == failedReplays.end() && failedReplays.size() == 4) return;
+    FailedReplay retry{edge, state, failed.parent->time, prefix, {}, remaining};
+    retry.tail.reserve(chain.size() - node);
+    for (std::size_t i = node; i < chain.size(); ++i)
+      retry.tail.push_back({chain[i]->point, chain[i]->time, chain[i]->stationaryWait});
+    if (slot == failedReplays.end()) failedReplays.push_back(std::move(retry));
+    else *slot = std::move(retry);
+  }
+
+  // The contour supplies a geographic target, while Meridian-style lazy
+  // ordering decides which short motions to integrate. Distinct initial
+  // headings get turns independently, even when one heading ranks best.
   bool candidate(Trace* end) {
     if (candidatesTried >= options.maximumValidatedCandidates) return false;
     ++candidatesTried;
@@ -1009,6 +1130,13 @@ public:
                           result.diagnostics.landChecks,
                           result.diagnostics.closestApproachNm, 100});
       const auto hint = (p->time - p->parent->time).count();
+      if (p->refinedDeparture && !p->stationaryWait) {
+        auto leg = motion(s, p->heading, wr::Duration{hint}, p->profile, true);
+        if (!leg || wr::distanceNm(leg->leg.end, p->point) > 0.002) return false;
+        legs.push_back(leg->leg);
+        s = after(*leg);
+        continue;
+      }
       if (p->stationaryWait) {
         auto waiting = wait(s, wr::Duration{hint});
         if (!waiting) return false;
@@ -1052,6 +1180,7 @@ public:
         }
       }
       if (!repaired) {
+        rememberFailure(s, legs, chain, node);
         if (result.diagnostics.stageStopReasons.size() < 8)
           result.diagnostics.stageStopReasons.push_back(
               "prefix repair failed at leg " + std::to_string(legs.size()));
@@ -1062,6 +1191,10 @@ public:
         s = after(m);
       }
     }
+    return finishCandidate(s, std::move(legs));
+  }
+
+  bool finishCandidate(const State& s, std::vector<wr::RouteLeg> legs) {
     auto terminal =
         connect(s, request.destination, 0,
                 std::max(request.options.timeStep * 2, wr::Duration(1800)));
@@ -1072,6 +1205,11 @@ public:
       return false;
     }
     for (auto& m : *terminal) legs.push_back(m.leg);
+    if (options.rejectLocalCrossings && hasLocalCrossing(legs)) {
+      if (result.diagnostics.stageStopReasons.size() < 16)
+        result.diagnostics.stageStopReasons.push_back("Rejected a local crossing before final replay");
+      return false;
+    }
     arena.checkpoint();
     auto validation = wr::RouteValidator{}.validate(request, environment,
                                                     *environment.performance,
@@ -1144,11 +1282,77 @@ public:
     result.diagnostics.completedEffortPercent = 100;
     result.diagnostics.cumulativeGeneratedStates =
         result.diagnostics.generatedStates;
-    result.message =
-        "Original contour route with explicit arrival and independent "
-        "chronological validation";
+    if (options.reanchorContours) {
+      result.searchVariant = "vquick-confirmed-contour";
+      result.message = "Quick re-anchored contour with independently validated arrival";
+      result.diagnostics.stageStopReasons.push_back(
+          "Quick confirmed " + std::to_string(confirmedMotions) + " motions across " +
+          std::to_string(reanchoredLayers) + " re-anchored contour layers");
+    } else {
+      result.message = "Original contour route with explicit arrival and independent chronological validation";
+    }
     return true;
   }
+  bool recoverPrefixes() {
+    if (failedReplays.empty() || request.cancellation.cancelled()) return false;
+    arena.deadline = std::min(arena.deadline, std::chrono::steady_clock::now() +
+                                           std::chrono::seconds{25});
+    std::stable_sort(failedReplays.begin(), failedReplays.end(),
+                     [](const auto& a, const auto& b) { return a.remaining < b.remaining; });
+    for (const auto& retry : failedReplays) {
+      if (!wr::RouteValidator{}.validatePrefix(request, environment,
+            *environment.performance, retry.prefix).passed)
+        continue;
+      result.diagnostics.stageStopReasons.push_back(
+          "Quick retry at repeated prefix after " + std::to_string(retry.prefix.size()) +
+          " legs, first gap " + std::to_string(wr::distanceNm(retry.state.point,
+                                                             retry.tail.front().point)) + " NM");
+      // Start from the last independently replayed leg. Rejoin a nearby
+      // later contour vertex if the failed vertex cannot be reached exactly.
+      for (std::size_t start = 0; start < std::min<std::size_t>(4, retry.tail.size()); ++start) {
+        if (retry.tail[start].wait || interimBridgeCalls >= 8) break;
+        State state = retry.state;
+        auto legs = retry.prefix;
+        auto proposed = retry.proposedStart;
+        bool connected = true;
+        interimBridgesThisCandidate = 0;
+        for (std::size_t i = start; i < retry.tail.size(); ++i) {
+          const auto& point = retry.tail[i];
+          const auto hint = (point.time - proposed).count();
+          proposed = point.time;
+          if (point.wait) {
+            auto waiting = wait(state, wr::Duration{hint});
+            if (!waiting) { connected = false; break; }
+            legs.push_back(waiting->leg);
+            state = after(*waiting);
+            continue;
+          }
+          const wr::Duration allowance{
+              std::max<std::int64_t>(1800, hint * 2 + 1200)};
+          auto repaired = connect(state, point.point, hint, allowance);
+          if (!repaired)
+            repaired = interimBridge(state, point.point, allowance, legs, true);
+          if (!repaired) {
+            result.diagnostics.stageStopReasons.push_back(
+                "Quick retry could not reconnect after " + std::to_string(legs.size()) + " legs");
+            connected = false;
+            break;
+          }
+          for (const auto& motion : *repaired) {
+            legs.push_back(motion.leg);
+            state = after(motion);
+          }
+        }
+        if (connected && finishCandidate(state, std::move(legs))) {
+          result.message = "Quick route with bounded prefix repair and independent chronological validation";
+          result.searchVariant = "quick-repeated-prefix-repair";
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   wr::PartialRouteTrace freezePartial(const Trace* end) const {
     struct Waypoint { wr::GeoPoint point; wr::TimePoint time; bool wait; };
     std::vector<Waypoint> points;
@@ -1225,9 +1429,36 @@ public:
       if (candidatesTried >= options.maximumValidatedCandidates) break;
       if (candidate(nearest[n].second)) return true;
     }
+    if (!failedReplays.empty() && !checkedAlternateBranches && nearest.size() > 8) {
+      checkedAlternateBranches = true;
+      const auto failed = failedReplays.front().edge;
+      std::vector<wr::GeoPoint> triedBranches{failed.to};
+      for (std::size_t n = 8; n < nearest.size() && triedBranches.size() < 5; ++n) {
+        arena.checkpoint();
+        if (candidatesTried >= options.maximumValidatedCandidates) break;
+        auto* branch = nearest[n].second;
+        while (branch->parent && branch->time > failed.plannedArrival)
+          branch = branch->parent;
+        if (std::any_of(triedBranches.begin(), triedBranches.end(), [&](const auto& point) {
+              return wr::distanceNm(point, branch->point) < 1.0;
+            })) continue;
+        triedBranches.push_back(branch->point);
+        if (candidate(nearest[n].second)) {
+          result.diagnostics.stageStopReasons.push_back(
+              "Quick validated an arrival through a different early branch");
+          result.searchVariant = "quick-alternate-early-branch";
+          return true;
+        }
+      }
+      result.diagnostics.stageStopReasons.push_back(
+          "Quick alternate early branches tested: " +
+          std::to_string(triedBranches.size() - 1) + " from " +
+          std::to_string(nearest.size()) + " arrival candidates");
+    }
     return false;
   }
-  bool propagate(Position* p, IsoRouteList& output, wr::Duration dt) {
+  bool propagate(Position* p, IsoRouteList& output, wr::Duration dt,
+                 bool refine = false) {
     if (p->propagated) return false;
     p->propagated = true;
     const auto s = state(p->trace);
@@ -1269,7 +1500,7 @@ public:
         throw Stop{wr::RoutingStatus::ResourceLimitReached,
                    "generated state limit"};
       ++result.diagnostics.generatedStates;
-      auto m = motion(s, h, dt, *id, false, true, &*e);
+      auto m = motion(s, h, dt, *id, refine, true, &*e);
       if (!m) {
         ++result.diagnostics.constraintRejections;
         continue;
@@ -1286,6 +1517,7 @@ public:
       trace->motorTime = m->motorTime;
       trace->fuel = m->fuel;
       trace->hasMotion = true;
+      trace->refinedDeparture = refine;
       trace->waitDuration = m->waitDuration;
       auto q = new Position(arena, m->leg.end.latitude,
                             longitude(m->leg.end.longitude), trace);
@@ -1301,7 +1533,7 @@ public:
       }
       ++count;
     }
-    if (count < 3) {
+    if (count < ((refine || options.reanchorContours) ? 1U : 3U)) {
       if (points) DeletePoints(points);
       // A calm or unsupported polar speed must not erase the temporal
       // frontier. Retain a bounded, independently validated stationary wait
@@ -1331,6 +1563,223 @@ public:
     output.push_back(new IsoRoute(points->BuildSkipList()));
     return true;
   }
+
+  // At equal times, preserve the best admissible short-step branch in each
+  // departure sector. These traces carry actual motions through the merge
+  // handoff, so replay need not hit an Euler waypoint in the departure area.
+  bool seedRefinedDeparture(IsoRouteList& front) {
+    constexpr unsigned sectors = 24;
+    const auto bearing = wr::initialBearingDegrees(request.start, request.destination);
+    const auto step = std::min(request.options.timeStep, wr::Duration{1800});
+    const auto horizon = std::min(wr::Duration{12 * 3600},
+                                  request.limits.maximumRouteDuration);
+    unsigned steps = 0;
+    unsigned preserved = 0;
+    for (auto elapsed = wr::Duration{}; elapsed < horizon && steps < 48; ++steps) {
+      arena.checkpoint();
+      const auto dt = std::min({step, horizon - elapsed,
+                               wr::Duration{elapsed < std::chrono::hours{2} ? 900 : 1800}});
+      IsoRouteList grown;
+      for (auto* seed : front) {
+        propagate(seed->skippoints->point, grown, dt, true);
+        delete seed;
+      }
+      front.clear();
+      if (grown.empty()) break;
+      if (arrivals(grown)) return true;
+
+      std::array<Trace*, sectors> best{};
+      std::array<double, sectors> score{};
+      Trace* guideBest = nullptr;
+      double guideScore = std::numeric_limits<double>::infinity();
+      for (auto* route : grown) {
+        auto* first = route->skippoints->point;
+        auto* point = first;
+        do {
+          arena.checkpoint();
+          const auto where = point->trace->point;
+          const double angle = wr::normalizeHeading(
+              wr::initialBearingDegrees(request.start, where) - bearing + 7.5);
+          const auto sector = std::min(sectors - 1, static_cast<unsigned>(angle / 15.0));
+          const double progress = wr::distanceNm(request.start, where);
+          if (!best[sector] || progress > score[sector]) {
+            best[sector] = point->trace;
+            score[sector] = progress;
+          }
+          if (options.departureRemaining) {
+            const double guided = options.departureRemaining(where);
+            if (guided < guideScore) {
+              guideBest = point->trace;
+              guideScore = guided;
+            }
+          }
+          point = point->next;
+        } while (point != first);
+      }
+      const auto retain = [&](Trace* trace) {
+        auto* point = new Position(arena, trace->point.latitude,
+                                   longitude(trace->point.longitude), trace);
+        point->next = point->prev = point;
+        front.push_back(new IsoRoute(point->BuildSkipList()));
+      };
+      for (auto* trace : best) if (trace) retain(trace);
+      if (guideBest && std::find(best.begin(), best.end(), guideBest) == best.end())
+        retain(guideBest);
+      for (auto* route : grown) delete route;
+      elapsed += dt;
+      preserved = static_cast<unsigned>(front.size());
+      if (request.progress && (steps % 4 == 0)) {
+        request.progress({wr::RoutingProgressStage::ForwardIsochrone, 1, 1,
+                          result.diagnostics.generatedStates, arena.traces.count,
+                          result.diagnostics.landChecks,
+                          result.diagnostics.closestApproachNm, 100,
+                          request.departure + elapsed});
+      }
+    }
+    result.diagnostics.stageStopReasons.push_back(
+        "Quick refined departure retained " + std::to_string(preserved) +
+        " branches after " + std::to_string(steps) + " short steps");
+    return false;
+  }
+
+  bool crossesRecentTrack(const Trace* before, wr::GeoPoint end) const {
+    double sailed = localDistance(before->point, end);
+    auto* last = before;
+    bool adjacent = true;
+    for (auto* prior = before->parent; prior; prior = prior->parent) {
+      const double leg = localDistance(prior->point, last->point);
+      if (leg <= .002) continue;
+      sailed += leg;
+      if (sailed > 30.) break;
+      if (!adjacent && localCross(prior->point, last->point, before->point, end)) return true;
+      adjacent = false;
+      last = prior;
+    }
+    return false;
+  }
+
+  Trace* confirmSlice(Trace* previous, double proposedHeading, wr::Duration slice) {
+    const auto at = state(previous);
+    const auto sample = weather(at.point, at.time);
+    if (!sample) return nullptr;
+    for (const double offset : {0., -7.5, 7.5, -15., 15.}) {
+      const double heading = wr::normalizeHeading(proposedHeading + offset);
+      const auto profile = select(at, heading, *sample);
+      if (!profile) continue;
+      const auto exact = motion(at, heading, slice, *profile, true, true, &*sample);
+      if (!exact || crossesRecentTrack(previous, exact->leg.end)) continue;
+      auto* child = new Trace(arena, previous, exact->leg.end, exact->leg.endTime);
+      child->heading = exact->leg.headingDegrees;
+      child->angle = exact->angle;
+      child->profile = exact->profile;
+      child->tack = exact->leg.tackTransition;
+      child->gybe = exact->leg.gybeTransition;
+      child->modeDuration = exact->modeDuration;
+      child->motorTime = exact->motorTime;
+      child->fuel = exact->fuel;
+      child->hasMotion = true;
+      child->refinedDeparture = true;
+      child->waitDuration = exact->waitDuration;
+      return child;
+    }
+    return nullptr;
+  }
+
+  // Select candidates from the geometric contour, then advance the shortlist
+  // together to reuse the same forecast frames across independent branches.
+  void reanchorFront(IsoRouteList& front) {
+    struct Ranked { Trace* trace; double remaining; unsigned sector; };
+    struct Branch { Trace* proposal; Trace* checked; };
+    std::vector<Ranked> choices;
+    const double passageBearing = wr::initialBearingDegrees(request.start, request.destination);
+    for (const auto* route : front) {
+      const auto* first = route->skippoints->point;
+      auto* point = first;
+      do {
+        arena.checkpoint();
+        auto* source = point->trace;
+        if (source && !point->propagated && source->parent) {
+          const double direct = wr::distanceNm(source->point, request.destination);
+          const double fromStart = wr::distanceNm(request.start, source->point);
+          double remaining = options.departureRemaining && fromStart < 35.
+              ? options.departureRemaining(source->point)
+              : options.arrivalRemaining ? options.arrivalRemaining(source->point) : direct;
+          const auto direction = options.arrivalRemaining && direct < 150.
+              ? wr::initialBearingDegrees(request.destination, source->point) : source->heading;
+          unsigned sector = static_cast<unsigned>(wr::normalizeHeading(direction) / 30.) % 12;
+          if (options.forecastAdjustment && direct > 170. && fromStart > 45.) {
+            remaining += options.forecastAdjustment(source->point, source->time);
+            const double bearing = wr::initialBearingDegrees(request.start, source->point);
+            const double across = fromStart * std::sin(
+                wr::angularDifferenceDegrees(passageBearing, bearing) * std::acos(-1.) / 180.);
+            sector = static_cast<unsigned>(std::clamp(12. + std::floor(across / 45.), 0., 23.));
+          }
+          choices.push_back({source, remaining, sector});
+        }
+        point = point->next;
+      } while (point != first);
+    }
+    std::stable_sort(choices.begin(), choices.end(), [](const auto& a, const auto& b) {
+      return a.remaining < b.remaining;
+    });
+    std::vector<Branch> shortlist;
+    std::array<unsigned, 24> sectors{};
+    constexpr unsigned maxBranches = 16;
+    constexpr unsigned maxShortlist = 24;
+    for (unsigned pass = 0; pass < 3 && shortlist.size() < maxShortlist; ++pass) {
+      for (const auto& choice : choices) {
+        if (shortlist.size() >= maxShortlist) break;
+        if (pass < 2 && sectors[choice.sector] > pass) continue;
+        if (std::any_of(shortlist.begin(), shortlist.end(), [&](const auto& branch) {
+              const auto* old = branch.proposal;
+              return old == choice.trace || (old->profile == choice.trace->profile &&
+                     wr::distanceNm(old->point, choice.trace->point) < .25 &&
+                     std::abs(wr::angularDifferenceDegrees(old->heading, choice.trace->heading)) < 12.);
+            })) continue;
+        auto* checked = choice.trace->stationaryWait ? choice.trace : choice.trace->parent;
+        checked->retain();
+        shortlist.push_back({choice.trace, checked});
+        ++sectors[choice.sector];
+      }
+    }
+    for (bool advancing = true; advancing;) {
+      advancing = false;
+      for (auto& branch : shortlist) {
+        if (!branch.checked || branch.checked->time >= branch.proposal->time) continue;
+        arena.checkpoint();
+        const auto slice = std::min(wr::Duration{900}, branch.proposal->time - branch.checked->time);
+        auto* next = confirmSlice(branch.checked, branch.proposal->heading, slice);
+        branch.checked->release();
+        branch.checked = next;
+        advancing |= next && next->time < branch.proposal->time;
+      }
+    }
+    std::vector<Trace*> accepted;
+    for (const auto& branch : shortlist) {
+      if (!branch.checked) continue;
+      auto* trace = branch.checked;
+      if (accepted.size() == maxBranches || std::any_of(accepted.begin(), accepted.end(),
+          [&](const auto* other) {
+            return trace->profile == other->profile && wr::distanceNm(trace->point, other->point) < .25 &&
+                   std::abs(wr::angularDifferenceDegrees(trace->heading, other->heading)) < 12.;
+          })) {
+        trace->release();
+        continue;
+      }
+      accepted.push_back(trace);
+    }
+    for (auto* route : front) delete route;
+    front.clear();
+    for (auto* trace : accepted) {
+      auto* point = new Position(arena, trace->point.latitude, longitude(trace->point.longitude), trace);
+      trace->release();
+      point->next = point->prev = point;
+      front.push_back(new IsoRoute(point->BuildSkipList()));
+    }
+    confirmedMotions += static_cast<unsigned>(accepted.size());
+    ++reanchoredLayers;
+  }
+
   void merge(IsoRouteList& merged, IsoRouteList& input) {
     IsoRouteList unmerged;
     while (!input.empty()) {
@@ -1445,10 +1894,13 @@ public:
     point->next = point->prev = point;
     IsoRouteList front;
     front.push_back(new IsoRoute(point->BuildSkipList()));
+    if (refineDeparture && seedRefinedDeparture(front)) return result;
     const auto maxLayers = std::min<std::int64_t>(
         10000, request.limits.maximumRouteDuration.count() / 60 + 1);
     for (std::int64_t layer = 0; layer < maxLayers && !front.empty(); ++layer) {
-      if (arrivals(front)) return result;
+      if (arrivals(front)) {
+        return result;
+      }
       if (candidatesTried >= options.maximumValidatedCandidates)
         throw Stop{wr::RoutingStatus::ResourceLimitReached,
                    "candidate validation allowance reached"};
@@ -1496,6 +1948,7 @@ public:
       if (grown.empty()) break;
       merge(front, grown);
       for (auto route : front) route->ReduceClosePoints();
+      if (options.reanchorContours) reanchorFront(front);
       captureFront(front);
       preview.publish([&] {
         wr::RoutingPreview view;
@@ -1541,6 +1994,10 @@ public:
       result.status = wr::RoutingStatus::ResourceLimitReached;
       result.message = "candidate validation allowance reached";
     }
+    if (options.reanchorContours)
+      result.diagnostics.stageStopReasons.push_back(
+          "Quick confirmed " + std::to_string(confirmedMotions) + " motions across " +
+          std::to_string(reanchoredLayers) + " re-anchored contour layers");
     return result;
   }
 };
@@ -1550,7 +2007,7 @@ namespace original_routing {
 namespace {
 wr::RoutingResult runSearch(const wr::RoutingRequest& request,
                             const wr::RoutingEnvironment& environment,
-                            const Options& options) {
+                            const Options& options, bool refineDeparture = false) {
   wr::RoutingResult invalid;
   std::unique_ptr<detail::Search> search;
   try {
@@ -1628,10 +2085,34 @@ wr::RoutingResult runSearch(const wr::RoutingRequest& request,
           "Original supports deterministic fastest-route objectives only";
       return invalid;
     }
-    search = std::make_unique<detail::Search>(request, environment, options);
-    return search->run();
+    search = std::make_unique<detail::Search>(request, environment, options,
+                                              refineDeparture);
+    try {
+      auto result = search->run();
+      if (result.status != wr::RoutingStatus::Complete && options.recoverRepeatedPrefix &&
+          !request.cancellation.cancelled() && search->recoverPrefixes())
+        return std::move(search->result);
+      return result;
+    } catch (const detail::Stop& stop) {
+      // The original contour guard still stops geometry processing. Replaying
+      // a copied candidate needs neither the aborted contour nor its storage.
+      const std::string_view reason = stop.reason;
+      if (options.recoverRepeatedPrefix && !request.cancellation.cancelled() &&
+          (reason == "contour nesting limit" ||
+           reason == "candidate validation allowance reached" ||
+           (refineDeparture && reason == "retained lineage limit"))) {
+        try {
+          if (search->recoverPrefixes()) return std::move(search->result);
+        } catch (const detail::Stop&) {
+          // Preserve the original failure if the bounded retry also stops.
+        }
+      }
+      throw;
+    }
   } catch (const detail::Stop& stop) {
-    if (search) invalid = std::move(search->result);
+    if (search) {
+      invalid = std::move(search->result);
+    }
     invalid.status = stop.status;
     invalid.message = stop.reason;
   } catch (const std::bad_alloc&) {
@@ -1650,9 +2131,62 @@ wr::RoutingResult runSearch(const wr::RoutingRequest& request,
 }
 }  // namespace
 
+wr::RoutingResult Engine::refineDeparture(const wr::RoutingRequest& request,
+    const wr::RoutingEnvironment& environment, const Options& options,
+    wr::RoutingResult incumbent) const {
+    const auto used = incumbent.diagnostics.generatedStates;
+    const auto& reasons = incumbent.diagnostics.stageStopReasons;
+    const bool repeated = std::count_if(reasons.begin(), reasons.end(), [](const auto& text) {
+      return text.starts_with("prefix repair failed at leg ");
+    }) >= 2 || std::any_of(reasons.begin(), reasons.end(), [](const auto& text) {
+      return text.starts_with("Quick retry at repeated prefix");
+    });
+    if (incumbent.validation.passed || request.cancellation.cancelled() || !repeated ||
+        used >= request.limits.maximumGeneratedStates ||
+        wr::distanceNm(request.start, request.destination) < 60.0)
+      return incumbent;
+
+    auto trial = request;
+    trial.limits.maximumGeneratedStates -= used;
+    trial.partials.reset();
+    auto bounded = options;
+    bounded.maximumRuntime = std::min(bounded.maximumRuntime,
+                                      std::chrono::milliseconds{210000});
+    auto retry = runSearch(trial, environment, bounded, true);
+    const bool complete = retry.status == wr::RoutingStatus::Complete &&
+                          retry.validation.passed && !retry.legs.empty();
+    if (complete) {
+      if (!options.reanchorContours)
+        retry.searchVariant = "quick-refined-diverse-departure";
+      retry.diagnostics.stageStopReasons.push_back(
+          "Quick delivered a validated arrival after refining the departure branches");
+    } else {
+      incumbent.diagnostics.stageStopReasons.push_back(
+          "Quick refined departure ended " + wr::toString(retry.status) + ": " + retry.message);
+      for (const auto& reason : retry.diagnostics.stageStopReasons)
+        incumbent.diagnostics.stageStopReasons.push_back("Refined departure: " + reason);
+    }
+    auto& selected = complete ? retry : incumbent;
+    const auto& other = complete ? incumbent : retry;
+    selected.diagnostics.generatedStates += other.diagnostics.generatedStates;
+    selected.diagnostics.weatherSamples += other.diagnostics.weatherSamples;
+    selected.diagnostics.landChecks += other.diagnostics.landChecks;
+    selected.diagnostics.validationSamples += other.diagnostics.validationSamples;
+    selected.diagnostics.retainedStates = std::max(selected.diagnostics.retainedStates,
+                                                  other.diagnostics.retainedStates);
+    return std::move(selected);
+}
+
 wr::RoutingResult Engine::route(const wr::RoutingRequest& request,
                                 const wr::RoutingEnvironment& environment,
                                 const Options& options) const {
+  if (options.retryDiverseDeparture) {
+    auto original = options;
+    original.retryDiverseDeparture = false;
+    original.reanchorContours = false;
+    auto incumbent = route(request, environment, original);
+    return refineDeparture(request, environment, options, std::move(incumbent));
+  }
   if (!options.optimizeTacking) return runSearch(request, environment, options);
 
   auto ordinary = options;

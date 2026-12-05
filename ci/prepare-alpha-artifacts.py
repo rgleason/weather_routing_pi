@@ -52,7 +52,7 @@ PROFILES = {
                             "https://github.com/rgleason/weather_routing_pi"},
     },
 }
-SUMMARY = "Nine routing methods, including Corridor and opt-in Cowboy."
+SUMMARY = "Ten routing methods, including Wayfinder and opt-in Cowboy."
 CORRIDOR_SUMMARY = "Eight routing methods, including Meridian and Corridor."
 MERIDIAN_SUMMARY = "Six routing methods plus Meridian and diagnostics."
 MULTI_POLAR_SUMMARY = "Weather routing with six engines and a clear multi-polar boat editor."

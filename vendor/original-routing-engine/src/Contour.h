@@ -83,6 +83,7 @@ struct Trace {
   unsigned profile{};
   bool tack{}, gybe{}, modeChange{};
   bool stationaryWait{}, hasMotion{};
+  bool refinedDeparture{};
   wr::Duration waitDuration{};
   Trace(Arena&, Trace*, wr::GeoPoint, wr::TimePoint);
   ~Trace();

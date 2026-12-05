@@ -12,8 +12,8 @@
 #include "supercpn/weather_routing/Engine.h"
 
 namespace weather_routing::native {
-enum class SequenceEngine { Original, Quick2, Quick, Alternative, Main, Atlas, Meridian, Corridor, Cowboy };
-inline RoutingEngine SequenceRoutingEngine(SequenceEngine engine) {
+enum class SequenceEngine { Original, Quick2, Quick, Alternative, Main, Atlas, Meridian, Corridor, Cowboy, Wayfinder };
+inline constexpr RoutingEngine SequenceRoutingEngine(SequenceEngine engine) {
   switch (engine) {
     case SequenceEngine::Original: return RoutingEngine::Original;
     case SequenceEngine::Quick2: return RoutingEngine::Quick2;
@@ -24,6 +24,7 @@ inline RoutingEngine SequenceRoutingEngine(SequenceEngine engine) {
     case SequenceEngine::Meridian: return RoutingEngine::Meridian;
     case SequenceEngine::Corridor: return RoutingEngine::Corridor;
     case SequenceEngine::Cowboy: return RoutingEngine::Cowboy;
+    case SequenceEngine::Wayfinder: return RoutingEngine::Wayfinder;
   }
   return RoutingEngine::Unsupported;
 }
@@ -47,6 +48,8 @@ inline const char* SequenceEngineId(SequenceEngine engine) {
       return "corridor";
     case SequenceEngine::Cowboy:
       return "cowboy";
+    case SequenceEngine::Wayfinder:
+      return "wayfinder";
   }
   return "";
 }
@@ -70,6 +73,8 @@ inline const char* SequenceEngineTitle(SequenceEngine engine) {
       return "Corridor";
     case SequenceEngine::Cowboy:
       return "Cowboy";
+    case SequenceEngine::Wayfinder:
+      return "Wayfinder";
   }
   return "";
 }
@@ -95,10 +100,21 @@ inline bool AcceptedRoute(
          route.legs.back().endTime > route.legs.front().startTime;
 }
 
-inline constexpr std::array kMethodOrder{
-    SequenceEngine::Original, SequenceEngine::Quick2, SequenceEngine::Atlas,
-    SequenceEngine::Meridian, SequenceEngine::Quick, SequenceEngine::Corridor,
-    SequenceEngine::Alternative, SequenceEngine::Main, SequenceEngine::Cowboy};
+inline constexpr auto kMethodOrder = [] {
+  constexpr std::array methods{
+      SequenceEngine::Original, SequenceEngine::Quick2, SequenceEngine::Quick,
+      SequenceEngine::Alternative, SequenceEngine::Main, SequenceEngine::Atlas,
+      SequenceEngine::Meridian, SequenceEngine::Corridor, SequenceEngine::Cowboy,
+      SequenceEngine::Wayfinder};
+  std::array<SequenceEngine, kRoutingEngineOrder.size()> ordered{};
+  for (std::size_t i = 0; i < ordered.size(); ++i) {
+    const auto method = std::find_if(methods.begin(), methods.end(), [i](auto candidate) {
+      return SequenceRoutingEngine(candidate) == kRoutingEngineOrder[i];
+    });
+    ordered[i] = *method;
+  }
+  return ordered;
+}();
 
 // Run serially inside the existing routing worker; no additional worker or
 // host-service concurrency. Equal ETAs keep the earlier engine
