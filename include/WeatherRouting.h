@@ -399,7 +399,6 @@ public:
   std::list<RouteMapOverlay*> m_DepartureOptimizationRoutes;
 
   void GenerateBatch();
-  bool ComputeDepartureTimeOptimization(RouteMapOverlay* routemapoverlay);
   void ShowDepartureTimeOptimizationResults(
       const std::list<RouteMapOverlay*>& routemapoverlays,
       const wxDateTime& nominalStartTime);
@@ -771,12 +770,16 @@ private:
   void ShowRoutingDepartureAdvisory(const wxString& text);
   void RefreshRoutingProgressTiming();
   void PaintRoutingProgressNow();
+  enum class DepartureOptimizationStart { NotRequested, Aborted, Started };
+  DepartureOptimizationStart ComputeDepartureTimeOptimization(
+      RouteMapOverlay* routemapoverlay);
   void RecordChartSafetyPreparationFailure(RouteMapOverlay* route,
                                            const wxString& reason);
   std::map<wxString, bool> m_EndpointPreflightDecisions;
   bool ValidateRoutingEndpoints(RouteMapOverlay* route,
                                 const RouteMapConfiguration& configuration,
-                                bool useChartSafety, bool enforceChartSafety);
+                                bool useChartSafety, bool enforceChartSafety,
+                                int departureCount = 0);
   bool ValidateChartSafetyEndpoints(RouteMapOverlay* route,
                                     const RouteMapConfiguration& configuration,
                                     bool useChartSafety,
