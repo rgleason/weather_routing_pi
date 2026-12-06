@@ -34,8 +34,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <type_traits>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 #ifdef __OCPN__ANDROID__
 #include <QCoreApplication>
 #include <QEvent>
@@ -52,6 +58,7 @@
 #include "RouteSafetyDialog.h"
 #include "WeatherRouting.h"
 #include "WeatherDataProvider.h"
+#include "ReadOnlyGribForecast.h"
 #include "weather_routing_pi.h"
 
 static_assert(API_VERSION_MINOR == WEATHER_ROUTING_API_HEADER_MINOR,
@@ -65,6 +72,25 @@ Json::Value g_ReceivedJSONMsg;
 wxString g_ReceivedMessage;
 
 namespace {
+
+std::shared_ptr<void> PinGribProvider(const void* anchor) {
+  if (!anchor) return {};
+#ifdef _WIN32
+  HMODULE provider = nullptr;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                         reinterpret_cast<LPCWSTR>(anchor), &provider))
+    return {};
+  return {provider, [](void* module) { FreeLibrary(static_cast<HMODULE>(module)); }};
+#elif defined(RTLD_NOLOAD)
+  Dl_info info{};
+  if (!dladdr(anchor, &info) || !info.dli_fname) return {};
+  auto* provider = dlopen(info.dli_fname, RTLD_NOLOAD | RTLD_NOW);
+  if (!provider) return {};
+  return {provider, [](void* module) { dlclose(module); }};
+#else
+  return {};
+#endif
+}
 
 long long SteadyMilliseconds() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -468,6 +494,53 @@ void weather_routing_pi::SetPluginMessage(wxString& message_id,
         //            m_pWeather_Routing->m_ConfigurationDialog.m_cbUseGrib->Enable();
         RequestRefresh(m_parent_window);
       }
+    }
+  } else if (message_id == "WR_READ_ONLY_GRIB_REPLY") {
+    Json::Value reply;
+    Json::Reader reader;
+    if (!m_pWeather_Routing || !reader.parse(message_body.ToStdString(), reply) ||
+        !reply["RequestToken"].isString() ||
+        !reply["Version"].isInt() || reply["Version"].asInt() != kReadOnlyGribForecastVersion)
+      return;
+    const auto token = wxString::FromUTF8(reply["RequestToken"].asCString());
+    if (!m_pWeather_Routing->ExpectsReadOnlyGribReply(token) ||
+        !reply["SetSize"].isInt() || reply["SetSize"].asInt() != sizeof(GribRecordSet) ||
+        !reply["GridSize"].isInt() || reply["GridSize"].asInt() != sizeof(GribRecord) ||
+        !reply["Fields"].isInt() || reply["Fields"].asInt() != Idx_COUNT ||
+        !reply["Count"].isInt() || reply["Count"].asInt() <= 0 ||
+        !reply["LeaseSize"].isInt() ||
+        reply["LeaseSize"].asInt() != sizeof(ReadOnlyGribForecastLeaseV1) ||
+        !reply["Lease"].isString() || !reply["Records"].isString() ||
+        !reply["DecodedBytes"].isString())
+      return;
+
+    void* descriptor = nullptr;
+    void* rows = nullptr;
+    unsigned long long provider_bytes = 0;
+    if (sscanf(reply["Lease"].asCString(), "%p", &descriptor) != 1 || !descriptor ||
+        sscanf(reply["Records"].asCString(), "%p", &rows) != 1 || !rows ||
+        !wxString::FromUTF8(reply["DecodedBytes"].asCString()).ToULongLong(&provider_bytes) ||
+        provider_bytes > std::numeric_limits<std::size_t>::max())
+      return;
+
+    const auto& lease = *static_cast<const ReadOnlyGribForecastLeaseV1*>(descriptor);
+    if (!lease.context || !lease.retain || !lease.release) return;
+    try {
+      auto module = PinGribProvider(lease.module_anchor);
+      if (!module) return;
+      auto* handle = lease.retain(lease.context);
+      if (!handle) return;
+      // Destroy the provider's owner before releasing the module reference.
+      std::shared_ptr<const void> lifetime(handle,
+          [module = std::move(module), release = lease.release](void* owner) {
+            release(owner);
+            (void)module;
+          });
+      m_pWeather_Routing->HandleReadOnlyGribForecast(token,
+          static_cast<const GribRecordSet* const*>(rows), reply["Count"].asInt(),
+          static_cast<std::size_t>(provider_bytes), std::move(lifetime));
+    } catch (const std::bad_alloc&) {
+      // The timeline service is still available for this batch.
     }
   } else if (message_id == _T("GRIB_TIMELINE_RECORD")) {
     Json::Reader r;

@@ -53,6 +53,15 @@ public:
   // of the first caller as long as another worker still needs the frame.
   std::optional<Request> TakePendingRequest(bool allowPrefetch = false);
   void WakeHost();
+  // Acquire a snapshot on the UI thread before starting the batch's workers.
+  bool ImportSource(const GribRecordSet* const* records, std::size_t count,
+                    std::shared_ptr<const void> lease, int allowance_mib,
+                    std::size_t provider_bytes);
+  std::size_t SourceViewLimitBytes() const { return source_view_limit_bytes_; }
+  std::uint64_t LocalBuildMicroseconds() const {
+    return local_build_microseconds_.load(std::memory_order_relaxed);
+  }
+  std::size_t SourceBytes() const { return source_bytes_; }
   void SetAdditionalPrefetchEnabled(bool enabled) { prefetch_enabled_.store(enabled); }
   void SetRequestWakeup(std::function<void()> wakeup);
   bool TryResident(std::int64_t key, Shared_GribRecordSet* value) const;
@@ -83,6 +92,12 @@ private:
   // A missing frame owns no GRIB grids. Retain its status separately across
   // long passages and engine attempts without increasing the frame budget.
   static constexpr std::size_t kMissingFrameCapacity = 32768;
+  class ForecastSource;
+  std::shared_ptr<const ForecastSource> source_;
+  std::size_t source_bytes_{};
+  std::size_t source_view_limit_bytes_{};
+  std::atomic<std::uint64_t> local_build_microseconds_{};
+  std::mutex memory_mutex_;
   Cache cache_;
   std::mutex queue_mutex_;
   std::deque<Request> requests_;

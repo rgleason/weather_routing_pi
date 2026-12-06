@@ -27,6 +27,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #ifndef GRIBRECORD_H
 #define GRIBRECORD_H
 
+#include <memory>
 #include <iostream>
 #include <cmath>
 #include <string>
@@ -496,7 +497,19 @@ public:
    * @return Data value at grid point (i,j)
    * @note No bounds checking is performed
    */
-  double getValue(int i, int j) const { return data[std::size_t(j) * Ni + i]; }
+  double getValue(int i, int j) const {
+    return data ? data[std::size_t(j) * Ni + i] : DeferredValue(i, j);
+  }
+  std::size_t StorageBytes() const noexcept;
+  static GribRecord* DeferredScalar(std::shared_ptr<const GribRecord> before,
+                                   std::shared_ptr<const GribRecord> after,
+                                   double fraction, bool direction);
+  static GribRecord* DeferredVector(GribRecord*& y,
+                                   std::shared_ptr<const GribRecord> beforeX,
+                                   std::shared_ptr<const GribRecord> beforeY,
+                                   std::shared_ptr<const GribRecord> afterX,
+                                   std::shared_ptr<const GribRecord> afterY,
+                                   double fraction);
 
   void setValue(zuint i, zuint j, double v) {
     if (data && i < Ni && j < Nj) data[std::size_t(j) * Ni + i] = v;
@@ -608,6 +621,9 @@ public:
   void setFilled(bool val = true) { m_bfilled = val; }
 
 private:
+  bool HasDeferredValues() const;
+  double DeferredValue(int i, int j) const;
+
   // Is a point within the extent of the grid?
   inline bool isPointInMap(double x, double y) const;
   inline bool isXInMap(double x) const;
@@ -824,7 +840,8 @@ protected:
 //==========================================================================
 inline bool GribRecord::hasValue(int i, int j) const {
   if (i < 0 || j < 0 || static_cast<zuint>(i) >= Ni ||
-      static_cast<zuint>(j) >= Nj || !data) return false;
+      static_cast<zuint>(j) >= Nj) return false;
+  if (!data) return HasDeferredValues() && DeferredValue(i, j) != GRIB_NOTDEF;
   if (!hasBMS) return true;
   const std::size_t bit = isAdjacentI ? std::size_t(j) * Ni + i
                                     : std::size_t(i) * Nj + j;

@@ -786,5 +786,6 @@ TEST(RoutingEngineSettings, TackingAndNewtonUpgradeKeepsInstalledData) {
 
 TEST(RoutingEngineSettings, WayfinderUpgradeKeepsInstalledData) {
   EXPECT_TRUE(wr::CanSkipBundledDataUpdate(148, 1, 49));
+  EXPECT_TRUE(wr::CanSkipBundledDataUpdate(149, 1, 50));
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(0, 1, 49));
 }

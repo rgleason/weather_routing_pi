@@ -343,6 +343,11 @@ public:
   void HandleGribTimelineFrame(const wxString& requestToken,
                                GribRecordSet* frame,
                                std::optional<std::int64_t> windForecastEnd);
+  bool ExpectsReadOnlyGribReply(const wxString& token) const;
+  void HandleReadOnlyGribForecast(const wxString& token,
+                                  const GribRecordSet* const* records,
+                                  std::size_t count, std::size_t provider_bytes,
+                                  std::shared_ptr<const void> lease);
   void OnGribRequestWakeup(wxThreadEvent& event);
 
   void RebuildList();
@@ -375,6 +380,9 @@ public:
   std::shared_ptr<weather_routing::GribTimelineFrameCache>
       m_GribTimelineFrameCache;
   bool m_GribTimelineCacheBatchActive{false};
+  wxString m_GribSourceRequestToken;
+  wxString m_GribSourceFallbackDetail;
+  int m_GribSourceAllowanceMiB{};
   std::shared_ptr<weather_routing::RoutingWorkerBudget> m_RoutingWorkerBudget{
       std::make_shared<weather_routing::RoutingWorkerBudget>()};
   std::int64_t m_NextMemoryWorkerCheckMilliseconds{0};
@@ -704,7 +712,8 @@ private:
    */
   void Start(RouteMapOverlay* routemapoverlay);
   void StartAll();
-  void BeginGribTimelineCacheBatch(const RouteMapConfiguration& configuration);
+  void BeginGribTimelineCacheBatch(const RouteMapConfiguration& configuration,
+                                   bool use_grib);
   void ReleaseGribTimelineCacheBatch();
   bool CollectChartSafetyScoutGeometry(
       RouteMapOverlay* routemapoverlay,

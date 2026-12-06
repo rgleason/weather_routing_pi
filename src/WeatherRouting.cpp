@@ -18,6 +18,8 @@
  ***************************************************************************/
 
 #include "WeatherRoutingMessageDialog.h"
+#include "ReadOnlyGribForecast.h"
+#include "ReadOnlyGribForecastSettings.h"
 #include "WeatherRoutingBrowser.h"
 #include "RoutingEngineSettingsPersistence.h"
 #include "RoutingDefaults.h"
@@ -1884,6 +1886,26 @@ bool WeatherRouting::ServiceGribTimelineRequest(
                  requestToken, time.FormatISOCombined());
   }
   return true;
+}
+
+bool WeatherRouting::ExpectsReadOnlyGribReply(const wxString& token) const {
+  return !m_GribSourceRequestToken.empty() && m_GribSourceRequestToken == token;
+}
+
+void WeatherRouting::HandleReadOnlyGribForecast(
+    const wxString& token, const GribRecordSet* const* records, std::size_t count,
+    std::size_t provider_bytes, std::shared_ptr<const void> lease) {
+  if (!ExpectsReadOnlyGribReply(token)) return;
+  const bool admitted = m_GribTimelineFrameCache->ImportSource(
+      records, count, std::move(lease), m_GribSourceAllowanceMiB, provider_bytes);
+  if (admitted) {
+    m_GribSourceRequestToken.clear();
+    m_GribSourceFallbackDetail.clear();
+    return;
+  }
+  m_GribSourceFallbackDetail = wxString::Format(
+      _("The loaded forecast could not be shared within the %d MiB allowance."),
+      m_GribSourceAllowanceMiB);
 }
 
 void WeatherRouting::HandleGribTimelineFrame(
@@ -13943,8 +13965,25 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
   }
 
   if (!m_GribTimelineCacheBatchActive)
-    BeginGribTimelineCacheBatch(configuration);
+    BeginGribTimelineCacheBatch(configuration, configuration.UseGrib);
   routemapoverlay->SetGribTimelineFrameCache(m_GribTimelineFrameCache);
+  if (configuration.UseGrib) {
+    if (m_GribTimelineFrameCache->SourceBytes()) {
+      routemapoverlay->AddDiagnostic({"setup.grib_read_only",
+          weather_routing::DiagnosticSeverity::Notice,
+          _("Read-only GRIB forecast shared across this calculation"),
+          wxString::Format(_("Decoded forecast and index: %.1f MiB. "
+                            "Maximum cached views: %.1f MiB."),
+                           m_GribTimelineFrameCache->SourceBytes() / (1024.0 * 1024.0),
+                           m_GribTimelineFrameCache->SourceViewLimitBytes() / (1024.0 * 1024.0)),
+          {}, {}, true});
+    } else if (!m_GribSourceFallbackDetail.empty()) {
+      routemapoverlay->AddDiagnostic({"setup.grib_read_only_fallback",
+          weather_routing::DiagnosticSeverity::Notice,
+          _("Using the GRIB timeline service"),
+          m_GribSourceFallbackDetail, {}, {}, true});
+    }
+  }
   auto retainedSetupDiagnostics = routemapoverlay->GetDiagnostics();
   routemapoverlay->Reset();
   routemapoverlay->SetDiagnostics(std::move(retainedSetupDiagnostics));
@@ -13960,6 +13999,7 @@ void WeatherRouting::StartAll() {
     RouteMapConfiguration* largest = nullptr;
     RouteMapConfiguration largestValue;
     int largestEffectiveMiB = -1;
+    bool useGrib = false;
     const std::uint64_t availableMiB =
         weather_routing::AvailablePhysicalMemoryMiB();
     for (int i = 0; i < m_panel->m_lWeatherRoutes->GetItemCount(); i++) {
@@ -13968,6 +14008,7 @@ void WeatherRouting::StartAll() {
       if (!weatherroute || !weatherroute->routemapoverlay) continue;
       RouteMapConfiguration candidate =
           weatherroute->routemapoverlay->GetConfiguration();
+      useGrib |= candidate.UseGrib;
       const auto admission =
           weather_routing::EvaluateGribTimelineCacheAdmission(
               candidate.SelectedGribTimelineCacheMiB(), candidate.IsFastEngine(),
@@ -13978,7 +14019,7 @@ void WeatherRouting::StartAll() {
         largest = &largestValue;
       }
     }
-    if (largest) BeginGribTimelineCacheBatch(*largest);
+    if (largest) BeginGribTimelineCacheBatch(*largest, useGrib);
   }
   for (int i = 0; i < m_panel->m_lWeatherRoutes->GetItemCount(); i++) {
     WeatherRoute* weatherroute = reinterpret_cast<WeatherRoute*>(
@@ -13991,7 +14032,7 @@ void WeatherRouting::StartAll() {
 }
 
 void WeatherRouting::BeginGribTimelineCacheBatch(
-    const RouteMapConfiguration& configuration) {
+    const RouteMapConfiguration& configuration, bool use_grib) {
   if (!m_GribTimelineFrameCache)
     m_GribTimelineFrameCache =
         std::make_shared<weather_routing::GribTimelineFrameCache>();
@@ -14006,6 +14047,33 @@ void WeatherRouting::BeginGribTimelineCacheBatch(
       configuration.SelectedGribTimelineCacheMiB(), configuration.IsFastEngine(),
       availableMiB);
   m_GribTimelineCacheBatchActive = true;
+  m_GribSourceFallbackDetail.clear();
+  const auto forecast = weather_routing::ReadOnlyGribForecastSettings::Load(
+      *GetOCPNConfigObject());
+  if (use_grib && forecast.enabled) {
+    m_GribSourceAllowanceMiB = weather_routing::ReadOnlyForecastAllowanceMiB(
+        forecast.automatic ? 0 : forecast.limit_mib, availableMiB);
+    if (m_GribSourceAllowanceMiB >= weather_routing::kMinimumReadOnlyForecastMiB) {
+      m_GribSourceFallbackDetail =
+          _("The active GRIB provider supplied no compatible read-only forecast.");
+      m_GribSourceRequestToken = wxString::Format(
+          "read-only-grib-%llu", static_cast<unsigned long long>(m_NextGribRequestToken++));
+      Json::Value request;
+      request["Version"] = kReadOnlyGribForecastVersion;
+      request["RequestToken"] = m_GribSourceRequestToken.ToStdString();
+      SendPluginMessage("WR_READ_ONLY_GRIB_REQUEST", Json::FastWriter().write(request));
+      m_GribSourceRequestToken.clear();
+    } else {
+      m_GribSourceFallbackDetail = _("Available memory is too low to retain a shared forecast.");
+    }
+    wxLogMessage(
+        "WR_READ_ONLY_GRIB shared=%d allowance_mib=%d source_bytes=%llu "
+        "view_limit_bytes=%llu detail=\"%s\"",
+        m_GribTimelineFrameCache->SourceBytes() != 0, m_GribSourceAllowanceMiB,
+        static_cast<unsigned long long>(m_GribTimelineFrameCache->SourceBytes()),
+        static_cast<unsigned long long>(m_GribTimelineFrameCache->SourceViewLimitBytes()),
+        m_GribSourceFallbackDetail);
+  }
   wxLogMessage(
       "WR_GRIB_TIMELINE_CACHE_BEGIN engine=%s requested_mib=%d "
       "effective_mib=%d available_mib=%llu required_before_mib=%llu "
@@ -14016,7 +14084,8 @@ void WeatherRouting::BeginGribTimelineCacheBatch(
       static_cast<unsigned long long>(admission.required_before_mib),
       static_cast<unsigned long long>(admission.required_reserve_mib),
       admission.approved ? 1 : 0);
-  if (!admission.approved && admission.large_cache_requested) {
+  if (!m_GribTimelineFrameCache->SourceBytes() && !admission.approved &&
+      admission.large_cache_requested) {
     wxLogWarning(
         "Weather Routing: requested %d MiB GRIB timeline cache was reduced "
         "to %d MiB because the physical-memory reserve requirement was not "
@@ -14029,6 +14098,11 @@ void WeatherRouting::ReleaseGribTimelineCacheBatch() {
   if (!m_GribTimelineFrameCache || !m_GribTimelineCacheBatchActive) return;
   const auto statistics = m_GribTimelineFrameCache->Stats();
   const std::size_t frames = m_GribTimelineFrameCache->Size();
+  if (m_GribTimelineFrameCache->SourceBytes()) {
+    wxLogMessage("WR_READ_ONLY_GRIB_RELEASE source_bytes=%llu worker_build_ms=%.1f",
+        static_cast<unsigned long long>(m_GribTimelineFrameCache->SourceBytes()),
+        m_GribTimelineFrameCache->LocalBuildMicroseconds() / 1000.0);
+  }
   const std::size_t released = m_GribTimelineFrameCache->Clear(false);
   wxLogMessage(
       "WR_GRIB_TIMELINE_CACHE_END requested_mib=%d effective_mib=%d "

@@ -1,8 +1,35 @@
 #include <gtest/gtest.h>
 
 #include "GribTimelineCachePolicy.h"
+#include "ReadOnlyGribForecastSettings.h"
+#include <wx/mstream.h>
 
 namespace wr = weather_routing;
+
+TEST(GribTimelineCachePolicy, ReadOnlyAllowancePreservesHeadroomAndPlatformCeilings) {
+  EXPECT_EQ(wr::ReadOnlyForecastAllowanceMiB(0, 32768, 64), 640);
+  EXPECT_EQ(wr::ReadOnlyForecastAllowanceMiB(384, 32768, 64), 384);
+  EXPECT_EQ(wr::ReadOnlyForecastAllowanceMiB(384, 1024, 64), 128);
+  EXPECT_EQ(wr::ReadOnlyForecastAllowanceMiB(8192, 32768, 32), 192);
+  EXPECT_EQ(wr::ReadOnlyForecastAllowanceMiB(0, 0, 64), 64);
+}
+
+TEST(GribTimelineCachePolicy, ReadOnlySettingsDefaultOffAndSurviveReload) {
+  wxMemoryInputStream empty("", 0);
+  wxFileConfig config(empty);
+  const auto defaults = wr::ReadOnlyGribForecastSettings::Load(config);
+  EXPECT_FALSE(defaults.enabled);
+  EXPECT_TRUE(defaults.automatic);
+  wr::ReadOnlyGribForecastSettings{true, false, 128}.Save(config);
+  wxMemoryOutputStream saved;
+  ASSERT_TRUE(config.Save(saved));
+  wxMemoryInputStream reopened(saved);
+  wxFileConfig reloaded(reopened);
+  const auto manual = wr::ReadOnlyGribForecastSettings::Load(reloaded);
+  EXPECT_TRUE(manual.enabled);
+  EXPECT_FALSE(manual.automatic);
+  EXPECT_EQ(manual.limit_mib, 128);
+}
 
 TEST(GribTimelineCachePolicy, HistoricalFloorsAlsoRespectLowPhysicalHeadroom) {
   auto main = wr::EvaluateGribTimelineCacheAdmission(512, false, 1024, 64);

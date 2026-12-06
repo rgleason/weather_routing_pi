@@ -143,6 +143,28 @@ inline GribTimelineCacheAdmission EvaluateGribTimelineCacheAdmission(
   return result;
 }
 
+constexpr int kMinimumReadOnlyForecastMiB = 16;
+
+inline int NormalizeReadOnlyForecastMiB(
+    int requested, unsigned process_bits = sizeof(void*) * 8U) {
+  if (requested <= 0) return 0;
+  return std::clamp(requested, kMinimumReadOnlyForecastMiB,
+                    process_bits <= 32 ? kGribTimelineCacheMaximum32BitMiB
+                                       : kGribTimelineCacheMaximum64BitMiB);
+}
+
+inline int ReadOnlyForecastAllowanceMiB(
+    int requested, std::uint64_t available_mib,
+    unsigned process_bits = sizeof(void*) * 8U) {
+  // Automatic allows room for the provider's decoded forecast and views.
+  // A manual ceiling still goes through the physical-memory guard.
+  const int limit = NormalizeReadOnlyForecastMiB(
+      requested > 0 ? requested : 640, process_bits);
+  if (!available_mib) return std::min(limit, 64);
+  return EvaluateGribTimelineCacheAdmission(limit, false, available_mib,
+                                            process_bits).effective_mib;
+}
+
 }  // namespace weather_routing
 
 #endif
