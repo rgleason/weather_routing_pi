@@ -17,6 +17,7 @@
 #include <map>
 #include <numbers>
 #include <set>
+#include <sstream>
 
 namespace wayfinder {
 namespace {
@@ -34,6 +35,10 @@ struct Label {
   double score{};
   double sailed{};
   unsigned reversals{};
+  std::size_t checkedRejections{};
+  bool invalidPrefix{};
+  bool approachRetried{};
+  bool triedTwoTacks{};
 };
 
 struct Resolution {
@@ -46,6 +51,8 @@ struct Resolution {
   unsigned offshoreChoices{10};
   bool thoroughCoastal{};
   bool fineTiming{};
+  bool recovery{};
+  bool localFinish{};
 };
 
 bool valid(wr::GeoPoint point) {
@@ -160,6 +167,17 @@ class Search {
   wr::RoutingPreviewPublisher preview_{request_};
   Clock::time_point lastProgress_{};
   unsigned attempt_{};
+  unsigned rejectedApproaches_{};
+  unsigned rejectedReplays_{};
+  std::string firstReplayRejection_;
+  std::size_t rejectionRevision_{};
+  std::optional<Seconds> firstRejectedInSweep_;
+  std::map<wr::TimePoint, std::vector<wr::RouteLeg>> rejectedMotions_;
+  std::vector<std::size_t> prefixCheck_;
+  std::optional<Resolution> memoryRetry_;
+  std::uint64_t retryCeiling_{};
+  double memoryRetryProgress_{};
+  double sweepClosest_{};
 
   void publishLayer(wr::TimePoint time) {
     const auto now = Clock::now();
@@ -182,10 +200,49 @@ class Search {
     });
   }
 
-  bool stopped() const {
+  bool allowanceExhausted() const {
     return request_.cancellation.cancelled() ||
            diagnostics_.generatedStates >= request_.limits.maximumGeneratedStates ||
+           (retryCeiling_ && diagnostics_.generatedStates >= retryCeiling_);
+  }
+
+  bool stopped() const {
+    return allowanceExhausted() ||
            labels_.size() >= request_.limits.maximumRetainedStates;
+  }
+
+  void recordArrivalRejection(Seconds elapsed) {
+    if (!firstRejectedInSweep_ || elapsed < *firstRejectedInSweep_)
+      firstRejectedInSweep_ = elapsed;
+  }
+
+  bool hasRejectedPrefix(std::size_t index) {
+    if (!rejectionRevision_) return false;
+    prefixCheck_.clear();
+    for (; !labels_[index].invalidPrefix &&
+           labels_[index].checkedRejections != rejectionRevision_;
+         index = labels_[index].parent) {
+      labels_[index].checkedRejections = rejectionRevision_;
+      prefixCheck_.push_back(index);
+      if (labels_[index].parent == root) break;
+    }
+    const bool invalid = labels_[index].invalidPrefix;
+    for (auto at : prefixCheck_) labels_[at].invalidPrefix = invalid;
+    return invalid;
+  }
+
+  bool rejectedMotion(const wr::RouteLeg& leg) const {
+    const auto found = rejectedMotions_.find(leg.startTime);
+    if (found == rejectedMotions_.end()) return false;
+    return std::ranges::any_of(found->second, [&](const auto& prior) {
+      return prior.endTime == leg.endTime && prior.start == leg.start && prior.end == leg.end &&
+             prior.courseThroughWaterDegrees == leg.courseThroughWaterDegrees &&
+             prior.propulsionMode == leg.propulsionMode && prior.profileRole == leg.profileRole &&
+             prior.profileIdentity == leg.profileIdentity && prior.sailPlan == leg.sailPlan &&
+             prior.tackTransition == leg.tackTransition && prior.gybeTransition == leg.gybeTransition &&
+             prior.propulsionTransition == leg.propulsionTransition &&
+             prior.integrationMaximumSlice == leg.integrationMaximumSlice;
+    });
   }
 
   double score(const in::MotionState& state, double remaining) const {
@@ -198,7 +255,7 @@ class Search {
       const auto water = connected_->estimate(state.position, remaining, remaining);
       estimate = std::max(estimate, std::min(1.18 * remaining + 16., water));
     }
-    if (forecast_ && remaining > 60. &&
+    if (forecast_ && resolution_->forecastWeight != 0. && remaining > 60. &&
         wr::distanceNm(request_.start, state.position) > 30.) {
       if (const auto seconds = forecast_->estimate(state.position, state.time - request_.departure))
         estimate += resolution_->forecastWeight *
@@ -210,7 +267,9 @@ class Search {
   }
 
   void retain(std::size_t parent, in::MotionCandidate candidate) {
-    if (labels_.size() >= request_.limits.maximumRetainedStates) return;
+    if (labels_.size() >= request_.limits.maximumRetainedStates ||
+        hasRejectedPrefix(parent) || rejectedMotion(candidate.leg))
+      return;
     const auto& state = candidate.state;
     if (state.time >= request_.departure + request_.limits.maximumRouteDuration)
       request_.notePassageDurationBoundary();
@@ -223,6 +282,7 @@ class Search {
       return;
     }
     const auto toGo = wr::distanceNm(state.position, request_.destination);
+    sweepClosest_ = std::min(sweepClosest_, toGo);
     if (toGo < diagnostics_.closestApproachNm) {
       diagnostics_.closestApproachNm = toGo;
       closestTime_ = state.time - request_.departure;
@@ -241,8 +301,8 @@ class Search {
         wr::distanceNm(previous.leg.start, previous.leg.end) >= .04 &&
         std::abs(wr::angularDifferenceDegrees(candidate.leg.courseOverGroundDegrees,
             previous.leg.courseOverGroundDegrees)) >= 150.) ++reversals;
-    const double mileageWeight = length_ > 450. ? .23 : .08;
-    const double reversalWeight = length_ > 450. ? .35 : .15;
+    const double mileageWeight = resolution_->recovery ? .65 : length_ > 450. ? .23 : .08;
+    const double reversalWeight = resolution_->recovery ? .9 : length_ > 450. ? .35 : .15;
     const auto ranking = score(state, toGo) +
         mileageWeight * std::max(0., sailed - departureDistance) + reversalWeight * reversals;
     labels_.push_back({std::move(candidate.state), parent, std::move(candidate.leg),
@@ -254,18 +314,23 @@ class Search {
     const auto elapsed = final.state.time - request_.departure;
     if (elapsed > best_ || wr::distanceNm(final.state.position, request_.destination) > .001)
       return false;
+    if (hasRejectedPrefix(at)) return false;
     if (loops(labels_, at, final.leg)) {
       ++result_.rejectedLoops;
+      ++rejectedApproaches_;
+      recordArrivalRejection(elapsed);
       return false;
     }
     const auto reversals = labels_[at].reversals;
     std::vector<wr::RouteLeg> legs;
+    std::vector<std::size_t> ancestry;
     legs.push_back(std::move(final.leg));
     double trackLength = wr::distanceNm(legs.back().start, legs.back().end);
     for (; labels_[at].parent != root; at = labels_[at].parent) {
       const auto& leg = labels_[at].leg;
       trackLength += wr::distanceNm(leg.start, leg.end);
       legs.push_back(leg);
+      ancestry.push_back(at);
     }
     const auto quality = elapsed.count() + 35. * final.state.manoeuvres +
                         8. * std::max(0., trackLength - length_);
@@ -278,6 +343,8 @@ class Search {
         trackLength > std::max(2.5 * waterDistance, waterDistance + 8.);
     if (repeatedlyBacktracks || crossesTrack(legs, request_.cancellation)) {
       ++result_.rejectedLoops;
+      ++rejectedApproaches_;
+      recordArrivalRejection(elapsed);
       return false;
     }
     if (diagnostics_.validationSamples >= request_.limits.maximumValidationSamples)
@@ -287,7 +354,35 @@ class Search {
     if (land_) land_->prepareValidationRoute(legs, request_.constraints.landSafetyMarginNm);
     auto validation = wr::RouteValidator{}.validate(replay, environment_, performance_, legs);
     diagnostics_.validationSamples += validation.samples;
-    if (!validation.passed) return false;
+    if (!validation.passed) {
+      if (request_.cancellation.cancelled()) return false;
+      ++rejectedReplays_;
+      recordArrivalRejection(elapsed);
+      const auto failed = validation.acceptedPrefixLegs;
+      if (rejectedReplays_ == 1) {
+        std::ostringstream reason;
+        reason << "First Wayfinder arrival rejected during replay at leg " << failed + 1
+               << " (sailing hour "
+               << (legs[std::min(failed, legs.size() - 1)].startTime -
+                   request_.departure).count() / 3600.
+               << "): " << validation.failureReason;
+        firstReplayRejection_ = reason.str();
+        diagnostics_.stageStopReasons.push_back(firstReplayRejection_);
+      }
+      // A replay failure of an already sailed leg invalidates routes sharing
+      // that exact motion. Keep all other motions from its parent.
+      if (failed < ancestry.size() &&
+          (validation.failureReason == "route violates hard true-wind-angle bounds" ||
+           validation.failureReason.find("requires a trajectory that forward replay misses") !=
+               std::string::npos)) {
+        auto& label = labels_[ancestry[ancestry.size() - 1 - failed]];
+        label.invalidPrefix = true;
+        if (rejectionRevision_ < 64 && !rejectedMotion(label.leg))
+          rejectedMotions_[label.leg.startTime].push_back(label.leg);
+        ++rejectionRevision_;
+      }
+      return false;
+    }
     if (!result_.firstArrivalSeconds) {
       result_.firstArrivalSeconds = std::chrono::duration<double>(Clock::now() - began_).count();
       result_.firstPassage = elapsed;
@@ -312,7 +407,25 @@ class Search {
     ++result_.checkedArrivals;
     auto candidate = in::checkedConnection(request_, environment_, performance_, state,
         std::min(window, request_.departure + best_ - state.time), diagnostics_);
-    return candidate && arrived(at, std::move(*candidate));
+    if (!candidate) return false;
+    const auto previousRejections = rejectedApproaches_;
+    if (arrived(at, std::move(*candidate))) return true;
+    if (!resolution_ || !resolution_->recovery || rejectedApproaches_ == previousRejections)
+      return false;
+
+    // A late turn back to the waypoint can cross the existing approach. Try
+    // connecting before that turn while preserving the full track checks.
+    for (unsigned i = 0; i < 3 && labels_[at].parent != root && !stopped(); ++i) {
+      at = labels_[at].parent;
+      auto& prior = labels_[at];
+      if (prior.approachRetried || prior.remaining > 15. || hasRejectedPrefix(at)) break;
+      prior.approachRetried = true;
+      ++result_.checkedArrivals;
+      auto shorter = in::checkedConnection(request_, environment_, performance_, prior.state,
+          std::min(window * 2, request_.departure + best_ - prior.state.time), diagnostics_);
+      if (shorter && arrived(at, std::move(*shorter))) return true;
+    }
+    return false;
   }
 
   void tryTwoLegs() {
@@ -321,14 +434,20 @@ class Search {
     const auto weather = in::resolveEnvironment(request_, environment_, from.position, from.time);
     ++diagnostics_.weatherSamples;
     if (weather.failureStatus != wr::RoutingStatus::Complete) return;
-    const auto& snapshot = weather.snapshot;
+    tryTwoBoards(0, weather.snapshot, Seconds{43200}, false);
+  }
+
+  bool tryTwoBoards(std::size_t at, const wr::EnvironmentalSnapshot& snapshot,
+                    Seconds window, bool localFinish) {
+    const auto from = labels_[at].state;
+    const auto remaining = wr::distanceNm(from.position, request_.destination);
     const auto windFrom = wr::vectorDirectionToDegrees(snapshot.wind.velocity) + 180.;
     const auto tws = wr::vectorMagnitudeKnots(snapshot.wind.velocity);
     const auto bearing = wr::initialBearingDegrees(from.position, request_.destination);
     const auto axis = wr::speedDirectionToVector(1., bearing);
     const bool upwind = std::abs(wr::angularDifferenceDegrees(windFrom, bearing)) < 50.;
     const bool downwind = std::abs(wr::angularDifferenceDegrees(windFrom, bearing)) > 140.;
-    if (!upwind && !downwind) return;
+    if (!upwind && (!downwind || localFinish)) return false;
     struct Course {
       double heading{}, along{}, across{};
     };
@@ -338,6 +457,9 @@ class Search {
       for (const auto& performance : performance_.candidatesAt(from.position, from.time, tws,
               angle, snapshot.waves, from.mode, from.modeDuration)) {
         if (!performance.valid || performance.mode != wr::PropulsionMode::Sail) continue;
+        if (localFinish && !wr::sailingAngleAllowed(request_, performance_, from.position,
+                from.time, tws, angle, snapshot.waves, performance.mode, performance.role))
+          continue;
         for (const auto heading : {windFrom + angle, windFrom - angle}) {
           const auto water = wr::speedDirectionToVector(performance.speedThroughWaterKnots, heading);
           const auto east = water.eastKnots + snapshot.current.velocity.eastKnots;
@@ -350,26 +472,46 @@ class Search {
       }
     }
     const auto [one, other] = courses;
-    if (one.along <= 0. || other.along <= 0.) return;
+    if (one.along <= 0. || other.along <= 0.) return false;
     for (const auto [first, second] : {std::pair{one, other}, std::pair{other, one}}) {
-      const double hours = length_ / (first.along - first.across * second.along / second.across);
+      const double hours = remaining / (first.along - first.across * second.along / second.across);
       for (double factor : {1., .94, 1.06, .80, 1.20}) {
-        if (stopped()) return;
+        if (stopped()) return false;
         const double seconds = hours * 3600. * factor;
         if (!std::isfinite(seconds) || seconds >= best_.count()) continue;
         const Seconds duration{static_cast<long>(std::lround(seconds))};
         if (duration < Seconds{30} || duration >= best_) continue;
+        if (localFinish && (duration >= window ||
+            from.time + duration >= request_.departure + best_))
+          continue;
         ++diagnostics_.generatedStates;
         auto motions = in::checkedMotion(request_, environment_, performance_, from, first.heading,
             duration, Seconds{300}, diagnostics_, &dataFailure_);
         for (auto& motion : motions) {
           if (stopped()) break;
-          labels_.push_back({std::move(motion.state), 0, std::move(motion.leg), 0., 0.});
-          probe(labels_.size() - 1, Seconds{43200});
+          if (localFinish && loops(labels_, at, motion.leg)) continue;
+          labels_.push_back({std::move(motion.state), at, std::move(motion.leg), 0., 0.});
+          const auto turn = labels_.size() - 1;
+          bool linked = false;
+          if (localFinish) {
+            const auto& turnState = labels_[turn].state;
+            labels_[turn].reversals = labels_[at].reversals;
+            ++result_.checkedArrivals;
+            auto last = in::checkedConnection(request_, environment_, performance_, turnState,
+                std::min(window - duration, request_.departure + best_ - turnState.time), diagnostics_);
+            linked = last && arrived(turn, std::move(*last));
+          } else {
+            probe(turn, window);
+          }
           labels_.pop_back();
+          if (localFinish && linked) {
+            diagnostics_.stageStopReasons.emplace_back("Wayfinder2 validated a two-tack final approach");
+            return true;
+          }
         }
       }
     }
+    return false;
   }
 
   bool shore(wr::GeoPoint at, double buffer) const {
@@ -469,8 +611,14 @@ class Search {
       return;
     }
     const double trialDistance = duration.count() / 300.;
-    if (remaining <= std::max(7., std::min(100., trialDistance * 2.)))
-      probe(at, std::max(duration * 2, Seconds{7200}));
+    if (remaining <= std::max(7., std::min(100., trialDistance * 2.))) {
+      const auto window = std::max(duration * 2, Seconds{7200});
+      if (!probe(at, window) && resolution_->localFinish && route_.legs.empty() &&
+          remaining <= trialDistance && !labels_[at].triedTwoTacks) {
+        labels_[at].triedTwoTacks = true;
+        tryTwoBoards(at, weather.snapshot, window, true);
+      }
+    }
     unsigned edges = 0;
     for (const auto point : visibility_) {
       const auto distance = wr::distanceNm(state.position, point);
@@ -481,8 +629,12 @@ class Search {
       ++diagnostics_.generatedStates;
       auto connection = in::checkedWaypointConnection(request_, environment_, performance_,
           state, point, std::max(Seconds{7200}, duration * 2), diagnostics_);
-      if (connection && connection->state.time - state.time >= resolution_->quantum)
-        retain(at, std::move(*connection));
+      if (connection) {
+        if (wr::distanceNm(connection->state.position, request_.destination) <= .001)
+          arrived(at, std::move(*connection));
+        else if (connection->state.time - state.time >= resolution_->quantum)
+          retain(at, std::move(*connection));
+      }
       if (++edges >= 2 || stopped()) break;
     }
 
@@ -574,6 +726,7 @@ class Search {
     const auto perRegion = length_ > 450. ? std::max(3u, resolution_->width / 5)
                                         : (resolution_->width * 2 + 2) / 3;
     for (auto index : layer) {
+      if (hasRejectedPrefix(index)) continue;
       const auto& label = labels_[index];
       const auto& state = label.state;
       const auto theta = (wr::initialBearingDegrees(request_.start, state.position) - bearing_) * radians;
@@ -613,6 +766,9 @@ class Search {
     layers_.clear();
     labels_.clear();
     closestLabel_ = root;
+    sweepClosest_ = length_;
+    firstRejectedInSweep_.reset();
+    const auto rejectionsAtStart = rejectedApproaches_ + rejectedReplays_;
     in::MotionState start;
     start.position = request_.start;
     start.time = request_.departure;
@@ -620,7 +776,11 @@ class Search {
         land_->distanceToForbiddenNm(start.position) < request_.constraints.landSafetyMarginNm;
     labels_.push_back({std::move(start), root, {}, length_, length_});
     layers_[0].push_back(0);
-    if (!visibilityPrefix_.empty() && visibilityPrefix_.size() < request_.limits.maximumRetainedStates &&
+    if (!resolution.recovery && !visibilityPrefix_.empty() &&
+        std::ranges::none_of(visibilityPrefix_, [&](const auto& label) {
+          return label.invalidPrefix || rejectedMotion(label.leg);
+        }) &&
+        visibilityPrefix_.size() < request_.limits.maximumRetainedStates &&
         visibilityPrefix_.back().state.time < request_.departure + best_) {
       for (const auto& label : visibilityPrefix_) labels_.push_back(label);
       const auto& state = labels_.back().state;
@@ -634,9 +794,17 @@ class Search {
       auto layer = layers_.extract(layers_.begin());
       const auto elapsed = Seconds{layer.key() * resolution.quantum.count()};
       if (elapsed >= best_) break;
+      // Give promising approaches time to change weather or tack. If this
+      // sweep keeps returning rejected arrivals, try a different resolution.
+      if (length_ >= 100. && route_.legs.empty() && firstRejectedInSweep_ &&
+          rejectedApproaches_ + rejectedReplays_ - rejectionsAtStart >= 24 &&
+          elapsed > *firstRejectedInSweep_ +
+              (resolution.recovery ? std::chrono::hours{18} : std::chrono::hours{12}))
+        break;
       ++result_.layers;
       for (const auto index : select(std::move(layer.mapped()))) {
         if (stopped()) break;
+        if (hasRejectedPrefix(index)) continue;
         expand(index);
       }
       publishLayer(request_.departure + elapsed);
@@ -645,12 +813,53 @@ class Search {
     }
     diagnostics_.retainedStates = std::max<std::uint64_t>(
         diagnostics_.retainedStates, labels_.size());
+    if (route_.legs.empty() && labels_.size() >= request_.limits.maximumRetainedStates &&
+        resolution.width > 1 && length_ > 0.) {
+      const auto progress = 1. - sweepClosest_ / length_;
+      if (progress > memoryRetryProgress_) {
+        memoryRetry_ = resolution;
+        memoryRetryProgress_ = progress;
+      }
+    }
     if (closestLabel_ != root) {
       result_.closestTrack.clear();
       for (auto at = closestLabel_; at != root; at = labels_[at].parent)
         result_.closestTrack.push_back(labels_[at].state.position);
       std::reverse(result_.closestTrack.begin(), result_.closestTrack.end());
     }
+    resolution_ = nullptr;
+  }
+
+  void retryWithoutForecastRanking(const Resolution& fallback) {
+    if (!route_.legs.empty() || allowanceExhausted() ||
+        !(memoryRetry_ || (forecast_ && forecast_->available()) ||
+          (length_ > 0. && diagnostics_.closestApproachNm < .15 * length_)))
+      return;
+
+    auto retry = memoryRetry_.value_or(fallback);
+    if (memoryRetry_) {
+      // A sweep owns its labels. Narrow the next sweep in proportion to the
+      // useful distance covered before that memory filled, keeping beam
+      // allocations within the original per-sweep limit.
+      const auto width = static_cast<unsigned>(retry.width * .8 * memoryRetryProgress_);
+      retry.width = std::clamp(width, 1u, retry.width - 1);
+      retry.offshoreChoices = std::min(retry.offshoreChoices, retry.width + 1);
+      diagnostics_.stageStopReasons.emplace_back(
+          "Wayfinder2 restarting a full sweep with a narrower beam");
+    }
+    if (forecast_ && forecast_->available())
+      diagnostics_.stageStopReasons.emplace_back(
+          "Wayfinder2 trying geographic ranking with live weather on every leg");
+    retry.forecastWeight = 0.;
+    retry.recovery = true;
+    retry.localFinish = true;
+    retryCeiling_ = diagnostics_.generatedStates + std::min(
+        request_.limits.maximumGeneratedStates - diagnostics_.generatedStates,
+        std::max<std::uint64_t>(1, request_.limits.maximumGeneratedStates / 3));
+    sweep(retry, 4);
+    if (route_.legs.empty() && diagnostics_.generatedStates >= retryCeiling_)
+      diagnostics_.stageStopReasons.emplace_back("Wayfinder2 recovery reached its search allowance");
+    retryCeiling_ = 0;
   }
 
   void tryVisibilityRoute() {
@@ -721,7 +930,7 @@ public:
         best_(request.limits.maximumRouteDuration) {}
 
   Result run() {
-    const auto finish = [&](wr::RoutingStatus status, const char* message) {
+    const auto finish = [&](wr::RoutingStatus status, std::string message) {
       diagnostics_.retainedStates = std::max<std::uint64_t>(
           diagnostics_.retainedStates, labels_.size());
       if (request_.cancellation.cancelled()) {
@@ -732,7 +941,7 @@ public:
       }
       if (route_.legs.empty()) {
         route_.status = status;
-        route_.message = message;
+        route_.message = std::move(message);
         if (closestTime_ > Seconds{})
           diagnostics_.stageStopReasons.emplace_back("Closest approach at sailing hour " +
               std::to_string(double(closestTime_.count()) / 3600.) + ", latitude " +
@@ -743,6 +952,10 @@ public:
         result_.closestTrack.clear();
         in::summariseRoute(route_);
       }
+      if (rejectedReplays_ || rejectedApproaches_)
+        diagnostics_.stageStopReasons.emplace_back("Wayfinder rejected " +
+            std::to_string(rejectedReplays_) + " candidate arrivals in chronological replay and " +
+            std::to_string(rejectedApproaches_) + " for loops or repeated backtracking");
       return std::move(result_);
     };
     route_.engineIdentity = "wayfinder";
@@ -835,9 +1048,33 @@ public:
       if (!stopped() && open >= Seconds{14400})
         sweep({quantum, Seconds{3600}, open / 2, 20, 20, .9, 9, true}, 4);
     }
+    if (!allowanceExhausted() && route_.legs.empty() && length_ >= 100. &&
+        (rejectedApproaches_ || rejectedReplays_)) {
+      diagnostics_.stageStopReasons.emplace_back(
+          "Wayfinder retrying rejected arrivals with a different time step and more varied approaches");
+      // A short passage can lose its best crossing of a wind shift if every
+      // restart uses smaller offshore steps. Keep at least hourly open-water
+      // moves there and give more space to alternative approach bearings.
+      const auto recoveryOpen = ocean ? std::max(Seconds{900}, open / 2)
+                                      : std::max(Seconds{3600}, open);
+      sweep({std::max(Seconds{120}, quantum / 2), std::max(Seconds{300}, coast / 2),
+             recoveryOpen, ocean ? 22u : 36u,
+             ocean ? 20u : 10u, ocean ? .25 : 0., 12, true, false, true}, 4);
+    }
+    retryWithoutForecastRanking(
+        {quantum, coast, open, ocean ? 9u : 10u, ocean ? 25u : 15u, 0., 7, true});
     if (!route_.legs.empty()) return finish(wr::RoutingStatus::Complete, "Validated");
     if (request_.cancellation.cancelled())
       return finish(wr::RoutingStatus::Cancelled, "Time-layer search cancelled");
+    if (rejectedReplays_ || rejectedApproaches_) {
+      std::string reason = firstReplayRejection_.empty()
+          ? "Wayfinder rejected candidate arrivals for loops or repeated backtracking"
+          : firstReplayRejection_;
+      if (stopped()) reason += ". Time-layer allowance exhausted";
+      return finish(stopped() ? wr::RoutingStatus::ResourceLimitReached
+                              : wr::RoutingStatus::ValidationFailure,
+                    std::move(reason));
+    }
     if (stopped()) return finish(wr::RoutingStatus::ResourceLimitReached, "Time-layer allowance exhausted");
     return finish(dataFailure_, "Time layers ended without a validated arrival");
   }
