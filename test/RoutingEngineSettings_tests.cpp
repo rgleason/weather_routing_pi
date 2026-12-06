@@ -232,6 +232,7 @@ struct Configuration {
   int MaxDivertedCourse{75}, PassageDurationDays{42};
   bool ExploreComfortAlternatives{true}, OptimizeTacking{true};
   bool AutomaticAdaptiveSettings{false}, LimitPassageDuration{true};
+  bool AllowSpatialWindFallback{true};
   bool IsQuick() const { return EngineSettings.engine == wr::RoutingEngine::Quick; }
 };
 }
@@ -251,6 +252,7 @@ TEST(RoutingDefaults, BasicRestoresSearchEntryPointsOnly) {
   EXPECT_EQ(c.EngineSettings.allEngines, before.EngineSettings.allEngines);
   EXPECT_EQ(c.DeltaTime, before.DeltaTime);
   EXPECT_EQ(c.LimitPassageDuration, before.LimitPassageDuration);
+  EXPECT_TRUE(c.AllowSpatialWindFallback);
   EXPECT_EQ(c.SafetyMarginLand, before.SafetyMarginLand);
   EXPECT_FALSE(wr::RestoreRoutingDefaults(c, wr::RoutingDefaultsScope::Basic));
 }
@@ -280,6 +282,7 @@ TEST(RoutingDefaults, AdvancedUsesFreshEngineSettingsAndKeepsLimitsOutsideScope)
   EXPECT_EQ(c.RoutingEffortPercent, 100);
   EXPECT_FALSE(c.UseReverseReachabilityRecovery);
   EXPECT_FALSE(c.LimitPassageDuration);
+  EXPECT_FALSE(c.AllowSpatialWindFallback);
   EXPECT_EQ(c.PassageDurationDays, 30);
   EXPECT_EQ(c.MaxDivertedCourse, 75);
   EXPECT_TRUE(c.ExploreComfortAlternatives);

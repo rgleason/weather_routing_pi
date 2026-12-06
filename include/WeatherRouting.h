@@ -381,6 +381,7 @@ public:
       m_GribTimelineFrameCache;
   bool m_GribTimelineCacheBatchActive{false};
   wxString m_GribSourceRequestToken;
+  std::optional<std::int64_t> m_GribWindForecastEndReply;
   wxString m_GribSourceFallbackDetail;
   int m_GribSourceAllowanceMiB{};
   std::shared_ptr<weather_routing::RoutingWorkerBudget> m_RoutingWorkerBudget{

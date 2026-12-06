@@ -436,7 +436,39 @@ bool WeatherDataProvider::ReadWindAndCurrents(
       break;
     }
 
-    if (configuration.ClimatologyType == RouteMapConfiguration::AVERAGE &&
+    const bool forecastEnded = configuration.wind_forecast_end.IsValid() &&
+        configuration.time.IsValid() &&
+        configuration.time > configuration.wind_forecast_end;
+    const bool useClimatology = !configuration.UseGrib ||
+        configuration.AllowSpatialWindFallback || forecastEnded;
+    const auto climatologyWindMask = [&] {
+      const int wind = Position::CLIMATOLOGY_WIND;
+      if (!configuration.UseGrib) return wind;
+      if (forecastEnded) return wind | Position::CLIMATOLOGY_WIND_AFTER_FORECAST;
+      const auto* grib = configuration.grib;
+      if (!grib) return wind | Position::CLIMATOLOGY_WIND_NO_FRAME;
+      const auto inGrid = [&](const GribRecord* grid) {
+        if (!(position->lat >= grid->getLatMin() &&
+              position->lat <= grid->getLatMax())) return false;
+        if (std::abs(std::abs(grid->getDi()) * grid->getNi() - 360.0) <= 1e-7)
+          return true;
+        const auto min = grid->getLonMin();
+        const auto max = grid->getLonMax();
+        const auto lon = position->lon;
+        return (lon >= min && lon <= max) ||
+               (lon + 360.0 >= min && lon + 360.0 <= max) ||
+               (lon - 360.0 >= min && lon - 360.0 <= max);
+      };
+      const auto* x = grib->m_GribRecordPtrArray[Idx_WIND_VX];
+      const auto* y = grib->m_GribRecordPtrArray[Idx_WIND_VY];
+      if (!x || !y) return wind | Position::CLIMATOLOGY_WIND_NO_FRAME;
+      return wind | (inGrid(x) && inGrid(y)
+          ? Position::CLIMATOLOGY_WIND_MISSING_CELL
+          : Position::CLIMATOLOGY_WIND_OUTSIDE_GRID);
+    };
+
+    if (useClimatology &&
+        configuration.ClimatologyType == RouteMapConfiguration::AVERAGE &&
         RouteMap::ClimatologyData &&
         CanInvokeClimatology(ClimatologyService::Wind)) {
       std::lock_guard<std::recursive_mutex> invocationLock(
@@ -445,10 +477,10 @@ bool WeatherDataProvider::ReadWindAndCurrents(
                                     position->lon, twdOverGround,
                                     twsOverGround)) {
         twdOverGround = heading_resolve(twdOverGround);
-        data_mask |= Position::CLIMATOLOGY_WIND;
+        data_mask |= climatologyWindMask();
         break;
       }
-    } else if (configuration.ClimatologyType >
+    } else if (useClimatology && configuration.ClimatologyType >
                    RouteMapConfiguration::CURRENTS_ONLY &&
                RouteMap::ClimatologyWindAtlasData &&
                CanInvokeClimatology(ClimatologyService::WindAtlas)) {
@@ -503,7 +535,7 @@ bool WeatherDataProvider::ReadWindAndCurrents(
 
         TransformToGroundFrame(twdOverWater, twsOverWater, currentDir,
                                currentSpeed, twdOverGround, twsOverGround);
-        data_mask |= Position::CLIMATOLOGY_WIND;
+        data_mask |= climatologyWindMask();
         return true;
       }
     }

@@ -285,6 +285,14 @@ public:
                                    ? wr::EnvironmentalSource::Climatology
                                    : wr::EnvironmentalSource::GribForecast,
                                sample.sampleTime);
+    if (sample.dataMask & Position::CLIMATOLOGY_WIND_AFTER_FORECAST)
+      result.metadata.fallbackReasonCode = wr::TransitionReason::TemporalCoverageEnded;
+    else if (sample.dataMask & Position::CLIMATOLOGY_WIND_OUTSIDE_GRID)
+      result.metadata.fallbackReasonCode = wr::TransitionReason::GeographicCoverageEnded;
+    else if (sample.dataMask & Position::CLIMATOLOGY_WIND_MISSING_CELL)
+      result.metadata.fallbackReasonCode = wr::TransitionReason::MissingCell;
+    else if (sample.dataMask & Position::CLIMATOLOGY_WIND_NO_FRAME)
+      result.metadata.fallbackReasonCode = wr::TransitionReason::ParameterUnavailable;
     return result;
   }
 
@@ -406,8 +414,13 @@ private:
       // exact times; interior buckets keep the established fast sampling.
       const auto mask = [&](std::int64_t time) {
         Shared_GribRecordSet frame;
-        if (!acquireFrame(
-                ToWx(wr::TimePoint{wr::Duration{time}}), frame)) return 0U;
+        std::optional<std::int64_t> windForecastEnd;
+        if (!acquireFrame(ToWx(wr::TimePoint{wr::Duration{time}}),
+                          frame, &windForecastEnd)) {
+          // Even a bucket with no usable frame can straddle forecast expiry.
+          constexpr unsigned kAfterWindForecast = 32U;
+          return windForecastEnd && time > *windForecastEnd ? kAfterWindForecast : 0U;
+        }
         const auto* records = frame.GetGribRecordSet();
         if (!records) return 0U;
         const auto has = [&](int index) {
@@ -568,7 +581,11 @@ private:
     configuration.grib_is_data_deficient = false;
     Shared_GribRecordSet frame;
     if (configuration.UseGrib) {
-      if (!acquireFrame(configuration.time, frame)) {
+      std::optional<std::int64_t> windForecastEnd;
+      const bool acquired = acquireFrame(configuration.time, frame, &windForecastEnd);
+      configuration.wind_forecast_end = windForecastEnd
+          ? ToWx(wr::TimePoint{wr::Duration{*windForecastEnd}}) : wxDateTime{};
+      if (!acquired) {
         // A cancelled method cannot poison its still-running peer's weather.
         if (methodStop_ && methodStop_->load(std::memory_order_relaxed)) return {};
         if (configuration.ClimatologyType <=
@@ -1641,7 +1658,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       configuration.TimeMode == RouteMapConfiguration::ROUTE_BY_DEPARTURE_TIME) {
     const auto coverage = weather_routing::CheckForecastWindCoverage(
         weather->forecastWindCoverage(), request.start, request.destination,
-        request.departure, fallbackReady);
+        request.departure, fallbackReady, configuration.AllowSpatialWindFallback);
     setup = overlay.GetDiagnostics();
     for (const auto& item : coverage.items) setup.Add(item);
   }

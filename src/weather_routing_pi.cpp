@@ -523,6 +523,16 @@ void weather_routing_pi::SetPluginMessage(wxString& message_id,
         provider_bytes > std::numeric_limits<std::size_t>::max())
       return;
 
+    const auto* records = static_cast<const GribRecordSet* const*>(rows);
+    const auto count = reply["Count"].asInt();
+    if (std::string_view(reply["RequestToken"].asCString()).starts_with(
+            kWindCoverageRequestPrefix)) {
+      // Inspect just the timestamps and field presence during the synchronous
+      // reply. Timeline clients keep no provider grids or lease.
+      m_pWeather_Routing->HandleReadOnlyGribForecast(token, records, count, 0, {});
+      return;
+    }
+
     const auto& lease = *static_cast<const ReadOnlyGribForecastLeaseV1*>(descriptor);
     if (!lease.context || !lease.retain || !lease.release) return;
     try {
@@ -536,8 +546,7 @@ void weather_routing_pi::SetPluginMessage(wxString& message_id,
             release(owner);
             (void)module;
           });
-      m_pWeather_Routing->HandleReadOnlyGribForecast(token,
-          static_cast<const GribRecordSet* const*>(rows), reply["Count"].asInt(),
+      m_pWeather_Routing->HandleReadOnlyGribForecast(token, records, count,
           static_cast<std::size_t>(provider_bytes), std::move(lifetime));
     } catch (const std::bad_alloc&) {
       // The timeline service is still available for this batch.

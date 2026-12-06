@@ -163,7 +163,8 @@ void Usage(RouteDiagnosticReport& report, const wr::RoutingResult& result,
            const wxString& consequence, Predicate affected,
            std::optional<wr::Duration> measured = {},
            std::optional<wr::EnvironmentalVariable> variable = {},
-           wr::EnvironmentalSource source = wr::EnvironmentalSource::Missing) {
+           wr::EnvironmentalSource source = wr::EnvironmentalSource::Missing,
+           bool (*matchesReason)(wr::TransitionReason) = nullptr) {
   long long seconds = 0;
   wxString intervals;
   unsigned ranges = 0;
@@ -195,11 +196,31 @@ void Usage(RouteDiagnosticReport& report, const wr::RoutingResult& result,
     intervals.clear(); ranges = 0;
     if (variable)
       for (const auto& change : result.validation.sourceTransitions) {
-        if (change.variable != *variable ||
-            (change.previousSource != source && change.newSource != source)) continue;
+        if (change.variable != *variable) continue;
+        const bool enters = change.newSource == source &&
+            (!matchesReason || matchesReason(change.reason));
+        const bool leaves = change.previousSource == source &&
+            (!matchesReason || matchesReason(change.previousReason));
+        if (!enters && !leaves) continue;
+        wxString label = _("Source change");
+        if (source == wr::EnvironmentalSource::Climatology && matchesReason) {
+          if (change.newSource == wr::EnvironmentalSource::GribForecast)
+            label = change.previousReason == wr::TransitionReason::GeographicCoverageEnded
+                ? _("Re-entered GRIB wind coverage") : _("GRIB wind resumed");
+          else if (enters && change.reason == wr::TransitionReason::GeographicCoverageEnded)
+            label = _("Outside GRIB wind coverage");
+          else if (enters && change.reason == wr::TransitionReason::TemporalCoverageEnded)
+            label = _("Climatology took over after forecast end");
+          else if (enters && change.reason == wr::TransitionReason::MissingCell)
+            label = _("Climatology used for missing GRIB wind cells");
+          else if (enters && change.reason == wr::TransitionReason::ParameterUnavailable)
+            label = _("Climatology used when a GRIB wind frame was unavailable");
+          else if (!enters)
+            continue;
+        }
         if (++ranges <= 20)
-          intervals += wxString::Format(_("\nSource change recorded at %s UTC; %s"),
-              DiagnosticTimeUtc(change.time),PointText(change.position));
+          intervals += wxString::Format(_("\n%s recorded at %s UTC; %s"), label,
+              DiagnosticTimeUtc(change.time), PointText(change.position));
       }
   }
   if (seconds <= 0) return;
@@ -389,31 +410,43 @@ RouteDiagnosticReport CheckWindSourceSelection(bool useGrib,
 }
 RouteDiagnosticReport CheckForecastWindCoverage(
     const wr::ParameterCoverage& coverage, wr::GeoPoint start,
-    wr::GeoPoint destination, wr::TimePoint departure, bool usableFallback) {
+    wr::GeoPoint destination, wr::TimePoint departure, bool usableFallback,
+    bool allowWindCoverageGaps) {
   RouteDiagnosticReport report;
   const auto severity = usableFallback ? DiagnosticSeverity::Warning
                                       : DiagnosticSeverity::Error;
   const wxString forecastAction =
       _("Load a GRIB that the active weather reader can open and that covers "
         "the departure and passage with both wind components.");
-  const wxString departureAction = usableFallback
+  const bool afterForecast = coverage.ends && departure > *coverage.ends;
+  const bool usableDepartureFallback = usableFallback && (afterForecast || allowWindCoverageGaps);
+  const auto departureSeverity = usableDepartureFallback ? DiagnosticSeverity::Warning
+                                                        : DiagnosticSeverity::Error;
+  const wxString gapAction = usableFallback && !allowWindCoverageGaps
+      ? _("Load a wind GRIB covering this area and time. To allow historical winds "
+          "in forecast gaps, enable the option in Configuration > Advanced > Wind forecast coverage.")
+      : forecastAction;
+  const wxString departureAction = usableDepartureFallback
       ? _("The calculation will try Climatology for departure wind. "
           "Load a readable GRIB covering the departure to use forecast wind there.")
-      : forecastAction;
+      : gapAction;
   const wxString next = usableFallback
-      ? _("Climatology may be needed near the destination. "
-          "The finished result will report actual use.")
+      ? allowWindCoverageGaps
+          ? _("Climatology may be needed near the destination. "
+              "The finished result will report actual use.")
+          : _("A route arriving here can use climatology wind after the forecast ends. "
+              "Load a wider wind GRIB to cover the approach before then.")
       : forecastAction;
   if (!coverage.available) {
-    if (coverage.ends && departure > *coverage.ends) {
-      report.Add({"coverage.departure_time", severity,
+    if (afterForecast) {
+      report.Add({"coverage.departure_time", departureSeverity,
           _("Departure is after the GRIB wind forecast ends"),
           wxString::Format(_("Forecast ends at %s UTC. Departure is %s UTC."),
               DiagnosticTimeUtc(*coverage.ends), DiagnosticTimeUtc(departure)),
           departureAction, {}, true});
       return report;
     }
-    report.Add({"coverage.wind_unavailable", severity,
+    report.Add({"coverage.wind_unavailable", departureSeverity,
         _("GRIB wind is unavailable at the requested departure time"),
         _("The provider did not supply a usable wind frame at ") +
             DiagnosticTimeUtc(departure) +
@@ -435,7 +468,8 @@ RouteDiagnosticReport CheckForecastWindCoverage(
     const auto point = isStart ? start : destination;
     if (contains(point)) continue;
     report.Add({isStart ? "coverage.start_outside_wind" : "coverage.destination_outside_wind",
-        severity, isStart ? _("Departure is outside the GRIB wind grid")
+        isStart ? departureSeverity : severity,
+        isStart ? _("Departure is outside the GRIB wind grid")
                           : _("Destination is outside the GRIB wind grid"),
         PointText(point) + wxString::Format(
             _("; departure-frame wind bounds: latitude %.5f to %.5f, longitude %.5f to %.5f."),
@@ -444,7 +478,7 @@ RouteDiagnosticReport CheckForecastWindCoverage(
   }
   if ((coverage.begins && departure < *coverage.begins) ||
       (coverage.ends && departure > *coverage.ends))
-    report.Add({"coverage.departure_time", severity,
+    report.Add({"coverage.departure_time", departureSeverity,
         _("Departure is outside the wind forecast time range"),
         DiagnosticTimeUtc(departure) + " UTC", departureAction, {}, true});
   if (coverage.ends)
@@ -569,9 +603,34 @@ RouteDiagnosticReport DescribeRoutingResult(const wr::RoutingResult& result,
     Usage(report, result, "usage.climatology_wind",
         _("Climatology wind was used"),
         _("Climatology describes historical conditions rather than a forecast for this passage. Review forecast coverage for these sections."),
-        [](const auto& leg) { return leg.windSource.source == wr::EnvironmentalSource::Climatology; },
-        measured(observed.climatologyWindDuration,windTime),
-        wr::EnvironmentalVariable::Wind,wr::EnvironmentalSource::Climatology);
+        [](const auto& leg) {
+          return leg.windSource.source == wr::EnvironmentalSource::Climatology &&
+                 leg.windSource.fallbackReasonCode == wr::TransitionReason::InitialSource;
+        },
+        measured(observed.climatologyWindDuration - observed.climatologyWindGapDuration -
+                     observed.climatologyWindAfterForecastDuration, windTime),
+        wr::EnvironmentalVariable::Wind, wr::EnvironmentalSource::Climatology,
+        [](wr::TransitionReason reason) { return reason == wr::TransitionReason::InitialSource; });
+    Usage(report, result, "usage.climatology_wind_gap",
+        _("Climatology wind filled gaps in GRIB coverage"),
+        _("A route can appear faster by sailing into historical winds. Load a wider wind GRIB from the same forecast run and compare the routes."),
+        [](const auto& leg) {
+          return leg.windSource.source == wr::EnvironmentalSource::Climatology &&
+                 wr::IsWindForecastGap(leg.windSource.fallbackReasonCode);
+        },
+        measured(observed.climatologyWindGapDuration, windTime),
+        wr::EnvironmentalVariable::Wind, wr::EnvironmentalSource::Climatology,
+        wr::IsWindForecastGap);
+    Usage(report, result, "usage.climatology_wind_after_forecast",
+        _("Climatology wind was used after the GRIB forecast ended"),
+        _("Review the passage with a newer or longer wind forecast as it becomes available."),
+        [](const auto& leg) {
+          return leg.windSource.source == wr::EnvironmentalSource::Climatology &&
+                 leg.windSource.fallbackReasonCode == wr::TransitionReason::TemporalCoverageEnded;
+        },
+        measured(observed.climatologyWindAfterForecastDuration, windTime),
+        wr::EnvironmentalVariable::Wind, wr::EnvironmentalSource::Climatology,
+        [](wr::TransitionReason reason) { return reason == wr::TransitionReason::TemporalCoverageEnded; });
     Usage(report, result, "usage.climatology_current",
         _("Climatology current was used"),
         _("Climatology describes historical current conditions rather than a prediction for this passage."),

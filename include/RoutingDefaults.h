@@ -18,7 +18,8 @@ bool RestoreRoutingDefaults(Configuration& config, RoutingDefaultsScope scope) {
                       config.AutomaticAdaptiveSettings, config.DeltaTime,
                       config.ByDegrees, config.MaxSearchAngle,
                       config.RoutingEffortPercent, config.UseReverseReachabilityRecovery,
-                      config.LimitPassageDuration, config.PassageDurationDays};
+                      config.LimitPassageDuration, config.PassageDurationDays,
+                      config.AllowSpatialWindFallback};
   };
   const auto previous = values();
   if (scope != RoutingDefaultsScope::Advanced) {
@@ -35,6 +36,7 @@ bool RestoreRoutingDefaults(Configuration& config, RoutingDefaultsScope scope) {
     config.EngineSettings.ResetOriginalToBalanced();
     config.EngineSettings.ResetQuickToBalanced();
     config.LimitPassageDuration = false;
+    config.AllowSpatialWindFallback = false;
     config.PassageDurationDays = Configuration::kDefaultPassageDurationDays;
   }
   return previous != values();
@@ -70,6 +72,7 @@ void SaveRoutingDefaultsForNewRoutes(wxConfigBase& preferences,
       preferences.Write("RoutingEffortPercent", defaults.RoutingEffortPercent);
       preferences.Write("UseReverseReachabilityRecovery", defaults.UseReverseReachabilityRecovery);
       preferences.Write("LimitPassageDuration", defaults.LimitPassageDuration);
+      preferences.Write("AllowSpatialWindFallback", defaults.AllowSpatialWindFallback);
       preferences.Write("PassageDurationDays", defaults.PassageDurationDays);
       WriteRoutingEngineSettingsWith(defaults.EngineSettings,
           [&](std::string_view key, const wxString& value) {

@@ -24,8 +24,14 @@ void addUsage(EnvironmentalSourceUsage& usage,
   if (duration <= Duration::zero()) return;
   if (environment.wind.metadata.source == EnvironmentalSource::GribForecast)
     usage.gribWindDuration += duration;
-  else if (environment.wind.metadata.source == EnvironmentalSource::Climatology)
+  else if (environment.wind.metadata.source == EnvironmentalSource::Climatology) {
     usage.climatologyWindDuration += duration;
+    const auto reason = environment.wind.metadata.fallbackReasonCode;
+    if (IsWindForecastGap(reason))
+      usage.climatologyWindGapDuration += duration;
+    else if (reason == TransitionReason::TemporalCoverageEnded)
+      usage.climatologyWindAfterForecastDuration += duration;
+  }
   if (environment.current.metadata.source == EnvironmentalSource::GribForecast)
     usage.gribCurrentDuration += duration;
   else if (environment.current.metadata.source ==

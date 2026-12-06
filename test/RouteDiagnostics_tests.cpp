@@ -257,6 +257,60 @@ TEST(RouteDiagnostics, ReportsValidatedFallbackEvenWhenEveryLegStartsInGrib) {
   result.validation.environment.climatologyWindDuration = wr::Duration{};
   EXPECT_EQ(Find(weather_routing::DescribeRoutingResult(result),"usage.climatology_wind"),nullptr);
 }
+TEST(RouteDiagnostics, ReportsWindGridExitReentryAndExpirySeparately) {
+  const auto grib = wr::EnvironmentalSource::GribForecast;
+  const auto climo = wr::EnvironmentalSource::Climatology;
+  const auto outside = wr::TransitionReason::GeographicCoverageEnded;
+  const auto restored = wr::TransitionReason::HigherPrioritySourceRestored;
+  const auto ended = wr::TransitionReason::TemporalCoverageEnded;
+  auto result = Completed();
+  auto& usage = result.validation.environment;
+  usage.gribWindDuration = std::chrono::hours{1};
+  usage.climatologyWindDuration = std::chrono::hours{2};
+  usage.climatologyWindGapDuration = std::chrono::minutes{30};
+  usage.climatologyWindAfterForecastDuration = std::chrono::minutes{90};
+  const auto& leg = result.legs.front();
+  result.validation.sourceTransitions = {
+      {wr::EnvironmentalVariable::Wind, grib, climo, leg.start,
+       leg.startTime + std::chrono::minutes{10}, outside},
+      {wr::EnvironmentalVariable::Wind, climo, grib, leg.end,
+       leg.startTime + std::chrono::minutes{40}, restored, false, outside},
+      {wr::EnvironmentalVariable::Wind, grib, climo, result.legs.back().start,
+       leg.startTime + std::chrono::minutes{90}, ended}};
+  const auto report = weather_routing::DescribeRoutingResult(result);
+  const auto* gap = Find(report, "usage.climatology_wind_gap");
+  ASSERT_NE(gap, nullptr);
+  EXPECT_TRUE(gap->detail.Contains("30 min"));
+  EXPECT_TRUE(gap->detail.Contains("Outside GRIB wind coverage"));
+  EXPECT_TRUE(gap->detail.Contains("Re-entered GRIB wind coverage"));
+  EXPECT_FALSE(gap->detail.Contains("after forecast end"));
+  const auto* expired = Find(report, "usage.climatology_wind_after_forecast");
+  ASSERT_NE(expired, nullptr);
+  EXPECT_TRUE(expired->detail.Contains("1 h 30 min"));
+  EXPECT_TRUE(expired->detail.Contains("after forecast end"));
+  EXPECT_FALSE(expired->detail.Contains("Re-entered"));
+  EXPECT_EQ(Find(report, "usage.climatology_wind"), nullptr);
+}
+
+TEST(RouteDiagnostics, StrictWindCoverageAllowsLaterArrivalOutsideTheGrid) {
+  const auto departure = wr::TimePoint{std::chrono::hours{24}};
+  const wr::GeoPoint inside{30, -140};
+  const wr::GeoPoint outside{30, -160};
+  auto coverage = Forecast();
+  coverage.ends = departure + std::chrono::hours{24};
+  const auto check = [&](wr::GeoPoint start, wr::GeoPoint end) {
+    return weather_routing::CheckForecastWindCoverage(coverage, start, end, departure,
+                                                      true, false);
+  };
+  EXPECT_TRUE(check(outside, inside).HasErrors());
+  EXPECT_FALSE(check(inside, outside).HasErrors());
+  coverage.available = false;
+  coverage.ends = departure;
+  EXPECT_TRUE(check(outside, inside).HasErrors());
+  coverage.ends = departure - std::chrono::seconds{1};
+  EXPECT_FALSE(check(outside, inside).HasErrors());
+}
+
 TEST(RouteDiagnostics, ReportsValidatedCurrentAndWaveChangesInsideLegs) {
   auto result=Completed();
   for(auto& leg:result.legs) {

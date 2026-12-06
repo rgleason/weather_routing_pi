@@ -323,6 +323,23 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
   m_sPassageDurationDays->Bind(wxEVT_TEXT,
       [this](wxCommandEvent& event) { HandleEngineEdit(event.GetEventObject()); });
 
+  auto* coverageBox = new wxStaticBoxSizer(
+      wxVERTICAL, engineSettingsBox, _("Wind forecast coverage"));
+  auto* coverageParent = coverageBox->GetStaticBox();
+  m_cbAllowSpatialWindFallback = new wxCheckBox(
+      coverageParent, wxID_ANY, _("Use climatology wind in GRIB coverage gaps"),
+      wxDefaultPosition, wxDefaultSize, wxCHK_3STATE);
+  const auto coverageHelp = _("Allows historical wind outside the forecast area "
+      "or where wind data are missing. When off, climatology wind can take "
+      "over after the wind forecast ends. Requires a Climatology wind mode.");
+  m_cbAllowSpatialWindFallback->SetToolTip(coverageHelp);
+  m_cbAllowSpatialWindFallback->Bind(wxEVT_CHECKBOX, &ConfigurationDialog::OnUpdate, this);
+  coverageBox->Add(m_cbAllowSpatialWindFallback, 0, wxEXPAND | wxALL, 5);
+  auto* coverageText = new wxStaticText(coverageParent, wxID_ANY, coverageHelp);
+  coverageText->Wrap(WR_FromDIP(this, 350));
+  coverageBox->Add(coverageText, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 5);
+  m_pMainEngine->GetContainingSizer()->Add(coverageBox, 0, wxEXPAND | wxALL, 5);
+
   auto* forecastBox = new wxStaticBoxSizer(
       wxVERTICAL, engineSettingsBox, _("Forecast access"));
   auto* forecastParent = forecastBox->GetStaticBox();
@@ -1419,6 +1436,7 @@ void ConfigurationDialog::SetConfigurations(
   SET_CHECKBOX(RequireWaveCoverage);
 
   SET_CHECKBOX(UseGrib);
+  SET_CHECKBOX(AllowSpatialWindFallback);
   SET_CONTROL(ClimatologyType, m_cClimatologyType, SetSelection, int, -1);
   SET_CHECKBOX(AllowDataDeficient);
   SET_SPIN_VALUE(WindStrength, (int)((*it).WindStrength * 100));
@@ -1537,7 +1555,7 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
       control != m_sQuickMemoryBudgetMiB && control != m_cbExploreComfortAlternatives &&
       control != m_sComfortAdditionalPercent && control != m_sComfortMaximumSeconds &&
       control != m_sMainGribTimelineCacheMiB && control != m_sQuickGribTimelineCacheMiB &&
-      control != m_cShorelineResolution)
+      control != m_cShorelineResolution && control != m_cbAllowSpatialWindFallback)
     return false;
   if (m_bBlockUpdate) return true;
   // A text/spin event queued before a mode change must not overwrite saved
@@ -1553,6 +1571,11 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
       if (m_cbLimitPassageDuration->Get3StateValue() == wxCHK_UNDETERMINED)
         continue;
       config.LimitPassageDuration = m_cbLimitPassageDuration->IsChecked();
+    }
+    if (control == m_cbAllowSpatialWindFallback) {
+      if (m_cbAllowSpatialWindFallback->Get3StateValue() == wxCHK_UNDETERMINED)
+        continue;
+      config.AllowSpatialWindFallback = m_cbAllowSpatialWindFallback->IsChecked();
     }
     if (control == m_sPassageDurationDays) {
       config.PassageDurationDays = m_sPassageDurationDays->GetValue();
@@ -1778,6 +1801,7 @@ void ConfigurationDialog::UpdateEngineControls() {
       engine == weather_routing::RoutingEngine::Quick2);
   m_cbAutomaticAdaptiveSettings->Enable(!running && nativeSettings && !fixedSearchPolicy && !cowboy);
   m_cbLimitPassageDuration->Enable(!running);
+  m_cbAllowSpatialWindFallback->Enable(!running);
   m_sPassageDurationDays->Enable(!running &&
       m_cbLimitPassageDuration->Get3StateValue() == wxCHK_CHECKED);
   m_sTimeStepHours->Enable(!running && !atlas && !managedStep);
@@ -1951,7 +1975,8 @@ void ConfigurationDialog::OnRestoreRoutingDefaults(wxCommandEvent&) {
       text += _("Advanced: Automatic adaptive settings on; all engines except Cowboy enabled for Auto and All. "
           "Balanced search (1-hour nominal step, Standard 3-hour offshore step, 10-degree headings, "
           "120-degree Max Search Angle, 100% configured effort, reverse reachability recovery off). "
-          "Passage duration limit off (30 days if enabled).\n\n");
+          "Passage duration limit off (30 days if enabled). "
+          "Climatology wind in GRIB coverage gaps off.\n\n");
     unsigned changed = 0;
     text += _("Routes to update:\n");
     if (m_WeatherRouting.CanRestoreRoutingDefaults(routes)) {
@@ -2579,6 +2604,26 @@ bool ConfigurationDialog::RunEngineHostContract() {
   passed &= durationPassed;
   wxLogMessage("WR_PASSAGE_DURATION_CONFIGURATION_CONTRACT passed=%d",
                durationPassed ? 1 : 0);
+
+  tick(m_cbAllowSpatialWindFallback, true);
+  auto coverage = routes.front()->GetConfiguration();
+  SetConfigurations({coverage});
+  bool coveragePassed = coverage.AllowSpatialWindFallback &&
+      m_cbAllowSpatialWindFallback->IsChecked();
+  tick(m_cbAllowSpatialWindFallback, false);
+  coverage = routes.front()->GetConfiguration();
+  coveragePassed &= !coverage.AllowSpatialWindFallback &&
+      saved.UseGrib == coverage.UseGrib &&
+      saved.ClimatologyType == coverage.ClimatologyType;
+  if (auto* config = GetOCPNConfigObject()) {
+    coveragePassed &= !config->ReadBool(
+        "/PlugIns/WeatherRouting/LastUsedConfiguration/AllowSpatialWindFallback", true);
+  } else {
+    coveragePassed = false;
+  }
+  wxLogMessage("WR_WIND_COVERAGE_CONFIGURATION_CONTRACT passed=%d",
+               coveragePassed ? 1 : 0);
+  passed &= coveragePassed;
 
   const auto engineBeforeCumulative = routes.front()->GetConfiguration().EngineSettings;
   choose(m_cClimatologyType, RouteMapConfiguration::MOST_LIKELY);

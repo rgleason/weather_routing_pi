@@ -50,6 +50,7 @@
 #include <wx/scrolwin.h>
 
 #include <json/json.h>
+#include <utility>
 
 #include <stdlib.h>
 #include <math.h>
@@ -1896,6 +1897,18 @@ void WeatherRouting::HandleReadOnlyGribForecast(
     const wxString& token, const GribRecordSet* const* records, std::size_t count,
     std::size_t provider_bytes, std::shared_ptr<const void> lease) {
   if (!ExpectsReadOnlyGribReply(token)) return;
+  if (!lease) {
+    for (std::size_t i = count; i > 0; --i) {
+      const auto* record = records[i - 1];
+      if (record && record->m_Reference_Time >= 0 &&
+          record->m_GribRecordPtrArray[Idx_WIND_VX] &&
+          record->m_GribRecordPtrArray[Idx_WIND_VY]) {
+        m_GribWindForecastEndReply = record->m_Reference_Time;
+        break;
+      }
+    }
+    return;
+  }
   const bool admitted = m_GribTimelineFrameCache->ImportSource(
       records, count, std::move(lease), m_GribSourceAllowanceMiB, provider_bytes);
   if (admitted) {
@@ -1924,6 +1937,22 @@ void WeatherRouting::HandleGribTimelineFrame(
     m_PendingGribRequests.erase(found);
   }
 
+  if (!windForecastEnd && m_GribSourceRequestToken.empty() &&
+      (!frame || !frame->m_GribRecordPtrArray[Idx_WIND_VX] ||
+                 !frame->m_GribRecordPtrArray[Idx_WIND_VY])) {
+    // xGRIB versions that share the loaded dataset may still omit the end
+    // time from timeline replies. Borrow its metadata from the active file.
+    m_GribWindForecastEndReply.reset();
+    m_GribSourceRequestToken = wxString::Format("%s%llu",
+        wxString::FromUTF8(kWindCoverageRequestPrefix.data(), kWindCoverageRequestPrefix.size()),
+        static_cast<unsigned long long>(m_NextGribRequestToken++));
+    Json::Value request;
+    request["Version"] = kReadOnlyGribForecastVersion;
+    request["RequestToken"] = m_GribSourceRequestToken.ToStdString();
+    SendPluginMessage("WR_READ_ONLY_GRIB_REQUEST", Json::FastWriter().write(request));
+    m_GribSourceRequestToken.clear();
+    windForecastEnd = std::exchange(m_GribWindForecastEndReply, std::nullopt);
+  }
   pending->cache->PublishFrame(pending->request, frame, windForecastEnd);
   wxLogMessage(
       "WR_GRIB_BROKER delivered token=%s timeline_key=%lld valid=%d",
@@ -10430,6 +10459,9 @@ bool WeatherRouting::OpenXML(wxString filename, bool reportfailure) {
         configuration.CycloneDays = AttributeInt(e, "CycloneDays", 0);
 
         configuration.UseGrib = AttributeBool(e, "UseGrib", true);
+        // Routes saved before 1.50.3 already allowed this fallback.
+        configuration.AllowSpatialWindFallback =
+            AttributeBool(e, "AllowSpatialWindFallback", true);
         configuration.ClimatologyType =
             (RouteMapConfiguration::ClimatologyDataType)AttributeInt(
                 e, "ClimatologyType", RouteMapConfiguration::CUMULATIVE_MAP);
@@ -10626,6 +10658,8 @@ void WeatherRouting::SaveXML(wxString filename) {
     c->SetAttribute("CycloneDays", configuration.CycloneDays);
 
     c->SetAttribute("UseGrib", configuration.UseGrib);
+    c->SetAttribute("AllowSpatialWindFallback",
+                    configuration.AllowSpatialWindFallback);
     c->SetAttribute("ClimatologyType", configuration.ClimatologyType);
     c->SetAttribute("AllowDataDeficient", configuration.AllowDataDeficient);
     c->SetDoubleAttribute("WindStrength", configuration.WindStrength);
@@ -13533,6 +13567,10 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
       configuration.DeltaTime, configuration.ByDegrees,
       configuration.WindStrength * 100.0, configuration.MaxTrueWindKnots,
       configuration.MaxApparentWindKnots, configuration.MaxSwellMeters);
+  if (configuration.UseGrib)
+    setupDiagnostics.context += "\n" + (configuration.AllowSpatialWindFallback
+        ? _("Climatology wind in GRIB coverage gaps enabled")
+        : _("Climatology wind in GRIB coverage gaps disabled"));
   setupDiagnostics.context += wxString::Format(
       _("\nMax Diverted Course: %.0f degrees; Max Course Angle: %.0f degrees; Max Search Angle: %.0f degrees"),
       configuration.MaxDivertedCourse, configuration.MaxCourseAngle,
@@ -14459,6 +14497,8 @@ void WeatherRouting::SaveLastUsedConfigurationDefaults(
   pConf->Write(_T("CycloneMonths"), configuration.CycloneMonths);
   pConf->Write(_T("CycloneDays"), configuration.CycloneDays);
   pConf->Write(_T("UseGrib"), configuration.UseGrib);
+  pConf->Write(_T("AllowSpatialWindFallback"),
+               configuration.AllowSpatialWindFallback);
   pConf->Write(_T("ClimatologyType"),
                static_cast<long>(configuration.ClimatologyType));
   pConf->Write(_T("AllowDataDeficient"), configuration.AllowDataDeficient);
@@ -14603,6 +14643,8 @@ void WeatherRouting::ApplyLastUsedConfigurationDefaults(
   pConf->Read(_T("CycloneDays"), &configuration.CycloneDays,
               configuration.CycloneDays);
   pConf->Read(_T("UseGrib"), &configuration.UseGrib, configuration.UseGrib);
+  pConf->Read(_T("AllowSpatialWindFallback"),
+              &configuration.AllowSpatialWindFallback, false);
   long climatology_type = configuration.ClimatologyType;
   pConf->Read(_T("ClimatologyType"), &climatology_type, climatology_type);
   configuration.ClimatologyType =
