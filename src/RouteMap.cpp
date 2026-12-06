@@ -359,7 +359,7 @@ bool RouteMap::AcquireGribTimelineFrame(const wxDateTime& time,
   const auto requestedTime = [&] {
     return _("Requested time: ") + time.Format("%Y-%m-%d %H:%M:%S", wxDateTime::UTC) + " UTC";
   };
-  if (reply.windForecastEnd) {
+  if (reply.windForecastEnd && key > *reply.windForecastEnd) {
     if (!m_ReportedForecastEnd.exchange(true, std::memory_order_relaxed)) {
       const wxDateTime end(static_cast<time_t>(*reply.windForecastEnd));
       AddDiagnostic({"provider.forecast_ended",

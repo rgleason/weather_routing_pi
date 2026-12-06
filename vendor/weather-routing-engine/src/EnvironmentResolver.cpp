@@ -125,10 +125,14 @@ void appendTransitions(std::vector<EnvironmentalSourceTransition>& transitions,
                        TimePoint time, const EnvironmentalPolicy& policy) {
   const auto add = [&](EnvironmentalVariable variable,
                        EnvironmentalSource before, EnvironmentalSource after,
-                       bool acknowledgement) {
-    if (before == after) return;
-    transitions.push_back({variable, before, after, position, time,
-                           transitionReason(before, after), acknowledgement});
+                       bool acknowledgement,
+                       TransitionReason beforeReason = TransitionReason::InitialSource,
+                       TransitionReason afterReason = TransitionReason::InitialSource) {
+    if (before == after && beforeReason == afterReason) return;
+    const auto reason = afterReason == TransitionReason::InitialSource
+        ? transitionReason(before, after) : afterReason;
+    transitions.push_back({variable, before, after, position, time, reason,
+                           acknowledgement, beforeReason});
   };
   const EnvironmentalSource missing = EnvironmentalSource::Missing;
   add(EnvironmentalVariable::Wind,
@@ -136,7 +140,10 @@ void appendTransitions(std::vector<EnvironmentalSourceTransition>& transitions,
       current.wind.available ? current.wind.metadata.source : missing,
       current.wind.metadata.source == EnvironmentalSource::Climatology &&
           policy.climatology ==
-              ClimatologyFallbackPolicy::RequireExplicitAcknowledgement);
+              ClimatologyFallbackPolicy::RequireExplicitAcknowledgement,
+      previous ? previous->wind.metadata.fallbackReasonCode
+               : TransitionReason::InitialSource,
+      current.wind.metadata.fallbackReasonCode);
   add(EnvironmentalVariable::Current,
       previous ? previous->current.metadata.source : missing,
       current.current.available ? current.current.metadata.source : missing,

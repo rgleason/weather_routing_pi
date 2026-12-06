@@ -150,7 +150,8 @@ public:
       }
     }
     if (!result->m_GribRecordPtrArray[Idx_WIND_VX] ||
-        !result->m_GribRecordPtrArray[Idx_WIND_VY]) return {{}, Status::NoWind};
+        !result->m_GribRecordPtrArray[Idx_WIND_VY])
+      return {{}, Status::NoWind, last_wind_};
     return {Shared_GribRecordSet(std::move(result)), Status::Available, last_wind_};
   }
 
@@ -326,8 +327,6 @@ void GribTimelineFrameCache::PublishFrame(
   if (!grib || !grib->m_GribRecordPtrArray[Idx_WIND_VX] ||
       !grib->m_GribRecordPtrArray[Idx_WIND_VY]) {
     if (cache_.DiscardUnusedPrefetch(request)) return;
-    if (windForecastEnd && request.key <= *windForecastEnd)
-      windForecastEnd.reset();
     Publish(request, {{}, grib ? Status::NoWind : Status::NoFrame,
                       windForecastEnd});
     return;

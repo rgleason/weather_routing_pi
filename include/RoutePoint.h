@@ -356,7 +356,12 @@ public:
     MOTOR_USED = 128,
 
     /** Sailing performance was estimated outside supplied polar wind data. */
-    POLAR_WIND_ESTIMATED = 256
+    POLAR_WIND_ESTIMATED = 256,
+
+    CLIMATOLOGY_WIND_OUTSIDE_GRID = 512,
+    CLIMATOLOGY_WIND_MISSING_CELL = 1024,
+    CLIMATOLOGY_WIND_AFTER_FORECAST = 2048,
+    CLIMATOLOGY_WIND_NO_FRAME = 4096
   };
   int data_mask;
 };

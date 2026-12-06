@@ -17,6 +17,8 @@
 #endif
 
 namespace {
+namespace wr = supercpn::weather_routing;
+
 wxString DurationText(std::int64_t seconds) {
   const auto hours = static_cast<long long>(seconds / 3600);
   auto text = wxString::Format("%lld h %02lld min", hours % 24,
@@ -153,6 +155,9 @@ RouteComparisonDialog::RouteComparisonDialog(WeatherRouting& routing, bool parti
     m_List->InsertColumn(16, _("Search stage"));
   } else {
     m_List->InsertColumn(14, _("Distance (NM)"));
+    m_List->InsertColumn(15, _("GRIB wind"));
+    m_List->InsertColumn(16, _("Climatology in GRIB gaps"));
+    m_List->InsertColumn(17, _("Climatology after forecast"));
   }
 #ifdef __OCPN__ANDROID__
   // Keep the shared row model and selection handlers; present its values as
@@ -559,6 +564,23 @@ void RouteComparisonDialog::Collect() {
   }
 }
 
+namespace {
+double CandidateDistance(const auto& entry) {
+  return std::accumulate(entry.segments.begin(), entry.segments.end(), 0.0,
+      [](double total, const auto& segment) {
+        return total + segment.candidate.result->metrics.distanceNm;
+      });
+}
+
+std::int64_t CandidateWindDuration(const auto& entry,
+                                   wr::Duration wr::EnvironmentalSourceUsage::*field) {
+  return std::accumulate(entry.segments.begin(), entry.segments.end(), std::int64_t{},
+      [field](std::int64_t seconds, const auto& segment) {
+        return seconds + (segment.candidate.result->validation.environment.*field).count();
+      });
+}
+} // namespace
+
 void RouteComparisonDialog::Populate() {
   m_Updating = true;
   for (auto& entry : m_Entries)
@@ -578,13 +600,18 @@ void RouteComparisonDialog::Populate() {
       case 11: return e.fullComfort.durationSeconds > 0 ?
           double(e.fullComfort.waveCoveredSeconds) / e.fullComfort.durationSeconds : 0;
       case 12: return e.fullComfort.durationSeconds - e.fullComfort.waveCoveredSeconds;
-      case 14: return m_Partials ? e.segments.front().candidate.remainingNm :
-          std::accumulate(e.segments.begin(), e.segments.end(), 0.0,
-              [](double total, const auto& segment) {
-                return total + segment.candidate.result->metrics.distanceNm;
-              });
-      default: return e.metric.elapsedSeconds;
+      case 14: return m_Partials ? e.segments.front().candidate.remainingNm : CandidateDistance(e);
+      case 15:
+        if (!m_Partials) return CandidateWindDuration(e, &wr::EnvironmentalSourceUsage::gribWindDuration);
+        break;
+      case 16:
+        if (!m_Partials) return CandidateWindDuration(e, &wr::EnvironmentalSourceUsage::climatologyWindGapDuration);
+        break;
+      case 17:
+        return CandidateWindDuration(e, &wr::EnvironmentalSourceUsage::climatologyWindAfterForecastDuration);
+      default: break;
     }
+    return e.metric.elapsedSeconds;
   };
   std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
     if (m_SortColumn == 0 || m_SortColumn == 1) {
@@ -627,11 +654,11 @@ void RouteComparisonDialog::Populate() {
       m_RowValues.back().push_back(wxString::Format("%.5f, %.5f", end.latitude, end.longitude));
       m_RowValues.back().push_back(wxString::FromUTF8(candidate.partialStage.c_str()));
     } else {
-      const double distance = std::accumulate(e.segments.begin(), e.segments.end(), 0.0,
-          [](double total, const auto& segment) {
-            return total + segment.candidate.result->metrics.distanceNm;
-          });
-      m_RowValues.back().push_back(wxString::Format("%.1f", distance));
+      m_RowValues.back().push_back(wxString::Format("%.1f", CandidateDistance(e)));
+      for (auto field : {&wr::EnvironmentalSourceUsage::gribWindDuration,
+                         &wr::EnvironmentalSourceUsage::climatologyWindGapDuration,
+                         &wr::EnvironmentalSourceUsage::climatologyWindAfterForecastDuration})
+        m_RowValues.back().push_back(TableDuration(CandidateWindDuration(e, field)));
     }
     const auto& values = m_RowValues.back();
     const long row = m_List->InsertItem(m_List->GetItemCount(), values.front());
@@ -751,6 +778,30 @@ void RouteComparisonDialog::Preview(std::size_t index) {
     text = wxString::Format(_("Incomplete - destination not reached. %s: endpoint %.5f, %.5f at %s UTC; elapsed %s; %.3f NM remaining (straight line).\n"),
         entry.engine, end.latitude, end.longitude, UtcText(entry.eta),
         DurationText(entry.metric.elapsedSeconds), candidate.remainingNm);
+  }
+  if (!m_Partials) {
+    const Entry* fastest = &entry;
+    const Entry* shortest = &entry;
+    for (const auto& candidate : m_Entries) {
+      if (candidate.departure != entry.departure) continue;
+      if (candidate.metric.elapsedSeconds < fastest->metric.elapsedSeconds)
+        fastest = &candidate;
+      if (CandidateDistance(candidate) < CandidateDistance(*shortest))
+        shortest = &candidate;
+    }
+    if (CandidateDistance(*shortest) + 0.05 < CandidateDistance(*fastest)) {
+      const auto describe = [](const Entry& candidate) {
+        return wxString::Format(_("%s, %s passage, %.1f NM, %s on GRIB wind, "
+                                 "%s on climatology in coverage gaps, %s on climatology after forecast"),
+            candidate.engine, DurationText(candidate.metric.elapsedSeconds),
+            CandidateDistance(candidate),
+            DurationText(CandidateWindDuration(candidate, &wr::EnvironmentalSourceUsage::gribWindDuration)),
+            DurationText(CandidateWindDuration(candidate, &wr::EnvironmentalSourceUsage::climatologyWindGapDuration)),
+            DurationText(CandidateWindDuration(candidate, &wr::EnvironmentalSourceUsage::climatologyWindAfterForecastDuration)));
+      };
+      text += wxString::Format(_("Fastest for this departure: %s.\nShortest for this departure: %s.\n"),
+                               describe(*fastest), describe(*shortest));
+    }
   }
   if (previous) text.Prepend(_("Previous calculation. Compute again to apply the restored settings.\n"));
   const auto& full = entry.fullComfort;

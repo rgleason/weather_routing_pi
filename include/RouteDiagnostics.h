@@ -44,7 +44,7 @@ RouteDiagnosticReport CheckForecastWindCoverage(
     supercpn::weather_routing::GeoPoint start,
     supercpn::weather_routing::GeoPoint destination,
     supercpn::weather_routing::TimePoint departure,
-    bool usableFallback);
+    bool usableFallback, bool allowWindCoverageGaps = true);
 RouteDiagnosticReport ReconcileRouteDiagnostics(RouteDiagnosticReport report,
     const wxString& error, const wxString& failureReason,
     const wxString& weatherError, bool memoryExhausted);

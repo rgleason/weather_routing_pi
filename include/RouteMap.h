@@ -564,6 +564,7 @@ struct RouteMapConfiguration {
    * climatological averages.
    */
   bool UseGrib;
+  bool AllowSpatialWindFallback{false};
   /**
    * Controls how climatology data is used for weather routing calculations.
    *
@@ -810,6 +811,7 @@ struct RouteMapConfiguration {
    * other components may require conversion to local time.
    */
   wxDateTime time;
+  wxDateTime wind_forecast_end;
 
   /**
    * Indicates if the current GRIB data is being used outside its valid time
@@ -1318,9 +1320,12 @@ protected:
     // The main thread services this through the same bounded cache as native
     // routing. An empty frame allows propagation to use the wind atlas.
     Shared_GribRecordSet frame;
-    AcquireGribTimelineFrame(time, frame);
+    std::optional<std::int64_t> windForecastEnd;
+    AcquireGribTimelineFrame(time, frame, 30000, nullptr, &windForecastEnd);
     Lock();
     if (!m_CancellationFlag->load(std::memory_order_relaxed)) {
+      m_Configuration.wind_forecast_end = windForecastEnd
+          ? wxDateTime(static_cast<time_t>(*windForecastEnd)) : wxDateTime{};
       m_SharedNewGrib = std::move(frame);
       m_NewGrib = m_SharedNewGrib.GetGribRecordSet();
       m_bNeedsGrib = false;

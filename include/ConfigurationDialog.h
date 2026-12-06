@@ -163,6 +163,7 @@ protected:
 
 private:
   void SaveReadOnlyGribForecastSettings();
+  wxCheckBox* m_cbAllowSpatialWindFallback{};
   wxCheckBox* m_cbReadOnlyGribForecast{};
   wxChoice* m_cReadOnlyGribAllowance{};
   wxSpinCtrl* m_sReadOnlyGribLimitMiB{};

@@ -43,6 +43,22 @@ enum class EnvironmentalSource {
   Missing
 };
 
+enum class TransitionReason {
+  InitialSource,
+  ParameterUnavailable,
+  GeographicCoverageEnded,
+  TemporalCoverageEnded,
+  MissingCell,
+  HigherPrioritySourceRestored,
+  ExplicitZeroAssumption
+};
+
+constexpr bool IsWindForecastGap(TransitionReason reason) {
+  return reason == TransitionReason::GeographicCoverageEnded ||
+         reason == TransitionReason::MissingCell ||
+         reason == TransitionReason::ParameterUnavailable;
+}
+
 struct EnvironmentalSourceMetadata {
   EnvironmentalSource source{EnvironmentalSource::Missing};
   std::string datasetIdentity;
@@ -51,6 +67,7 @@ struct EnvironmentalSourceMetadata {
   std::optional<TimePoint> sourceTimestamp;
   std::optional<double> spatialResolutionDegrees;
   std::string fallbackReason;
+  TransitionReason fallbackReasonCode{TransitionReason::InitialSource};
   bool operator==(const EnvironmentalSourceMetadata&) const = default;
 };
 
@@ -83,16 +100,6 @@ struct EnvironmentalSnapshot {
   WaveSample waves;
 };
 
-enum class TransitionReason {
-  InitialSource,
-  ParameterUnavailable,
-  GeographicCoverageEnded,
-  TemporalCoverageEnded,
-  MissingCell,
-  HigherPrioritySourceRestored,
-  ExplicitZeroAssumption
-};
-
 struct EnvironmentalSourceTransition {
   EnvironmentalVariable variable{EnvironmentalVariable::Wind};
   EnvironmentalSource previousSource{EnvironmentalSource::Missing};
@@ -101,6 +108,7 @@ struct EnvironmentalSourceTransition {
   TimePoint time{};
   TransitionReason reason{TransitionReason::InitialSource};
   bool requiredAcknowledgement{};
+  TransitionReason previousReason{TransitionReason::InitialSource};
 };
 
 struct EnvironmentalSourceUsage {
@@ -112,6 +120,8 @@ struct EnvironmentalSourceUsage {
   Duration gribWaveDuration{};
   Duration missingWaveDuration{};
   Duration estimatedWaveDuration{};
+  Duration climatologyWindGapDuration{};
+  Duration climatologyWindAfterForecastDuration{};
 };
 
 enum class PropulsionMode { Sail, MotorSail, Motor };
