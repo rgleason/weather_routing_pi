@@ -1855,6 +1855,10 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       labeled.progress = [&overlay, generation = overlay.ModernProgressGeneration()](const auto& progress) {
         overlay.SetModernNativeProgress(progress, generation, _("Wayfinder"));
       };
+      if (selectedConfiguration.DetectLand && selectedConfiguration.shoreline_dataset) {
+        const AtlasShorelineHints shoreline(selectedConfiguration.shoreline_dataset);
+        return wayfinder::route(labeled, solveEnvironment, &shoreline).route;
+      }
       return wayfinder::route(labeled, solveEnvironment).route;
     }
     if (selectedConfiguration.EngineSettings.engine == weather_routing::RoutingEngine::Corridor) {

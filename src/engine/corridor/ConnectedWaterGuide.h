@@ -46,13 +46,26 @@ class ConnectedWaterGuide {
 
 public:
   ConnectedWaterGuide(const wr::RoutingRequest& request,
-                      const wr::LandAndBoundaryProvider& land)
+                      const wr::LandAndBoundaryProvider& land,
+                      bool sizeFromQueryBudget = false)
       : origin_(request.start),
         bearing_(wr::initialBearingDegrees(origin_, request.destination)) {
     const auto length = wr::distanceNm(origin_, request.destination);
     if (!std::isfinite(length) || length <= 60.) return;
-    const auto offshoreStep = std::clamp(length / 320., 5., 30.);
+    auto offshoreStep = std::clamp(length / 320., 5., 30.);
     const auto halfWidth = std::clamp(length * .35, 135., 430.);
+    // Reserve fine endpoint cells. Size the open-water mesh from estimated
+    // cells, so the reverse search can reach open water within its query
+    // budget even when the destination is on the far side of land.
+    const auto estimatedCells = [&] {
+      return (std::ceil((length + 2 * halfWidth - 120.) / offshoreStep) + 89.) *
+             (std::ceil((2 * halfWidth - 60.) / offshoreStep) + 45.);
+    };
+    // Each reached cell needs a point check and a connecting edge. Size the
+    // allocation for those minimum queries and account for extra edges in
+    // the existing live query limit.
+    while (sizeFromQueryBudget && estimatedCells() > queryLimit / 2)
+      offshoreStep *= 1.25;
     // Fine endpoint cells link the passage-wide field to small harbour exits.
     // The mesh extends behind each endpoint so the search can first sail away.
     along_.push_back(-halfWidth);

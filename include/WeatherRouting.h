@@ -347,7 +347,8 @@ public:
   void HandleReadOnlyGribForecast(const wxString& token,
                                   const GribRecordSet* const* records,
                                   std::size_t count, std::size_t provider_bytes,
-                                  std::shared_ptr<const void> lease);
+                                  std::shared_ptr<const void> lease,
+                                  const wxString& gridDetails);
   void OnGribRequestWakeup(wxThreadEvent& event);
 
   void RebuildList();
@@ -381,6 +382,8 @@ public:
       m_GribTimelineFrameCache;
   bool m_GribTimelineCacheBatchActive{false};
   wxString m_GribSourceRequestToken;
+  wxString m_GribSourceGridDetails;
+  void RequestGribSource(const wxString& tokenPrefix);
   std::optional<std::int64_t> m_GribWindForecastEndReply;
   wxString m_GribSourceFallbackDetail;
   int m_GribSourceAllowanceMiB{};

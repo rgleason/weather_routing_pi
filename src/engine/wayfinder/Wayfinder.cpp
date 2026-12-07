@@ -137,6 +137,7 @@ class Search {
   const wr::RoutingRequest& request_;
   const wr::RoutingEnvironment& environment_;
   const wr::LandAndBoundaryProvider* land_;
+  const wr::LandAndBoundaryProvider* shorelineHints_;
   wr::PolarPerformanceModel fallback_;
   const wr::VesselPerformanceModel& performance_;
   const Clock::time_point began_{Clock::now()};
@@ -178,6 +179,10 @@ class Search {
   std::uint64_t retryCeiling_{};
   double memoryRetryProgress_{};
   double sweepClosest_{};
+  unsigned stagnantClimatologySweeps_{};
+  std::uint64_t loopRejectedMotions_{};
+  std::size_t labelsCompacted_{};
+  bool detourRanking_{};
 
   void publishLayer(wr::TimePoint time) {
     const auto now = Clock::now();
@@ -202,6 +207,7 @@ class Search {
 
   bool allowanceExhausted() const {
     return request_.cancellation.cancelled() ||
+           stagnantClimatologySweeps_ >= 2 ||
            diagnostics_.generatedStates >= request_.limits.maximumGeneratedStates ||
            (retryCeiling_ && diagnostics_.generatedStates >= retryCeiling_);
   }
@@ -253,7 +259,8 @@ class Search {
     if (connected_ && connected_->available() && remaining > 12. &&
         wr::distanceNm(request_.start, state.position) > 20.) {
       const auto water = connected_->estimate(state.position, remaining, remaining);
-      estimate = std::max(estimate, std::min(1.18 * remaining + 16., water));
+      estimate = std::max(estimate, detourRanking_ ? water
+                                                  : std::min(1.18 * remaining + 16., water));
     }
     if (forecast_ && resolution_->forecastWeight != 0. && remaining > 60. &&
         wr::distanceNm(request_.start, state.position) > 30.) {
@@ -266,20 +273,21 @@ class Search {
     return estimate + .015 * state.manoeuvres;
   }
 
-  void retain(std::size_t parent, in::MotionCandidate candidate) {
+  bool retain(std::size_t parent, in::MotionCandidate candidate) {
     if (labels_.size() >= request_.limits.maximumRetainedStates ||
         hasRejectedPrefix(parent) || rejectedMotion(candidate.leg))
-      return;
+      return false;
     const auto& state = candidate.state;
     if (state.time >= request_.departure + request_.limits.maximumRouteDuration)
       request_.notePassageDurationBoundary();
     if (!valid(state.position) ||
         wr::distanceNm(request_.start, state.position) > request_.limits.maximumExplorationDistanceNm ||
         state.time >= request_.departure + best_)
-      return;
+      return false;
     if (loops(labels_, parent, candidate.leg)) {
       ++result_.rejectedLoops;
-      return;
+      ++loopRejectedMotions_;
+      return false;
     }
     const auto toGo = wr::distanceNm(state.position, request_.destination);
     sweepClosest_ = std::min(sweepClosest_, toGo);
@@ -308,6 +316,7 @@ class Search {
     labels_.push_back({std::move(candidate.state), parent, std::move(candidate.leg),
                        toGo, ranking, sailed, reversals});
     diagnostics_.retainedStates = std::max<std::uint64_t>(diagnostics_.retainedStates, labels_.size());
+    return true;
   }
 
   bool arrived(std::size_t at, in::MotionCandidate final) {
@@ -620,10 +629,17 @@ class Search {
       }
     }
     unsigned edges = 0;
+    const bool useWaterDistance = detourRanking_ &&
+        connected_ && connected_->available();
+    const auto distanceRemaining = useWaterDistance
+        ? connected_->estimate(state.position, remaining, remaining) : remaining;
     for (const auto point : visibility_) {
       const auto distance = wr::distanceNm(state.position, point);
-      if (distance < .12 || distance > std::max(5., trialDistance * 1.25) ||
-          wr::distanceNm(point, request_.destination) > remaining - .045 ||
+      if (distance < .12 || distance > std::max(5., trialDistance * 1.25)) continue;
+      const auto directRemaining = wr::distanceNm(point, request_.destination);
+      const auto waypointRemaining = useWaterDistance
+          ? connected_->estimate(point, directRemaining, directRemaining) : directRemaining;
+      if (waypointRemaining > distanceRemaining - .045 ||
           land_->segmentForbidden(state.position, point, request_.constraints.landSafetyMarginNm))
         continue;
       ++diagnostics_.generatedStates;
@@ -689,11 +705,14 @@ class Search {
       ++diagnostics_.generatedStates;
       auto motions = in::checkedMotion(request_, environment_, performance_, state, trial.heading,
           duration, slice, diagnostics_, &dataFailure_);
-      if (!motions.empty()) {
+      const bool producedMotion = !motions.empty();
+      bool retainedMotion = false;
+      for (auto& motion : motions)
+        retainedMotion = retain(at, std::move(motion)) || retainedMotion;
+      if (detourRanking_ ? retainedMotion : producedMotion) {
         ++sectors[sector];
         ++accepted;
       }
-      for (auto& motion : motions) retain(at, std::move(motion));
       if (openWater && accepted >= resolution_->offshoreChoices) break;
       if (selectiveCoast && accepted >= 8) break;
     }
@@ -761,6 +780,38 @@ class Search {
     return selected;
   }
 
+  // Once a layer is processed, only queued states and their ancestors can
+  // participate in another route. Keep the closest prefix for diagnostics.
+  // Compact in place so a longer passage can reuse its original label budget.
+  void compactInactiveLabels() {
+    const auto size = labels_.size();
+    std::vector<std::size_t> mapped(size, root);
+    const auto mark = [&](std::size_t index) {
+      while (index != root && mapped[index] == root) {
+        mapped[index] = 0;
+        index = labels_[index].parent;
+      }
+    };
+    for (const auto& [time, layer] : layers_)
+      for (auto index : layer) mark(index);
+    mark(closestLabel_);
+
+    std::size_t kept = 0;
+    for (std::size_t index = 0; index < size; ++index) {
+      if (mapped[index] == root) continue;
+      mapped[index] = kept;
+      if (index != kept) labels_[kept] = std::move(labels_[index]);
+      auto& parent = labels_[kept].parent;
+      if (parent != root) parent = mapped[parent];
+      ++kept;
+    }
+    for (auto& [time, layer] : layers_)
+      for (auto& index : layer) index = mapped[index];
+    if (closestLabel_ != root) closestLabel_ = mapped[closestLabel_];
+    labels_.resize(kept);
+    labelsCompacted_ += size - kept;
+  }
+
   void sweep(const Resolution& resolution, unsigned improvementLayers) {
     resolution_ = &resolution;
     layers_.clear();
@@ -788,7 +839,18 @@ class Search {
       layers_[elapsed.count() / resolution.quantum.count()].push_back(labels_.size() - 1);
     }
     ++attempt_;
+    const bool guard = !request_.passageDurationLimit && (detourRanking_ || length_ > 450.);
+    struct ProgressWindow {
+      Seconds began;
+      std::uint64_t generated;
+      double remaining;
+      std::uint64_t loopRejections;
+    };
+    std::optional<ProgressWindow> seasonalWindow;
     unsigned afterArrival = 0;
+    const auto labelLimit = request_.limits.maximumRetainedStates;
+    const auto compactionThreshold = labelLimit - labelLimit / 8;
+    auto nextCompaction = compactionThreshold;
     const bool hadArrival = !route_.legs.empty();
     while (!layers_.empty() && !stopped()) {
       auto layer = layers_.extract(layers_.begin());
@@ -802,14 +864,57 @@ class Search {
               (resolution.recovery ? std::chrono::hours{18} : std::chrono::hours{12}))
         break;
       ++result_.layers;
-      for (const auto index : select(std::move(layer.mapped()))) {
+      const auto selected = select(std::move(layer.mapped()));
+      for (const auto index : selected) {
         if (stopped()) break;
         if (hasRejectedPrefix(index)) continue;
         expand(index);
       }
       publishLayer(request_.departure + elapsed);
+      if (guard && route_.legs.empty()) {
+        const bool seasonalFrontier = !selected.empty() &&
+            (detourRanking_ || sweepClosest_ <= length_ * .65) &&
+            std::ranges::all_of(selected, [&](std::size_t index) {
+              const auto& leg = labels_[index].leg;
+              return !leg.stationaryWait &&
+                     leg.windSource.source == wr::EnvironmentalSource::Climatology;
+            });
+        auto remaining = sweepClosest_;
+        if (seasonalFrontier && detourRanking_ &&
+            connected_ && connected_->available()) {
+          remaining = std::numeric_limits<double>::infinity();
+          for (auto index : selected) {
+            const auto& label = labels_[index];
+            remaining = std::min(remaining, connected_->estimate(
+                label.state.position, label.remaining, label.remaining));
+          }
+        }
+        const auto progressDistance = detourRanking_
+            ? std::clamp(length_ * .01, .05, 5.) : 5.;
+        if (!seasonalFrontier) {
+          seasonalWindow.reset();
+        } else if (!seasonalWindow || seasonalWindow->remaining - remaining >= progressDistance) {
+          seasonalWindow = ProgressWindow{elapsed, diagnostics_.generatedStates, remaining,
+                                          loopRejectedMotions_};
+        } else if (elapsed - seasonalWindow->began >= std::chrono::days{7} &&
+                   diagnostics_.generatedStates - seasonalWindow->generated >= 12000 &&
+                   loopRejectedMotions_ > seasonalWindow->loopRejections) {
+          ++stagnantClimatologySweeps_;
+          diagnostics_.stageStopReasons.emplace_back(
+              "Wayfinder yielded after at least seven simulated days and 12000 proposals "
+              "without meaningful progress in climatology wind");
+          break;
+        }
+      }
       if (!hadArrival && !route_.legs.empty() && ++afterArrival >= improvementLayers)
         break;
+      if (detourRanking_ &&
+          labels_.size() >= nextCompaction && !layers_.empty()) {
+        compactInactiveLabels();
+        const auto growth = std::max<std::uint64_t>(1, labelLimit / 16);
+        nextCompaction = std::max(compactionThreshold,
+            std::min<std::uint64_t>(labelLimit, labels_.size() + growth));
+      }
     }
     diagnostics_.retainedStates = std::max<std::uint64_t>(
         diagnostics_.retainedStates, labels_.size());
@@ -859,6 +964,40 @@ class Search {
     sweep(retry, 4);
     if (route_.legs.empty() && diagnostics_.generatedStates >= retryCeiling_)
       diagnostics_.stageStopReasons.emplace_back("Wayfinder2 recovery reached its search allowance");
+    retryCeiling_ = 0;
+  }
+
+  void recoverAroundLand(Resolution retry) {
+    if (!route_.legs.empty())
+      return;
+    if (!loopRejectedMotions_ || request_.cancellation.cancelled() ||
+        diagnostics_.generatedStates >= request_.limits.maximumGeneratedStates) {
+      return;
+    }
+    const auto* shoreline = shorelineHints_ ? shorelineHints_ : land_;
+    if (!shoreline || !shoreline->supportsLandRejectionGuidance()) {
+      return;
+    }
+    if (!shoreline->segmentForbidden(request_.start, request_.destination,
+                                    request_.constraints.landSafetyMarginNm)) {
+      return;
+    }
+    connected_.emplace(request_, *shoreline, true);
+    if (!connected_->available()) {
+      return;
+    }
+    detourRanking_ = true;
+    visibility_ = connected_->route();
+    // After a change of guide, allow one fresh progress window.
+    stagnantClimatologySweeps_ = std::min(stagnantClimatologySweeps_, 1u);
+    diagnostics_.stageStopReasons.emplace_back(
+        "Wayfinder recovery prioritised distance around shoreline barriers");
+    retry.localFinish = true;
+    retry.recovery = true;
+    retryCeiling_ = diagnostics_.generatedStates + std::min(
+        request_.limits.maximumGeneratedStates - diagnostics_.generatedStates,
+        std::max<std::uint64_t>(1, request_.limits.maximumGeneratedStates / 3));
+    sweep(retry, 4);
     retryCeiling_ = 0;
   }
 
@@ -922,8 +1061,10 @@ class Search {
   }
 
 public:
-  Search(const wr::RoutingRequest& request, const wr::RoutingEnvironment& environment)
+  Search(const wr::RoutingRequest& request, const wr::RoutingEnvironment& environment,
+         const wr::LandAndBoundaryProvider* shorelineHints)
       : request_(request), environment_(environment), land_(environment.landAndBoundaries.get()),
+        shorelineHints_(shorelineHints),
         fallback_(request.vessel), performance_(environment.performance ? *environment.performance : fallback_),
         length_(wr::distanceNm(request.start, request.destination)),
         bearing_(wr::initialBearingDegrees(request.start, request.destination)),
@@ -956,6 +1097,13 @@ public:
         diagnostics_.stageStopReasons.emplace_back("Wayfinder rejected " +
             std::to_string(rejectedReplays_) + " candidate arrivals in chronological replay and " +
             std::to_string(rejectedApproaches_) + " for loops or repeated backtracking");
+      if (loopRejectedMotions_)
+        diagnostics_.stageStopReasons.emplace_back("Wayfinder rejected " +
+            std::to_string(loopRejectedMotions_) +
+            " moving proposals that crossed or retraced their own track");
+      if (labelsCompacted_)
+        diagnostics_.stageStopReasons.emplace_back("Wayfinder reused space from " +
+            std::to_string(labelsCompacted_) + " labels outside the active search");
       return std::move(result_);
     };
     route_.engineIdentity = "wayfinder";
@@ -1007,8 +1155,9 @@ public:
     if (land_ && land_->supportsLandRejectionGuidance() && length_ > 105.) {
       if (shore(request_.start, 12.)) departure_.emplace(request_, *land_);
       if (shore(request_.destination, 18.)) arrival_.emplace(request_, *land_, .8);
-      if (length_ < 650. && land_->segmentForbidden(request_.start, request_.destination,
-                                                  request_.constraints.landSafetyMarginNm))
+      if (length_ < 650. &&
+          land_->segmentForbidden(request_.start, request_.destination,
+                                  request_.constraints.landSafetyMarginNm))
         connected_.emplace(request_, *land_);
     }
     tryVisibilityRoute();
@@ -1063,9 +1212,14 @@ public:
     }
     retryWithoutForecastRanking(
         {quantum, coast, open, ocean ? 9u : 10u, ocean ? 25u : 15u, 0., 7, true});
+    recoverAroundLand({quantum, coast, open, ocean ? 9u : 10u,
+                       ocean ? 25u : 15u, 0., 7, true});
     if (!route_.legs.empty()) return finish(wr::RoutingStatus::Complete, "Validated");
     if (request_.cancellation.cancelled())
       return finish(wr::RoutingStatus::Cancelled, "Time-layer search cancelled");
+    if (stagnantClimatologySweeps_ >= 2)
+      return finish(wr::RoutingStatus::SearchIncomplete,
+                    "Wayfinder stopped after two stalled climatology searches");
     if (rejectedReplays_ || rejectedApproaches_) {
       std::string reason = firstReplayRejection_.empty()
           ? "Wayfinder rejected candidate arrivals for loops or repeated backtracking"
@@ -1082,6 +1236,11 @@ public:
 }  // namespace
 
 Result route(const wr::RoutingRequest& request, const wr::RoutingEnvironment& environment) {
-  return Search(request, environment).run();
+  return route(request, environment, nullptr);
+}
+
+Result route(const wr::RoutingRequest& request, const wr::RoutingEnvironment& environment,
+             const wr::LandAndBoundaryProvider* shorelineHints) {
+  return Search(request, environment, shorelineHints).run();
 }
 }  // namespace wayfinder
