@@ -17,4 +17,6 @@ struct Result {
 };
 
 Result route(const wr::RoutingRequest&, const wr::RoutingEnvironment&);
+Result route(const wr::RoutingRequest&, const wr::RoutingEnvironment&,
+             const wr::LandAndBoundaryProvider* shorelineHints);
 }  // namespace wayfinder
