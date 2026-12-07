@@ -1893,10 +1893,22 @@ bool WeatherRouting::ExpectsReadOnlyGribReply(const wxString& token) const {
   return !m_GribSourceRequestToken.empty() && m_GribSourceRequestToken == token;
 }
 
+void WeatherRouting::RequestGribSource(const wxString& tokenPrefix) {
+  m_GribSourceRequestToken = wxString::Format("%s%llu", tokenPrefix,
+      static_cast<unsigned long long>(m_NextGribRequestToken++));
+  Json::Value request;
+  request["Version"] = kReadOnlyGribForecastVersion;
+  request["RequestToken"] = m_GribSourceRequestToken.ToStdString();
+  SendPluginMessage("WR_READ_ONLY_GRIB_REQUEST", Json::FastWriter().write(request));
+  m_GribSourceRequestToken.clear();
+}
+
 void WeatherRouting::HandleReadOnlyGribForecast(
     const wxString& token, const GribRecordSet* const* records, std::size_t count,
-    std::size_t provider_bytes, std::shared_ptr<const void> lease) {
+    std::size_t provider_bytes, std::shared_ptr<const void> lease,
+    const wxString& gridDetails) {
   if (!ExpectsReadOnlyGribReply(token)) return;
+  m_GribSourceGridDetails = gridDetails;
   if (!lease) {
     for (std::size_t i = count; i > 0; --i) {
       const auto* record = records[i - 1];
@@ -1943,14 +1955,8 @@ void WeatherRouting::HandleGribTimelineFrame(
     // xGRIB versions that share the loaded dataset may still omit the end
     // time from timeline replies. Borrow its metadata from the active file.
     m_GribWindForecastEndReply.reset();
-    m_GribSourceRequestToken = wxString::Format("%s%llu",
-        wxString::FromUTF8(kWindCoverageRequestPrefix.data(), kWindCoverageRequestPrefix.size()),
-        static_cast<unsigned long long>(m_NextGribRequestToken++));
-    Json::Value request;
-    request["Version"] = kReadOnlyGribForecastVersion;
-    request["RequestToken"] = m_GribSourceRequestToken.ToStdString();
-    SendPluginMessage("WR_READ_ONLY_GRIB_REQUEST", Json::FastWriter().write(request));
-    m_GribSourceRequestToken.clear();
+    RequestGribSource(wxString::FromUTF8(kWindCoverageRequestPrefix.data(),
+                                         kWindCoverageRequestPrefix.size()));
     windForecastEnd = std::exchange(m_GribWindForecastEndReply, std::nullopt);
   }
   pending->cache->PublishFrame(pending->request, frame, windForecastEnd);
@@ -14006,6 +14012,12 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
     BeginGribTimelineCacheBatch(configuration, configuration.UseGrib);
   routemapoverlay->SetGribTimelineFrameCache(m_GribTimelineFrameCache);
   if (configuration.UseGrib) {
+    if (!m_GribSourceGridDetails.empty()) {
+      routemapoverlay->AddDiagnostic({"setup.grib_grid",
+          weather_routing::DiagnosticSeverity::Notice,
+          _("Forecast grid at calculation start"), m_GribSourceGridDetails,
+          {}, {}, true});
+    }
     if (m_GribTimelineFrameCache->SourceBytes()) {
       routemapoverlay->AddDiagnostic({"setup.grib_read_only",
           weather_routing::DiagnosticSeverity::Notice,
@@ -14086,6 +14098,7 @@ void WeatherRouting::BeginGribTimelineCacheBatch(
       availableMiB);
   m_GribTimelineCacheBatchActive = true;
   m_GribSourceFallbackDetail.clear();
+  m_GribSourceGridDetails.clear();
   const auto forecast = weather_routing::ReadOnlyGribForecastSettings::Load(
       *GetOCPNConfigObject());
   if (use_grib && forecast.enabled) {
@@ -14094,13 +14107,7 @@ void WeatherRouting::BeginGribTimelineCacheBatch(
     if (m_GribSourceAllowanceMiB >= weather_routing::kMinimumReadOnlyForecastMiB) {
       m_GribSourceFallbackDetail =
           _("The active GRIB provider supplied no compatible read-only forecast.");
-      m_GribSourceRequestToken = wxString::Format(
-          "read-only-grib-%llu", static_cast<unsigned long long>(m_NextGribRequestToken++));
-      Json::Value request;
-      request["Version"] = kReadOnlyGribForecastVersion;
-      request["RequestToken"] = m_GribSourceRequestToken.ToStdString();
-      SendPluginMessage("WR_READ_ONLY_GRIB_REQUEST", Json::FastWriter().write(request));
-      m_GribSourceRequestToken.clear();
+      RequestGribSource("read-only-grib-");
     } else {
       m_GribSourceFallbackDetail = _("Available memory is too low to retain a shared forecast.");
     }
@@ -14111,6 +14118,12 @@ void WeatherRouting::BeginGribTimelineCacheBatch(
         static_cast<unsigned long long>(m_GribTimelineFrameCache->SourceBytes()),
         static_cast<unsigned long long>(m_GribTimelineFrameCache->SourceViewLimitBytes()),
         m_GribSourceFallbackDetail);
+  }
+  if (use_grib && !m_GribTimelineFrameCache->SourceBytes() &&
+      m_GribSourceGridDetails.empty()) {
+    RequestGribSource(wxString::FromUTF8(kWindCoverageRequestPrefix.data(),
+                                         kWindCoverageRequestPrefix.size()));
+    m_GribWindForecastEndReply.reset();
   }
   wxLogMessage(
       "WR_GRIB_TIMELINE_CACHE_BEGIN engine=%s requested_mib=%d "

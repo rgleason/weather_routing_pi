@@ -525,11 +525,16 @@ void weather_routing_pi::SetPluginMessage(wxString& message_id,
 
     const auto* records = static_cast<const GribRecordSet* const*>(rows);
     const auto count = reply["Count"].asInt();
+    const auto gridText = reply["ForecastGridDetails"].isString()
+        ? reply["ForecastGridDetails"].asString() : std::string{};
+    const auto gridDetails = gridText.size() <= 4096
+        ? wxString::FromUTF8(gridText.data(), gridText.size()) : wxString{};
     if (std::string_view(reply["RequestToken"].asCString()).starts_with(
             kWindCoverageRequestPrefix)) {
       // Inspect just the timestamps and field presence during the synchronous
       // reply. Timeline clients keep no provider grids or lease.
-      m_pWeather_Routing->HandleReadOnlyGribForecast(token, records, count, 0, {});
+      m_pWeather_Routing->HandleReadOnlyGribForecast(token, records, count, 0, {},
+                                                    gridDetails);
       return;
     }
 
@@ -547,7 +552,8 @@ void weather_routing_pi::SetPluginMessage(wxString& message_id,
             (void)module;
           });
       m_pWeather_Routing->HandleReadOnlyGribForecast(token, records, count,
-          static_cast<std::size_t>(provider_bytes), std::move(lifetime));
+          static_cast<std::size_t>(provider_bytes), std::move(lifetime),
+          gridDetails);
     } catch (const std::bad_alloc&) {
       // The timeline service is still available for this batch.
     }
