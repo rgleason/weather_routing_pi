@@ -21,7 +21,8 @@ class ConnectedWaterGuide {
   static constexpr double radians = std::numbers::pi / 180.;
   static constexpr double infinity = std::numeric_limits<double>::infinity();
   static constexpr double earthRadiusNm = 3440.065;
-  static constexpr std::uint64_t queryLimit = 460000;
+  static constexpr double endpointDetailNm = 30.;
+  static constexpr std::uint64_t maximumQueries = 460000;
 
   wr::GeoPoint origin_;
   double bearing_;
@@ -45,27 +46,41 @@ class ConnectedWaterGuide {
   }
 
 public:
+  enum class Detail { Standard, Budgeted, WiderArrival };
+
   ConnectedWaterGuide(const wr::RoutingRequest& request,
                       const wr::LandAndBoundaryProvider& land,
-                      bool sizeFromQueryBudget = false)
+                      Detail detail = Detail::Standard,
+                      std::uint64_t priorQueries = 0)
       : origin_(request.start),
         bearing_(wr::initialBearingDegrees(origin_, request.destination)) {
     const auto length = wr::distanceNm(origin_, request.destination);
     if (!std::isfinite(length) || length <= 60.) return;
     auto offshoreStep = std::clamp(length / 320., 5., 30.);
-    const auto halfWidth = std::clamp(length * .35, 135., 430.);
+    const auto queryLimit = maximumQueries - std::min(maximumQueries, priorQueries);
+    const bool widerArrival = detail == Detail::WiderArrival && length > 450.;
+    // A passage may need to go around a peninsula before reaching a channel
+    // well outside the regular 30 NM detailed area.
+    const auto halfWidth = widerArrival ? 430. : std::clamp(length * .35, 135., 430.);
+    const double fineHalfWidth = (widerArrival ? 3. : 1.) * endpointDetailNm;
+    const double detailedApproachLength = widerArrival ? 2. * fineHalfWidth : endpointDetailNm;
     // Reserve fine endpoint cells. Size the open-water mesh from estimated
     // cells, so the reverse search can reach open water within its query
     // budget even when the destination is on the far side of land.
     const auto estimatedCells = [&] {
-      return (std::ceil((length + 2 * halfWidth - 120.) / offshoreStep) + 89.) *
-             (std::ceil((2 * halfWidth - 60.) / offshoreStep) + 45.);
+      return (std::ceil((length + 2 * halfWidth - 90. - detailedApproachLength) /
+                        offshoreStep) + 69. + std::ceil(detailedApproachLength / 1.5)) *
+             (std::ceil((2 * halfWidth - 2 * fineHalfWidth) / offshoreStep) +
+              5. + 2 * std::ceil(fineHalfWidth / 1.5));
     };
     // Each reached cell needs a point check and a connecting edge. Size the
     // allocation for those minimum queries and account for extra edges in
     // the existing live query limit.
-    while (sizeFromQueryBudget && estimatedCells() > queryLimit / 2)
-      offshoreStep *= 1.25;
+    if (detail != Detail::Standard) {
+      while (estimatedCells() > queryLimit / 2 && offshoreStep < halfWidth)
+        offshoreStep = std::min(halfWidth, offshoreStep * 1.25);
+      if (estimatedCells() > queryLimit / 2) return;
+    }
     // Fine endpoint cells link the passage-wide field to small harbour exits.
     // The mesh extends behind each endpoint so the search can first sail away.
     along_.push_back(-halfWidth);
@@ -73,16 +88,16 @@ public:
     extend(along_, 0., 1.5);
     const auto startX = static_cast<int>(along_.size()) - 1;
     extend(along_, 30., 1.5);
-    extend(along_, length - 30., offshoreStep);
+    extend(along_, length - detailedApproachLength, offshoreStep);
     extend(along_, length, 1.5);
     const auto endX = static_cast<int>(along_.size()) - 1;
     extend(along_, length + 30., 1.5);
     extend(along_, length + halfWidth, offshoreStep);
     across_.push_back(-halfWidth);
-    extend(across_, -30., offshoreStep);
+    extend(across_, -fineHalfWidth, offshoreStep);
     extend(across_, 0., 1.5);
     const auto middle = static_cast<int>(across_.size()) - 1;
-    extend(across_, 30., 1.5);
+    extend(across_, fineHalfWidth, 1.5);
     extend(across_, halfWidth, offshoreStep);
     const auto width = static_cast<int>(along_.size());
     const auto height = static_cast<int>(across_.size());
