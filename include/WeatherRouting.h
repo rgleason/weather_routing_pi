@@ -302,6 +302,8 @@ public:
   bool CanClearComputedResults(const std::list<RouteMapOverlay*>& routes);
   bool ClearComputedResults(const std::list<RouteMapOverlay*>& routes);
   bool RouteComputationActive(RouteMapOverlay* route);
+  bool CanEditRouteConfigurations(const std::list<RouteMapOverlay*>& routes);
+  bool AllowSharedRouteEdit();
 
   void Render(piDC& dc, PlugIn_ViewPort& vp);
   void RenderPassageShoreline(piDC& dc, PlugIn_ViewPort& vp);
@@ -380,6 +382,7 @@ public:
    * the number of concurrent computations is limited by settings).
    */
   std::list<RouteMapOverlay*> m_WaitingRouteMaps;
+  bool HasActiveRouteComputations() const;
   std::shared_ptr<weather_routing::GribTimelineFrameCache>
       m_GribTimelineFrameCache;
   bool m_GribTimelineCacheBatchActive{false};

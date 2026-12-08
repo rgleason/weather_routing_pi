@@ -728,6 +728,7 @@ void ConfigurationDialog::SaveReadOnlyGribForecastSettings() {
 
 #ifdef __OCPN__ANDROID__
 void ConfigurationDialog::SetAndroidEndpoint(bool start, const wxString& name) {
+  if (!CanEditSelection()) return;
   auto* choice = start ? m_cStart : m_cEnd;
   if (start) {
     m_rbStartFromBoat->SetValue(false);
@@ -752,6 +753,7 @@ void ConfigurationDialog::ShowAndroidSection(size_t section) {
   const wxSize size = canvas ? canvas->GetClientSize() : ::wxGetDisplaySize();
   SetSize(20, 15, size.x - 40, size.y - 30);
   if (section == 5) UpdateAndroidMemoryStatus();
+  RefreshEditAvailability();
   Show();
   Raise();
 }
@@ -825,6 +827,7 @@ ConfigurationDialog::~ConfigurationDialog() {
 
 #ifndef __OCPN__ANDROID__
 bool ConfigurationDialog::Show(bool show) {
+  if (show) RefreshEditAvailability();
   if (show && !IsShown() && !IsMaximized() && !IsIconized()) {
     const wxRect current = GetRect();
     m_normalWindowGeometry = ConstrainConfigurationGeometry(this, current);
@@ -861,6 +864,7 @@ void ConfigurationDialog::SaveWindowGeometry() {
 }
 
 void ConfigurationDialog::EditBoat() {
+  if (!CanEditSelection()) return;
   m_WeatherRouting.m_BoatDialog.LoadPolar(m_tBoat->GetValue());
   m_WeatherRouting.m_BoatDialog.Show();
 }
@@ -1209,6 +1213,7 @@ void ConfigurationDialog::SetConfigurations(
 
   if (configurations.empty()) {
     m_bBlockUpdate = false;
+    RefreshEditAvailability();
     return;
   }
 
@@ -1498,6 +1503,7 @@ void ConfigurationDialog::SetConfigurations(
   RefreshEnginePresetStatus();
   RefreshDepartureChartDisplayControls();
   m_bBlockUpdate = false;
+  RefreshEditAvailability();
 }
 
 void ConfigurationDialog::AddSource(wxString name) {
@@ -1575,6 +1581,7 @@ void ConfigurationDialog::AddPositions(const bool toStart) {
 }
 
 void ConfigurationDialog::SetBoatFilename(wxString path) {
+  if (!CanEditSelection()) return;
   m_tBoat->SetValue(path);
 #ifdef __OCPN__ANDROID__
   UpdateAndroidBoatName();
@@ -1603,7 +1610,7 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
       control != m_sMainGribTimelineCacheMiB && control != m_sQuickGribTimelineCacheMiB &&
       control != m_cShorelineResolution && control != m_cbAllowSpatialWindFallback)
     return false;
-  if (m_bBlockUpdate) return true;
+  if (m_bBlockUpdate || !CanEditSelection()) return true;
   // A text/spin event queued before a mode change must not overwrite saved
   // manual inputs after the control has become policy-managed or disabled.
   if (auto* window = wxDynamicCast(control, wxWindow);
@@ -1611,7 +1618,6 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
   // Engine edits must not round-trip unrelated controls: some old controls
   // display rounded percentages or mixed values. Keep their exact saved data.
   for (auto* route : m_WeatherRouting.CurrentRouteMaps(false)) {
-    if (route->Running()) continue;
     auto config = route->GetConfiguration();
     if (control == m_cbLimitPassageDuration) {
       if (m_cbLimitPassageDuration->Get3StateValue() == wxCHK_UNDETERMINED)
@@ -1726,12 +1732,11 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
 }
 
 void ConfigurationDialog::OnAdaptiveSettings(wxCommandEvent&) {
-  if (m_bBlockUpdate || !m_cbAutomaticAdaptiveSettings ||
+  if (m_bBlockUpdate || !CanEditSelection() || !m_cbAutomaticAdaptiveSettings ||
       m_cbAutomaticAdaptiveSettings->Get3StateValue() == wxCHK_UNDETERMINED) return;
   const bool enabled = m_cbAutomaticAdaptiveSettings->IsChecked();
   bool changed = false;
   for (auto* route : m_WeatherRouting.CurrentRouteMaps(false)) {
-    if (route->Running()) continue;
     auto configuration = route->GetConfiguration();
     configuration.AutomaticAdaptiveSettings = enabled;
     route->SetConfiguration(configuration);
@@ -1968,6 +1973,21 @@ void ConfigurationDialog::RefreshRoutingDefaultsButton() {
       m_WeatherRouting.CurrentRouteMaps(false)));
 }
 
+bool ConfigurationDialog::CanEditSelection() {
+  return m_WeatherRouting.CanEditRouteConfigurations(
+      m_WeatherRouting.CurrentRouteMaps(false));
+}
+
+void ConfigurationDialog::RefreshEditAvailability() {
+  const bool editable = CanEditSelection();
+  bool changed = false;
+  // Keep the notebook itself enabled so the settings can still be inspected.
+  for (size_t page = 0; page < m_notebook7->GetPageCount(); ++page)
+    changed |= m_notebook7->GetPage(page)->Enable(editable);
+  if (editable && changed) UpdateEngineControls();
+  RefreshRoutingDefaultsButton();
+}
+
 void ConfigurationDialog::OnRestoreRoutingDefaults(wxCommandEvent&) {
   using weather_routing::RoutingDefaultsScope;
   const auto routes = m_WeatherRouting.CurrentRouteMaps(false);
@@ -2070,8 +2090,8 @@ void ConfigurationDialog::OnResetAdvanced(wxCommandEvent&) {
       engine == weather_routing::RoutingEngine::Cowboy || m_cEnginePreset->GetSelection() != 0)
     return;
   const auto routes = m_WeatherRouting.CurrentRouteMaps(false);
-  if (routes.empty()) return;
-  for (auto* route : routes) if (route->Running()) return;
+  if (routes.empty() || !m_WeatherRouting.CanEditRouteConfigurations(routes))
+    return;
   // The configuration editor applies changes immediately. Previewing the
   // explicit reset gives it an Apply/Cancel boundary without changing that
   // established workflow or modifying routes before the user accepts.
@@ -2091,6 +2111,9 @@ void ConfigurationDialog::OnResetAdvanced(wxCommandEvent&) {
       _("Reset engine to preset"), wxOK | wxCANCEL);
   preview.SetOKLabel(_("Apply preset"));
   if (preview.ShowModal() != wxID_OK) return;
+  if (routes != m_WeatherRouting.CurrentRouteMaps(false) ||
+      !m_WeatherRouting.CanEditRouteConfigurations(routes))
+    return;
   std::list<RouteMapConfiguration> configurations;
   for (auto* route : routes) {
     auto config = route->GetConfiguration();
@@ -2172,7 +2195,9 @@ void ConfigurationDialog::SetStartDateTime(wxDateTime datetime) {
       configuration.FIELD = m_c##FIELD->GetValue();
 
 void ConfigurationDialog::OnChartSafetyChanged(wxCommandEvent&) {
-  if (m_bBlockUpdate || !m_WeatherRouting.HasEnhancedChartSafety()) return;
+  if (m_bBlockUpdate || !CanEditSelection() ||
+      !m_WeatherRouting.HasEnhancedChartSafety())
+    return;
   m_WeatherRouting.ApplyChartSafetySettings(
       m_cbUseExperimentalChartSafety->GetValue(),
       m_cbEnforceExperimentalChartSafety->GetValue());
@@ -2181,6 +2206,14 @@ void ConfigurationDialog::OnChartSafetyChanged(wxCommandEvent&) {
 
 void ConfigurationDialog::Update() {
   if (m_bBlockUpdate) return;
+  auto currentroutemaps = m_WeatherRouting.CurrentRouteMaps(false);
+  if (!m_WeatherRouting.CanEditRouteConfigurations(currentroutemaps)) {
+    m_edited_controls.clear();
+    std::list<RouteMapConfiguration> saved;
+    for (auto* route : currentroutemaps) saved.push_back(route->GetConfiguration());
+    SetConfigurations(std::move(saved));
+    return;
+  }
 
   if (std::find(m_edited_controls.begin(), m_edited_controls.end(),
                 (wxObject*)m_sChartSafetyRamCacheMiB) !=
@@ -2196,8 +2229,6 @@ void ConfigurationDialog::Update() {
 
   bool refresh = false;
   RouteMapConfiguration configuration;
-  std::list<RouteMapOverlay*> currentroutemaps =
-      m_WeatherRouting.CurrentRouteMaps();
   for (std::list<RouteMapOverlay*>::iterator it = currentroutemaps.begin();
        it != currentroutemaps.end(); it++) {
     configuration = (*it)->GetConfiguration();

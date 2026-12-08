@@ -2126,6 +2126,7 @@ void WeatherRouting::Render(piDC& dc, PlugIn_ViewPort& vp) {
     const bool waypointChanged = lat != waypoint.m_lat ||
                                  lon != waypoint.m_lon ||
                                  !waypoint.m_MarkName.IsSameAs(it.Name);
+    if (waypointChanged && HasActiveRouteComputations()) continue;
     if (!locationFormatChanged && !waypointChanged) continue;
 
     long index = m_panel->m_lPositions->FindItem(0, it.ID);
@@ -2235,8 +2236,10 @@ void WeatherRouting::UpdateDisplaySettings() {
 }
 
 void WeatherRouting::AddPosition(double lat, double lon) {
+  if (!AllowSharedRouteEdit()) return;
   wxTextEntryDialog pd(this, _("Enter Name"), _("New Position"));
-  if (pd.ShowModal() == wxID_OK) AddPosition(lat, lon, pd.GetValue());
+  if (pd.ShowModal() == wxID_OK && AllowSharedRouteEdit())
+    AddPosition(lat, lon, pd.GetValue());
 }
 
 void WeatherRouting::AddPosition(double lat, double lon, wxString name) {
@@ -2249,7 +2252,7 @@ void WeatherRouting::AddPosition(double lat, double lon, wxString name) {
     if (it.GUID.IsEmpty() && it.Name == name) {
       WR_MessageDialog mdlg(this, _("This name already exists, replace?\n"),
                            _("Weather Routing"), wxYES | wxNO | wxICON_WARNING);
-      if (mdlg.ShowModal() == wxID_YES) {
+      if (mdlg.ShowModal() == wxID_YES && AllowSharedRouteEdit()) {
         long index = m_panel->m_lPositions->FindItem(0, it.ID);
         assert(index >= 0);
 
@@ -3726,6 +3729,7 @@ void WeatherRouting::ScheduleDeferredRoutingStart(int mode,
   m_DeferredRoutingStartMode = mode;
   m_DeferredRoutingStartGroupId = groupId;
   m_DeferredRoutingStartPending = true;
+  m_ConfigurationDialog.RefreshEditAvailability();
   wxLogMessage(
       "WeatherRouting deferred routing start scheduled: mode=%d "
       "group=%s",
@@ -3755,6 +3759,7 @@ void WeatherRouting::CancelDeferredRoutingStart() {
     m_PreparingChartSafetyRoutes.clear();
     UpdateStates();
   }
+  m_ConfigurationDialog.RefreshEditAvailability();
 }
 
 void WeatherRouting::OnDeferredRoutingStart(wxTimerEvent&) {
@@ -6201,20 +6206,24 @@ void WeatherRouting::UpdateRoutePositionDialog() {
 }
 
 void WeatherRouting::OnNewPosition(wxCommandEvent& event) {
+  if (!AllowSharedRouteEdit()) return;
 #ifdef __OCPN__ANDROID__
   wxString name;
   double lat = m_weather_routing_pi.m_cursor_lat;
   double lon = m_weather_routing_pi.m_cursor_lon;
-  if (EditAndroidPosition(name, lat, lon)) AddPosition(lat, lon, name);
+  if (EditAndroidPosition(name, lat, lon) && AllowSharedRouteEdit())
+    AddPosition(lat, lon, name);
 #else
   NewPositionDialog dlg(this);
   wxString name;
   double lat, lon;
-  if (ReadPositionDialog(dlg, name, lat, lon)) AddPosition(lat, lon, name);
+  if (ReadPositionDialog(dlg, name, lat, lon) && AllowSharedRouteEdit())
+    AddPosition(lat, lon, name);
 #endif
 }
 
 void WeatherRouting::OnUpdateBoat(wxCommandEvent& event) {
+  if (!AllowSharedRouteEdit()) return;
   double lat = m_weather_routing_pi.m_boat_lat;
   double lon = m_weather_routing_pi.m_boat_lon;
   if (!weather_routing::IsValidPositionCoordinates(lat, lon)) {
@@ -6269,6 +6278,7 @@ void WeatherRouting::OnListLabelEdit( wxListEvent& event )
 #endif
 
 void WeatherRouting::OnEditPosition() {
+  if (!AllowSharedRouteEdit()) return;
   const long index = m_panel->m_lPositions->GetNextItem(-1, wxLIST_NEXT_ALL,
                                                         wxLIST_STATE_SELECTED);
   if (index < 0) return;
@@ -6310,6 +6320,13 @@ void WeatherRouting::OnEditPosition() {
   double lat, lon;
   if (!ReadPositionDialog(dlg, name, lat, lon)) return;
 #endif
+  if (!AllowSharedRouteEdit()) return;
+  // A modal dialog can yield to list changes before the edited row is saved.
+  selected = std::find_if(RouteMap::Positions.begin(), RouteMap::Positions.end(),
+                          [id](const auto& position) { return position.ID == id; });
+  if (selected == RouteMap::Positions.end()) return;
+  const long editedRow = m_panel->m_lPositions->FindItem(-1, id);
+  if (editedRow < 0) return;
   for (const auto& position : RouteMap::Positions) {
     if (position.ID != id && position.GUID.IsEmpty() && position.Name == name) {
       WR_MessageBox(_("Another manual position already has this name."),
@@ -6322,11 +6339,11 @@ void WeatherRouting::OnEditPosition() {
   selected->Name = name;
   selected->lat = lat;
   selected->lon = lon;
-  m_panel->m_lPositions->SetItem(index, POSITION_NAME, name);
+  m_panel->m_lPositions->SetItem(editedRow, POSITION_NAME, name);
   m_panel->m_lPositions->SetItem(
-      index, POSITION_LAT, toSDMM_PlugIn(NEflag::LAT, lat, Precision::HI));
+      editedRow, POSITION_LAT, toSDMM_PlugIn(NEflag::LAT, lat, Precision::HI));
   m_panel->m_lPositions->SetItem(
-      index, POSITION_LON, toSDMM_PlugIn(NEflag::LON, lon, Precision::HI));
+      editedRow, POSITION_LON, toSDMM_PlugIn(NEflag::LON, lon, Precision::HI));
   if (oldName != name) {
     for (int row = 0; row < m_panel->m_lWeatherRoutes->GetItemCount(); ++row) {
       WeatherRoute* route = reinterpret_cast<WeatherRoute*>(
@@ -6352,6 +6369,7 @@ void WeatherRouting::OnEditPosition() {
 }
 
 void WeatherRouting::OnDeletePosition(wxCommandEvent& event) {
+  if (!AllowSharedRouteEdit()) return;
   long index = m_panel->m_lPositions->GetNextItem(-1, wxLIST_NEXT_ALL,
                                                   wxLIST_STATE_SELECTED);
   if (index < 0) return;
@@ -6384,6 +6402,7 @@ void WeatherRouting::OnDeletePosition(wxCommandEvent& event) {
 }
 
 void WeatherRouting::OnDeleteAllPositions(wxCommandEvent& event) {
+  if (!AllowSharedRouteEdit()) return;
   RouteMap::Positions.clear();
   m_ConfigurationDialog.ClearSources();
   m_ConfigurationBatchDialog.ClearSources();
@@ -6614,6 +6633,7 @@ void WeatherRouting::OnWeatherRoutesListLeftDown(wxMouseEvent& event) {
 
 void WeatherRouting::UpdateComputeState() {
   m_panel->m_gProgress->SetRange(m_RoutesToRun);
+  m_ConfigurationDialog.RefreshEditAvailability();
 
   if (m_bRunning) return;
 
@@ -8461,6 +8481,7 @@ void WeatherRouting::OnStop(wxCommandEvent& event) {
     goto failed; \
   } while (0)
 void WeatherRouting::OnOpen(wxCommandEvent& event) {
+  if (!AllowSharedRouteEdit()) return;
   wxString error;
   WR_FileDialog openDialog(
       this, _("Select Configuration"), m_FileName.GetPath(),
@@ -8468,6 +8489,7 @@ void WeatherRouting::OnOpen(wxCommandEvent& event) {
       wxT("XML files (*.xml)|*.XML;*.xml|All files (*.*)|*.*"), wxFD_OPEN);
 
   if (openDialog.ShowModal() == wxID_OK) {
+    if (!AllowSharedRouteEdit()) return;
 #ifdef __OCPN__ANDROID__
     // A native chooser offers arbitrary files. Check before replacing the
     // current route set so a mistaken tap cannot erase the user's work.
@@ -8831,6 +8853,28 @@ bool WeatherRouting::RouteComputationActive(RouteMapOverlay* route) {
               m_ActiveMultiLegGroupId) ||
          (m_ActiveMultiLegDepartureOptimization &&
               configuration.IsMultiLegGenerated);
+}
+
+bool WeatherRouting::CanEditRouteConfigurations(
+    const std::list<RouteMapOverlay*>& routes) {
+  return m_RoutePreparationDepth == 0 &&
+         std::none_of(routes.begin(), routes.end(), [this](auto* route) {
+           return RouteComputationActive(route);
+         });
+}
+
+bool WeatherRouting::HasActiveRouteComputations() const {
+  return m_RoutePreparationDepth > 0 || m_DeferredRoutingStartPending ||
+         !m_PreparingChartSafetyRoutes.empty() || !m_RunningRouteMaps.empty() ||
+         !m_WaitingRouteMaps.empty() || m_ActiveMultiLegSequence ||
+         m_ActiveMultiLegDepartureOptimization;
+}
+
+bool WeatherRouting::AllowSharedRouteEdit() {
+  if (!HasActiveRouteComputations()) return true;
+  WR_MessageBox(_("Stop the active routing calculations before changing shared positions or routes."),
+                _("Weather Routing"), wxOK | wxICON_INFORMATION, this);
+  return false;
 }
 
 bool WeatherRouting::CanClearComputedResults(
@@ -10778,7 +10822,7 @@ void WeatherRouting::SaveXML(wxString filename) {
 }
 
 void WeatherRouting::SetEnableConfigurationMenu() {
-  m_ConfigurationDialog.RefreshRoutingDefaultsButton();
+  m_ConfigurationDialog.RefreshEditAvailability();
   bool current = FirstCurrentRouteMap() != NULL;
   const bool clearSelected = CanClearComputedResults(CurrentRouteMaps());
   m_mClearResults->Enable(clearSelected);
@@ -10824,6 +10868,8 @@ void WeatherRouting::UpdateConfigurations() {
   for (int i = 0; i < m_panel->m_lWeatherRoutes->GetItemCount(); i++) {
     WeatherRoute* weatherroute = reinterpret_cast<WeatherRoute*>(
         wxUIntToPtr(m_panel->m_lWeatherRoutes->GetItemData(i)));
+    if (!weatherroute || RouteComputationActive(weatherroute->routemapoverlay))
+      continue;
 
     /* get and set configuration to update start/end positions */
     RouteMapConfiguration c = weatherroute->routemapoverlay->GetConfiguration();
@@ -11503,15 +11549,12 @@ void WeatherRouting::UpdateItem(long index, bool stateonly) {
   }
 }
 
-// The configuration changed, so stop computation and update the display in the
-// list
+// Refresh an editable route after its configuration has changed.
 void WeatherRouting::SetConfigurationRoute(WeatherRoute* weatherroute) {
-  if (m_bSkipUpdateCurrentItems) return;
+  if (m_bSkipUpdateCurrentItems || !weatherroute) return;
 
   RouteMapOverlay* rmo = weatherroute->routemapoverlay;
-  for (std::list<RouteMapOverlay*>::iterator it = m_RunningRouteMaps.begin();
-       it != m_RunningRouteMaps.end(); it++)
-    if (*it == rmo && rmo->Running()) rmo->DeleteThread();
+  if (RouteComputationActive(rmo)) return;
 
   if (m_ApplyingMultiLegGroupSettings && rmo &&
       !m_MultiLegSettingsGroupId.IsEmpty()) {
@@ -11542,6 +11585,8 @@ void WeatherRouting::UpdateBoatFilename(wxString boatFileName) {
        index++) {
     WeatherRoute* weatherroute = reinterpret_cast<WeatherRoute*>(
         wxUIntToPtr(m_panel->m_lWeatherRoutes->GetItemData(index)));
+    if (!weatherroute || RouteComputationActive(weatherroute->routemapoverlay))
+      continue;
 
     RouteMapConfiguration c = weatherroute->routemapoverlay->GetConfiguration();
     if (c.boatFileName == boatFileName) {

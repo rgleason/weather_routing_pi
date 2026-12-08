@@ -102,6 +102,7 @@ public:
   void RefreshTimeZoneControls();
   void RefreshDepartureChartDisplayControls();
   void RefreshRoutingDefaultsButton();
+  void RefreshEditAvailability();
 
   wxDateTime m_GribTimelineTime;
 
@@ -165,6 +166,7 @@ protected:
   void OnClose(wxCommandEvent& event) { Hide(); }
 
 private:
+  bool CanEditSelection();
   void SaveWindowGeometry();
 #ifndef __OCPN__ANDROID__
   void RememberWindowGeometry();

@@ -178,6 +178,29 @@ bool WeatherRouting::RunRouteLifecycleContract(RouteMapOverlay* route) {
   list->EnsureVisible(selectedRow);
   OnWeatherRouteSelected();
 
+  const std::list<RouteMapOverlay*> selection{route};
+  const auto pagesEditable = [this]() {
+    for (auto* child : m_ConfigurationDialog.GetChildren()) {
+      if (auto* notebook = wxDynamicCast(child, wxNotebook))
+        return notebook->IsEnabled() && notebook->GetPage(0)->IsEnabled();
+    }
+    return false;
+  };
+  check(CanEditRouteConfigurations(selection) && pagesEditable(),
+        "idle_configuration_editable");
+  m_WaitingRouteMaps.push_back(route);
+  m_ConfigurationDialog.RefreshEditAvailability();
+  check(HasActiveRouteComputations() && !CanEditRouteConfigurations(selection) &&
+            !pagesEditable(),
+        "queued_configuration_readonly");
+  m_WaitingRouteMaps.pop_back();
+  m_RunningRouteMaps.push_back(route);
+  check(!CanEditRouteConfigurations(selection), "worker_retained_configuration_readonly");
+  m_RunningRouteMaps.pop_back();
+  m_ConfigurationDialog.RefreshEditAvailability();
+  check(CanEditRouteConfigurations(selection) && pagesEditable(),
+        "configuration_editable_after_worker_cleanup");
+
 #ifndef __OCPN__ANDROID__
   wxCommandEvent tableEvent;
   OnWeatherTable(tableEvent);

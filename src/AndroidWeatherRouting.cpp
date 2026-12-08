@@ -1086,9 +1086,10 @@ bool WeatherRouting::HandleAndroidChartPick(wxMouseEvent& event,
   m_androidChartPickTarget = -2;
   m_androidChartPickHint->Hide();
   CallAfter([this, target, latitude, longitude]() {
+    if (!AllowSharedRouteEdit()) return;
     wxString name;
     double lat = latitude, lon = longitude;
-    const bool saved = EditAndroidPosition(name, lat, lon);
+    const bool saved = EditAndroidPosition(name, lat, lon) && AllowSharedRouteEdit();
     if (saved) AddPosition(lat, lon, name);
     Show(true);
     Raise();
