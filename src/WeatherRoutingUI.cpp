@@ -1227,14 +1227,15 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   m_notebook7 =
       new wxNotebook(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, 0);
 #ifdef __OCPN__ANDROID__
-  m_pBasic = new wxScrolledWindow(m_notebook7, wxID_ANY, wxDefaultPosition,
-                                  wxDefaultSize,
-                                  wxVSCROLL | wxTAB_TRAVERSAL);
-  static_cast<wxScrolledWindow*>(m_pBasic)->SetScrollRate(0, 20);
+  constexpr long pageStyle = wxVSCROLL | wxTAB_TRAVERSAL;
+  constexpr int horizontalScrollRate = 0;
 #else
-  m_pBasic = new wxPanel(m_notebook7, wxID_ANY, wxDefaultPosition,
-                         wxDefaultSize, wxTAB_TRAVERSAL);
+  constexpr long pageStyle = wxHSCROLL | wxVSCROLL | wxTAB_TRAVERSAL;
+  constexpr int horizontalScrollRate = 10;
 #endif
+  m_pBasic = new wxScrolledWindow(m_notebook7, wxID_ANY, wxDefaultPosition,
+                                 wxDefaultSize, pageStyle);
+  m_pBasic->SetScrollRate(horizontalScrollRate, 20);
   wxFlexGridSizer* fgSizer106;
   fgSizer106 = new wxFlexGridSizer(0, 2, 0, 0);
   fgSizer106->AddGrowableCol(0);
@@ -1909,7 +1910,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
       m_tCumulativeClimatologyWarning->SetLabel(cumulativeClimatologyWarning);
       m_tCumulativeClimatologyWarning->Wrap(boxTextWidth(sbData_Source));
     }
-    m_pBasic->Layout();
+    m_pBasic->FitInside();
   };
 #ifndef __OCPN__ANDROID__
   m_pBasic->Bind(wxEVT_SIZE, [=](wxSizeEvent& event) {
@@ -1917,14 +1918,13 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
     event.Skip();
   });
   m_pBasic->Layout();
-  fgSizer106->Fit(m_pBasic);
   reflowBasicHelp(m_pBasic->GetClientSize().x);
 #endif
   m_notebook7->AddPage(m_pBasic, _("Basic"), true);
   m_pAdvanced = new wxScrolledWindow(
       m_notebook7, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-      wxVSCROLL | wxTAB_TRAVERSAL);
-  m_pAdvanced->SetScrollRate(0, 10);
+      pageStyle);
+  m_pAdvanced->SetScrollRate(horizontalScrollRate, 10);
   wxBoxSizer* bSizer8;
   bSizer8 = new wxBoxSizer(wxHORIZONTAL);
   // Independent columns keep Options level with Engine settings and avoid

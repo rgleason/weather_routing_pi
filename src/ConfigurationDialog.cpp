@@ -29,6 +29,9 @@
 #include "ModernNativeRoute.h"
 #include "WeatherRoutingWxCompat.h"
 #include <wx/wx.h>
+#ifndef __OCPN__ANDROID__
+#include <wx/display.h>
+#endif
 #include "WeatherRoutingFileDialog.h"
 
 #include <stdlib.h>
@@ -185,21 +188,36 @@ void StyleTabletControls(wxWindow* parent) {
 }
 #endif
 
-constexpr int kDefaultConfigurationWidthDip = 1320;
-constexpr int kDefaultConfigurationHeightDip = 900;
-constexpr int kConfigurationScreenMarginDip = 40;
-
-wxSize DefaultConfigurationDialogSize(wxWindow* window) {
-  const wxSize best = window->GetBestSize();
-  const wxSize preferred = WR_FromDIP(window,
-      wxSize(kDefaultConfigurationWidthDip, kDefaultConfigurationHeightDip));
-  const int margin = WR_FromDIP(window, kConfigurationScreenMarginDip);
-  const wxSize display = wxGetClientDisplayRect().GetSize();
-  const wxSize available(std::max(1, display.x - margin),
-                         std::max(1, display.y - margin));
-  return wxSize(std::min(available.x, std::max(best.x, preferred.x)),
-                std::min(available.y, std::max(best.y, preferred.y)));
+#ifndef __OCPN__ANDROID__
+wxRect ConfigurationWorkArea(const wxWindow* dialog, const wxPoint& position) {
+  if (!wxDisplay::GetCount()) return {};
+  int display = wxDisplay::GetFromPoint(position);
+  if (display == wxNOT_FOUND) display = wxDisplay::GetFromWindow(dialog->GetParent());
+  return wxDisplay(display == wxNOT_FOUND ? 0 : display).GetClientArea();
 }
+
+wxRect ConstrainConfigurationGeometry(const wxWindow* dialog, wxRect bounds) {
+  const wxRect workArea = ConfigurationWorkArea(dialog, bounds.GetPosition());
+  if (workArea.IsEmpty()) return bounds;
+  bounds.width = std::min(bounds.width, workArea.width);
+  bounds.height = std::min(bounds.height, workArea.height);
+  bounds.x = std::clamp(bounds.x, workArea.x, workArea.GetRight() + 1 - bounds.width);
+  bounds.y = std::clamp(bounds.y, workArea.y, workArea.GetBottom() + 1 - bounds.height);
+  return bounds;
+}
+
+wxSize DefaultConfigurationDialogSize(wxWindow* window, const wxPoint& position) {
+  const wxSize best = window->GetBestSize();
+  const wxSize preferred = WR_FromDIP(window, wxSize(1320, 900));
+  const wxSize desired(std::max(best.x, preferred.x),
+                       std::max(best.y, preferred.y));
+  const wxRect workArea = ConfigurationWorkArea(window, position);
+  if (workArea.IsEmpty()) return desired;
+  const int margin = WR_FromDIP(window, 40);
+  return wxSize(std::min(desired.x, std::max(1, workArea.width - margin)),
+                std::min(desired.y, std::max(1, workArea.height - margin)));
+}
+#endif
 
 bool GetWaypointByGuid(const wxString& guid, PlugIn_Waypoint* waypoint) {
   return !guid.IsEmpty() && GetSingleWaypoint(guid, waypoint);
@@ -282,7 +300,8 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
     : ConfigurationDialogBase(&weatherrouting, wxID_ANY,
                               _("WeatherRouting Configuration"),
                               wxDefaultPosition, wxDefaultSize,
-                              wxDEFAULT_DIALOG_STYLE | wxSTAY_ON_TOP),
+                              wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER |
+                                  wxSTAY_ON_TOP),
 #endif
       m_WeatherRouting(weatherrouting),
       m_bBlockUpdate(false) {
@@ -672,20 +691,25 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
   wxSize sz = ::wxGetDisplaySize();
   SetSize(0, 0, sz.x, sz.y - 40);
 #else
-  const wxSize default_size = DefaultConfigurationDialogSize(this);
-  long width = default_size.x;
-  long height = default_size.y;
-  pConf->Read(_T("ConfigurationWidth"), &width,
-              static_cast<long>(default_size.x));
-  pConf->Read(_T("ConfigurationHeight"), &height,
-              static_cast<long>(default_size.y));
-  if (width > 0 && height > 0)
-    SetSize(wxSize(static_cast<int>(width), static_cast<int>(height)));
-
-  wxPoint p = GetPosition();
-  pConf->Read(_T ( "ConfigurationX" ), &p.x, p.x);
-  pConf->Read(_T ( "ConfigurationY" ), &p.y, p.y);
-  SetPosition(p);
+  wxPoint position = GetPosition();
+  pConf->Read("/PlugIns/WeatherRouting/ConfigurationX", &position.x, position.x);
+  pConf->Read("/PlugIns/WeatherRouting/ConfigurationY", &position.y, position.y);
+  const wxSize defaultSize = DefaultConfigurationDialogSize(this, position);
+  wxSize size;
+  pConf->Read("/PlugIns/WeatherRouting/ConfigurationWidth", &size.x, defaultSize.x);
+  pConf->Read("/PlugIns/WeatherRouting/ConfigurationHeight", &size.y, defaultSize.y);
+  if (size.x <= 0) size.x = defaultSize.x;
+  if (size.y <= 0) size.y = defaultSize.y;
+  m_normalWindowGeometry = ConstrainConfigurationGeometry(this, wxRect(position, size));
+  SetSize(m_normalWindowGeometry);
+  Bind(wxEVT_MOVE, [this](wxMoveEvent& event) {
+    RememberWindowGeometry();
+    event.Skip();
+  });
+  Bind(wxEVT_SIZE, [this](wxSizeEvent& event) {
+    RememberWindowGeometry();
+    event.Skip();
+  });
 #endif
 }
 
@@ -792,21 +816,47 @@ void ConfigurationDialog::ShowDivertedCourseSetting() {
 }
 
 ConfigurationDialog::~ConfigurationDialog() {
-  if (getenv("WR_HEADLESS_ROUTE_TEST")) {
-    wxLogMessage(
-        "WR_HEADLESS_ROUTE_TEST shutdown: skipping ConfigurationDialog "
-        "position save during headless app teardown.");
-    return;
-  }
-  wxFileConfig* pConf = GetOCPNConfigObject();
-  pConf->SetPath(_T( "/PlugIns/WeatherRouting" ));
+#ifndef __OCPN__ANDROID__
+  if (!IsShown()) return;
+#endif
+  SaveWindowGeometry();
+}
 
-  wxPoint p = GetPosition();
-  pConf->Write(_T ( "ConfigurationX" ), p.x);
-  pConf->Write(_T ( "ConfigurationY" ), p.y);
-  const wxSize size = GetSize();
-  pConf->Write(_T("ConfigurationWidth"), size.x);
-  pConf->Write(_T("ConfigurationHeight"), size.y);
+#ifndef __OCPN__ANDROID__
+bool ConfigurationDialog::Show(bool show) {
+  if (show && !IsShown() && !IsMaximized() && !IsIconized()) {
+    const wxRect current = GetRect();
+    m_normalWindowGeometry = ConstrainConfigurationGeometry(this, current);
+    if (m_normalWindowGeometry != current) SetSize(m_normalWindowGeometry);
+  } else if (!show && IsShown()) {
+    SaveWindowGeometry();
+  }
+  return ConfigurationDialogBase::Show(show);
+}
+
+void ConfigurationDialog::RememberWindowGeometry() {
+  if (IsShown() && !IsMaximized() && !IsIconized())
+    m_normalWindowGeometry = GetRect();
+}
+#endif
+
+void ConfigurationDialog::SaveWindowGeometry() {
+  if (getenv("WR_HEADLESS_ROUTE_TEST")) return;
+  auto* config = GetOCPNConfigObject();
+  if (!config) return;
+#ifdef __OCPN__ANDROID__
+  const wxRect bounds = GetRect();
+#else
+  RememberWindowGeometry();
+  const wxRect bounds = ConstrainConfigurationGeometry(this, m_normalWindowGeometry);
+#endif
+  config->Write("/PlugIns/WeatherRouting/ConfigurationX", bounds.x);
+  config->Write("/PlugIns/WeatherRouting/ConfigurationY", bounds.y);
+  config->Write("/PlugIns/WeatherRouting/ConfigurationWidth", bounds.width);
+  config->Write("/PlugIns/WeatherRouting/ConfigurationHeight", bounds.height);
+#ifndef __OCPN__ANDROID__
+  config->Flush();
+#endif
 }
 
 void ConfigurationDialog::EditBoat() {
@@ -975,12 +1025,17 @@ void ConfigurationDialog::UpdateRoutingTimeModeControls() {
   m_sArrivalSafetyMarginMinutes->Show(arrival);
   m_staticTextArrivalSafetyMarginMinutes->Show(arrival);
   m_tArrivalPlanningHint->Show(arrival);
+#ifdef __OCPN__ANDROID__
   const wxSize current_size = GetSize();
   Layout();
   Fit();
   const wxSize fitted_size = GetSize();
   SetSize(wxSize(std::max(current_size.x, fitted_size.x),
                  std::max(current_size.y, fitted_size.y)));
+#else
+  m_pBasic->FitInside();
+  Layout();
+#endif
 }
 
 void ConfigurationDialog::OnStartFromBoat(wxCommandEvent& event) {

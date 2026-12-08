@@ -388,7 +388,7 @@ class ConfigurationDialogBase : public wxDialog {
 private:
 protected:
   wxNotebook* m_notebook7;
-  wxPanel* m_pBasic;
+  wxScrolledWindow* m_pBasic;
   wxStaticText* m_tCumulativeClimatologyWarning;
   /** Radio buttons for start selection */
   wxRadioButton* m_rbStartFromBoat;
