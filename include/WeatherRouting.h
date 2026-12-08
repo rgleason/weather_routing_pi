@@ -232,6 +232,8 @@ private:
   WeatherRoutingPanel* m_panel;
   /** Timer for auto-saving positions and routes. */
   wxTimer m_tAutoSaveXML;
+  bool m_loadingRouteFile = false;
+  wxString m_positionLoadWarning;
 
 public:
   void ApplyNewAdaptiveSettingsChoice(RouteMapConfiguration& configuration) const;
@@ -496,7 +498,9 @@ public:
    * This is a public method that can be called from dialog classes
    * to trigger auto-save when configuration changes.
    */
-  void ScheduleAutoSave() { m_tAutoSaveXML.Start(5000, true); }
+  void ScheduleAutoSave() {
+    if (!m_loadingRouteFile) m_tAutoSaveXML.Start(5000, true);
+  }
 
   SettingsDialog m_SettingsDialog;
   weather_routing_pi& GetPlugin() { return m_weather_routing_pi; }

@@ -105,6 +105,8 @@
 #include <limits>
 #include <set>
 #include <vector>
+#include <wx/scopeguard.h>
+#include <wx/wupdlock.h>
 
 wxDEFINE_EVENT(wxEVT_WR_GRIB_REQUEST, wxThreadEvent);
 
@@ -121,6 +123,37 @@ static std::set<wxString> s_chartSafetySharedPrewarmScopes;
 static std::set<wxString> s_chartSafetyPreparedScoutScopes;
 
 namespace {
+
+#ifndef __OCPN__ANDROID__
+bool ReadPositionDialog(NewPositionDialog& dialog, wxString& name,
+                        double& latitude, double& longitude) {
+  const auto coordinate = [](wxString degreesText, wxString minutesText,
+                             double& value) {
+    degreesText.Trim().Trim(false);
+    minutesText.Trim().Trim(false);
+    double degrees, minutes = 0;
+    if (!degreesText.ToDouble(&degrees) ||
+        (!minutesText.empty() && !minutesText.ToDouble(&minutes)) ||
+        !std::isfinite(minutes) || std::abs(minutes) >= 60.0)
+      return false;
+    value = degrees + (degreesText.StartsWith("-") ? -1.0 : 1.0) *
+                          std::abs(minutes) / 60.0;
+    return true;
+  };
+  while (dialog.ShowModal() == wxID_OK) {
+    name = dialog.m_tName->GetValue().Trim().Trim(false);
+    if (coordinate(dialog.m_tLatitudeDegrees->GetValue(),
+                   dialog.m_tLatitudeMinutes->GetValue(), latitude) &&
+        coordinate(dialog.m_tLongitudeDegrees->GetValue(),
+                   dialog.m_tLongitudeMinutes->GetValue(), longitude) &&
+        weather_routing::IsValidSavedPosition(name, {}, latitude, longitude))
+      return true;
+    WR_MessageBox(_("Enter a name and valid latitude and longitude. Minutes must be less than 60."),
+                  _("Weather Routing"), wxOK | wxICON_ERROR, &dialog);
+  }
+  return false;
+}
+#endif
 
 constexpr int kDefaultWeatherRoutingWidthDip = 1260;
 constexpr int kDefaultWeatherRoutingHeightDip = 500;
@@ -2087,7 +2120,9 @@ void WeatherRouting::Render(piDC& dc, PlugIn_ViewPort& vp) {
     double lat = it.lat;
     double lon = it.lon;
 
-    if (!GetSingleWaypoint(it.GUID, &waypoint)) continue;
+    if (!GetSingleWaypoint(it.GUID, &waypoint) ||
+        !weather_routing::IsValidPositionCoordinates(waypoint.m_lat, waypoint.m_lon))
+      continue;
     const bool waypointChanged = lat != waypoint.m_lat ||
                                  lon != waypoint.m_lon ||
                                  !waypoint.m_MarkName.IsSameAs(it.Name);
@@ -2107,7 +2142,8 @@ void WeatherRouting::Render(piDC& dc, PlugIn_ViewPort& vp) {
     it.lon = lon;
 
     // XXX FIXME there's already this name, update m_ConfigurationDialog source
-    m_panel->m_lPositions->SetItem(index, POSITION_NAME, name);
+    m_panel->m_lPositions->SetItem(index, POSITION_NAME,
+        weather_routing::HasPositionName(name) ? name : _("Unnamed waypoint"));
     m_panel->m_lPositions->SetColumnWidth(POSITION_NAME, wxLIST_AUTOSIZE);
     m_panel->m_lPositions->SetItem(
         index, POSITION_LAT, toSDMM_PlugIn(NEflag::LAT, lat, Precision::HI));
@@ -2204,6 +2240,11 @@ void WeatherRouting::AddPosition(double lat, double lon) {
 }
 
 void WeatherRouting::AddPosition(double lat, double lon, wxString name) {
+  if (!weather_routing::IsValidSavedPosition(name, {}, lat, lon)) {
+    WR_MessageBox(_("Enter a name and valid latitude and longitude."),
+                  _("Weather Routing"), wxOK | wxICON_ERROR, this);
+    return;
+  }
   for (auto& it : RouteMap::Positions) {
     if (it.GUID.IsEmpty() && it.Name == name) {
       WR_MessageDialog mdlg(this, _("This name already exists, replace?\n"),
@@ -2223,6 +2264,7 @@ void WeatherRouting::AddPosition(double lat, double lon, wxString name) {
             toSDMM_PlugIn(NEflag::LON, lon, Precision::HI));
         m_panel->m_lPositions->SetColumnWidth(POSITION_LON, wxLIST_AUTOSIZE);
         UpdateConfigurations();
+        ScheduleAutoSave();
       }
       return;
     }
@@ -2248,12 +2290,17 @@ void WeatherRouting::AddPosition(double lat, double lon, wxString name) {
   m_panel->m_lPositions->SetItemData(index, p.ID);
   m_ConfigurationDialog.AddSource(name);
   m_ConfigurationBatchDialog.AddSource(name);
-  m_tAutoSaveXML.Start(5000, true);  // Schedule auto-save in 5 seconds
+  ScheduleAutoSave();
 }
 
 void WeatherRouting::AddPosition(double lat, double lon, wxString name,
                                  wxString GUID) {
   if (GUID.IsEmpty()) return AddPosition(lat, lon, name);
+  if (!weather_routing::IsValidPositionCoordinates(lat, lon)) {
+    wxLogWarning("Weather Routing: invalid coordinates for OpenCPN waypoint %s",
+                 GUID);
+    return;
+  }
 
   for (auto& it : RouteMap::Positions) {
     if (it.GUID.IsEmpty()) continue;
@@ -2267,7 +2314,8 @@ void WeatherRouting::AddPosition(double lat, double lon, wxString name,
       it.lat = lat;
       it.lon = lon;
       if (index >= 0) {
-        m_panel->m_lPositions->SetItem(index, POSITION_NAME, name);
+        m_panel->m_lPositions->SetItem(index, POSITION_NAME,
+            weather_routing::HasPositionName(name) ? name : _("Unnamed waypoint"));
         m_panel->m_lPositions->SetColumnWidth(POSITION_NAME, wxLIST_AUTOSIZE);
         m_panel->m_lPositions->SetItem(
             index, POSITION_LAT,
@@ -2279,7 +2327,7 @@ void WeatherRouting::AddPosition(double lat, double lon, wxString name,
         m_panel->m_lPositions->SetColumnWidth(POSITION_LON, wxLIST_AUTOSIZE);
       }
       UpdateConfigurations();
-      m_tAutoSaveXML.Start(5000, true);  // Schedule auto-save in 5 seconds
+      ScheduleAutoSave();
       return;
     }
   }
@@ -2291,7 +2339,8 @@ void WeatherRouting::AddPosition(double lat, double lon, wxString name,
   wxListItem item;
   long index = m_panel->m_lPositions->InsertItem(
       m_panel->m_lPositions->GetItemCount(), item);
-  m_panel->m_lPositions->SetItem(index, POSITION_NAME, name);
+  m_panel->m_lPositions->SetItem(index, POSITION_NAME,
+      weather_routing::HasPositionName(name) ? name : _("Unnamed waypoint"));
   m_panel->m_lPositions->SetColumnWidth(POSITION_NAME, wxLIST_AUTOSIZE);
 
   m_panel->m_lPositions->SetItem(
@@ -2302,8 +2351,10 @@ void WeatherRouting::AddPosition(double lat, double lon, wxString name,
   m_panel->m_lPositions->SetColumnWidth(POSITION_LON, wxLIST_AUTOSIZE);
   m_panel->m_lPositions->SetItemData(index, p.ID);
 
-  m_ConfigurationDialog.AddSource(name);
-  m_ConfigurationBatchDialog.AddSource(name);
+  if (weather_routing::HasPositionName(name)) {
+    m_ConfigurationDialog.AddSource(name);
+    m_ConfigurationBatchDialog.AddSource(name);
+  }
 }
 
 void WeatherRouting::AddRoute(wxString& GUID) {
@@ -6157,33 +6208,20 @@ void WeatherRouting::OnNewPosition(wxCommandEvent& event) {
   if (EditAndroidPosition(name, lat, lon)) AddPosition(lat, lon, name);
 #else
   NewPositionDialog dlg(this);
-  if (dlg.ShowModal() == wxID_OK) {
-    double lat = 0, lon = 0, lat_minutes = 0, lon_minutes = 0;
-
-    wxString latitude_degrees = dlg.m_tLatitudeDegrees->GetValue();
-    wxString latitude_minutes = dlg.m_tLatitudeMinutes->GetValue();
-    latitude_degrees.ToDouble(&lat);
-    latitude_minutes.ToDouble(&lat_minutes);
-    lat_minutes = fabs(lat_minutes);
-    if (lat < 0) lat_minutes = -lat_minutes;
-    lat += lat_minutes / 60;
-
-    wxString longitude_degrees = dlg.m_tLongitudeDegrees->GetValue();
-    wxString longitude_minutes = dlg.m_tLongitudeMinutes->GetValue();
-    longitude_degrees.ToDouble(&lon);
-    longitude_minutes.ToDouble(&lon_minutes);
-    lon_minutes = fabs(lon_minutes);
-    if (lon < 0) lon_minutes = -lon_minutes;
-    lon += lon_minutes / 60;
-
-    AddPosition(lat, lon, dlg.m_tName->GetValue());
-  }
+  wxString name;
+  double lat, lon;
+  if (ReadPositionDialog(dlg, name, lat, lon)) AddPosition(lat, lon, name);
 #endif
 }
 
 void WeatherRouting::OnUpdateBoat(wxCommandEvent& event) {
   double lat = m_weather_routing_pi.m_boat_lat;
   double lon = m_weather_routing_pi.m_boat_lon;
+  if (!weather_routing::IsValidPositionCoordinates(lat, lon)) {
+    WR_MessageBox(_("The boat position is unavailable."),
+                  _("Weather Routing"), wxOK | wxICON_WARNING, this);
+    return;
+  }
 
   long index = 0;
   for (std::list<RouteMapPosition>::iterator it = RouteMap::Positions.begin();
@@ -6268,35 +6306,9 @@ void WeatherRouting::OnEditPosition() {
   dlg.m_tLongitudeDegrees->SetValue(wxString::Format("%.0f", degrees));
   dlg.m_tLongitudeMinutes->SetValue(
       wxString::Format("%.4f", std::fabs(minutes * 60.0)));
-  if (dlg.ShowModal() != wxID_OK) return;
-
-  double latDegrees = 0.0, latMinutes = 0.0;
-  double lonDegrees = 0.0, lonMinutes = 0.0;
-  if (!dlg.m_tLatitudeDegrees->GetValue().ToDouble(&latDegrees) ||
-      !dlg.m_tLatitudeMinutes->GetValue().ToDouble(&latMinutes) ||
-      !dlg.m_tLongitudeDegrees->GetValue().ToDouble(&lonDegrees) ||
-      !dlg.m_tLongitudeMinutes->GetValue().ToDouble(&lonMinutes)) {
-    WR_MessageBox(_("Latitude and longitude must be numeric."),
-                 _("Weather Routing"), wxOK | wxICON_ERROR, this);
-    return;
-  }
-  const bool latNegative =
-      latDegrees < 0 || dlg.m_tLatitudeDegrees->GetValue().StartsWith("-");
-  const bool lonNegative =
-      lonDegrees < 0 || dlg.m_tLongitudeDegrees->GetValue().StartsWith("-");
-  latMinutes = std::fabs(latMinutes) * (latNegative ? -1.0 : 1.0);
-  lonMinutes = std::fabs(lonMinutes) * (lonNegative ? -1.0 : 1.0);
-  const double lat = latDegrees + latMinutes / 60.0;
-  const double lon = lonDegrees + lonMinutes / 60.0;
-  wxString name = dlg.m_tName->GetValue();
-  name.Trim(true).Trim(false);
-  if (name.IsEmpty() || lat < -90.0 || lat > 90.0 || lon < -180.0 ||
-      lon > 180.0 || std::fabs(latMinutes) >= 60.0 ||
-      std::fabs(lonMinutes) >= 60.0) {
-    WR_MessageBox(_("Enter a name and valid latitude/longitude."),
-                 _("Weather Routing"), wxOK | wxICON_ERROR, this);
-    return;
-  }
+  wxString name;
+  double lat, lon;
+  if (!ReadPositionDialog(dlg, name, lat, lon)) return;
 #endif
   for (const auto& position : RouteMap::Positions) {
     if (position.ID != id && position.GUID.IsEmpty() && position.Name == name) {
@@ -8077,6 +8089,8 @@ WeatherRouting::ComputeDepartureTimeOptimization(
   if (base.TimeMode == RouteMapConfiguration::ROUTE_BY_ARRIVAL_TIME)
     return DepartureOptimizationStart::NotRequested;
   if (!base.DepartureTimeOptimizationEnabled) return DepartureOptimizationStart::NotRequested;
+  if (!routemapoverlay->Valid() && !base.Update())
+    return DepartureOptimizationStart::NotRequested;
 
   int rangeMinutes = base.DepartureTimeOptimizationRangeMinutes;
   int stepMinutes = base.DepartureTimeOptimizationStepMinutes;
@@ -8278,6 +8292,19 @@ void WeatherRouting::StartCurrentRouteComputations() {
       Start(*it);
       m_PreparingChartSafetyRoutes.erase(*it);
       UpdateRouteMap(*it);
+      if (currentroutemaps.size() == 1 && !(*it)->Valid() &&
+          EnvString("WR_HEADLESS_ROUTE_TEST").empty()) {
+        const auto diagnostics = (*it)->GetDiagnostics();
+        const auto missingEndpoint = std::find_if(
+            diagnostics.items.begin(), diagnostics.items.end(),
+            [](const auto& item) { return item.code == "setup.route_endpoints"; });
+        if (missingEndpoint != diagnostics.items.end()) {
+          const auto message = missingEndpoint->title + "\n\n" + missingEndpoint->action;
+          CallAfter([this, message] {
+            WR_MessageBox(message, _("Weather Routing"), wxOK | wxICON_WARNING, this);
+          });
+        }
+      }
     }
   }
   UpdateComputeState();
@@ -8735,6 +8762,13 @@ bool WeatherRouting::Show(bool show) {
   }
 
   const bool changed = WeatherRoutingBase::Show(show);
+  if (show && !m_positionLoadWarning.IsEmpty()) {
+    wxString warning;
+    warning.swap(m_positionLoadWarning);
+    CallAfter([this, warning] {
+      WR_MessageBox(warning, _("Weather Routing"), wxOK | wxICON_WARNING, this);
+    });
+  }
 #ifdef __OCPN__ANDROID__
   if (show) {
     FitAndroidDisplay();
@@ -10238,15 +10272,31 @@ bool WeatherRouting::OpenXML(wxString filename, bool reportfailure) {
 
   wxString lastboatFileName;
   Boat lastboat;
+  int invalidPositions = 0;
+  const auto readCoordinate = [](TiXmlElement* position, const char* attribute) {
+    const char* text = position->Attribute(attribute);
+    if (!text) return std::numeric_limits<double>::quiet_NaN();
+    const wxString value = wxString::FromUTF8(text).Trim().Trim(false);
+    double coordinate;
+    if (value.ToCDouble(&coordinate) || value.ToDouble(&coordinate))
+      return coordinate;
+    return std::numeric_limits<double>::quiet_NaN();
+  };
 
   if (!doc.LoadFile(filename.mb_str()))
     FAIL(_("Failed to load file."));
   else {
     TiXmlHandle root(doc.RootElement());
 
-    if (strcmp(root.Element()->Value(), "OpenCPNWeatherRoutingConfiguration"))
+    if (!root.Element() ||
+        strcmp(root.Element()->Value(), "OpenCPNWeatherRoutingConfiguration"))
       FAIL(_("Invalid xml file"));
 
+    m_tAutoSaveXML.Stop();
+    wxON_BLOCK_EXIT_SET(m_loadingRouteFile, m_loadingRouteFile);
+    m_loadingRouteFile = true;
+    m_positionLoadWarning.Clear();
+    wxWindowUpdateLocker freezePositions(m_panel->m_lPositions);
     RouteMap::Positions.clear();
 
     int count = 0;
@@ -10276,8 +10326,14 @@ bool WeatherRouting::OpenXML(wxString filename, bool reportfailure) {
       if (!strcmp(e->Value(), "Position")) {
         wxString name = wxString::FromUTF8(e->Attribute("Name"));
         wxString GUID = wxString::FromUTF8(e->Attribute("GUID"));
-        double lat = AttributeDouble(e, "Latitude", NAN);
-        double lon = AttributeDouble(e, "Longitude", NAN);
+        const double lat = readCoordinate(e, "Latitude");
+        const double lon = readCoordinate(e, "Longitude");
+        if (!weather_routing::IsValidSavedPosition(name, GUID, lat, lon)) {
+          ++invalidPositions;
+          wxLogWarning("Weather Routing: ignored malformed Position '%s' at XML row %d in %s",
+                       name, e->Row(), fn.GetFullName());
+          continue;
+        }
 
         if (GUID.IsEmpty())
           for (auto it : RouteMap::Positions) {
@@ -10512,7 +10568,7 @@ bool WeatherRouting::OpenXML(wxString filename, bool reportfailure) {
         if (configuration.boatFileName == lastboatFileName)
           configuration.boat = lastboat;
 
-        AddConfiguration(configuration);
+        if (!AddConfiguration(configuration)) continue;
 
         lastboatFileName = configuration.boatFileName;
         m_WeatherRoutes.back()->routemapoverlay->LoadBoat();
@@ -10524,6 +10580,17 @@ bool WeatherRouting::OpenXML(wxString filename, bool reportfailure) {
   }
 
   delete progressdialog;
+  if (invalidPositions && EnvString("WR_HEADLESS_ROUTE_TEST").IsEmpty()) {
+    const auto warning = wxString::Format(
+        wxPLURAL("%s contains %d invalid position. It was skipped. Routes that reference it may need a new endpoint.",
+                 "%s contains %d invalid positions. They were skipped. Routes that reference them may need a new endpoint.",
+                 invalidPositions),
+        fn.GetFullName(), invalidPositions);
+    if (reportfailure)
+      WR_MessageBox(warning, _("Weather Routing"), wxOK | wxICON_WARNING, this);
+    else
+      m_positionLoadWarning = warning;
+  }
   return true;
 failed:
 
@@ -10555,6 +10622,8 @@ void WeatherRouting::SaveXML(wxString filename) {
 
   for (std::list<RouteMapPosition>::iterator it = RouteMap::Positions.begin();
        it != RouteMap::Positions.end(); it++) {
+    if (!weather_routing::IsValidSavedPosition(it->Name, it->GUID, it->lat, it->lon))
+      continue;
     TiXmlElement* c = new TiXmlElement("Position");
 
     c->SetAttribute("Name", (*it).Name.mb_str());
@@ -10824,7 +10893,7 @@ bool WeatherRouting::AddConfiguration(RouteMapConfiguration& configuration) {
   m_mDeleteAll->Enable();
   m_mComputeAll->Enable();
   m_mSaveAllAsTracks->Enable();
-  m_tAutoSaveXML.Start(5000, true);  // Schedule auto-save in 5 seconds
+  ScheduleAutoSave();
   return true;
 }
 
@@ -13622,6 +13691,36 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
       weather_routing::PassageShorelineSummary(
           configuration.SelectedShorelineResolution(), configuration.DetectLand);
   routemapoverlay->BeginDiagnosticRun(std::move(setupDiagnostics));
+  if (!routemapoverlay->Valid()) {
+    RouteMapConfiguration::EndpointAvailability available;
+    if (!configuration.Update(&available)) {
+      wxString error;
+      if (!available.start) {
+        if (configuration.StartType == RouteMapConfiguration::START_FROM_BOAT)
+          error = _("The boat position is unavailable.");
+        else if (weather_routing::HasPositionName(configuration.Start))
+          error = wxString::Format(_("Start position '%s' is missing or invalid."),
+                                  configuration.Start);
+        else
+          error = _("Select a start position.");
+      }
+      if (!available.destination) {
+        if (!error.empty()) error += " ";
+        error += weather_routing::HasPositionName(configuration.End)
+            ? wxString::Format(_("Destination '%s' is missing or invalid."),
+                               configuration.End)
+            : wxString(_("Select a destination position."));
+      }
+      routemapoverlay->AddDiagnostic({
+          "setup.route_endpoints", weather_routing::DiagnosticSeverity::Error,
+          error, {}, _("Choose valid endpoints in the route configuration."),
+          {}, true});
+      routemapoverlay->SetError(error);
+      wxLogMessage("WR_ROUTE_PREFLIGHT code=setup.route_endpoints detail=%s", error);
+      UpdateRouteMap(routemapoverlay);
+      return;
+    }
+  }
   // Route analysis follows the supplied waypoint sequence, including valid
   // return passages. Only a routing leg is a single start/destination pair.
   std::optional<weather_routing::RouteDiagnostic> positionIssue;

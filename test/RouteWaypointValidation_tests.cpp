@@ -4,6 +4,23 @@
 #include <limits>
 namespace wr = weather_routing;
 namespace {
+TEST(RouteWaypointValidation, AManualPositionRequiresANonblankName) {
+  EXPECT_FALSE(wr::IsValidSavedPosition("", {}, 0, 0));
+  EXPECT_FALSE(wr::IsValidSavedPosition("  \t ", {}, 56.572947, 12.552939));
+  EXPECT_TRUE(wr::IsValidSavedPosition("Gulf of Guinea", {}, 0, 0));
+  EXPECT_TRUE(wr::IsValidSavedPosition("", "waypoint-guid", 0, 0));
+}
+
+TEST(RouteWaypointValidation, SavedCoordinatesMustBeFiniteAndInRange) {
+  EXPECT_FALSE(wr::IsValidSavedPosition("A", {}, 91, 0));
+  EXPECT_FALSE(wr::IsValidSavedPosition("A", "waypoint-guid", 0, -181));
+  EXPECT_FALSE(wr::IsValidSavedPosition("A", {},
+      std::numeric_limits<double>::quiet_NaN(), 0));
+  EXPECT_FALSE(wr::IsValidSavedPosition("A", {}, 0,
+      std::numeric_limits<double>::infinity()));
+  EXPECT_TRUE(wr::IsValidSavedPosition("A", {}, -90, 180));
+}
+
 RouteWaypointInfo P(const char* name, double lat, double lon, int i) {
   return {wxString::Format("guid-%d", i), name, lat, lon, i};
 }

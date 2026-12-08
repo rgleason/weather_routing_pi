@@ -46,6 +46,7 @@
 #include "DepartureScheduler.h"
 #include "RoutingResourcePolicy.h"
 #include "RoutingDefaults.h"
+#include "RouteWaypointValidation.h"
 #include "ReadOnlyGribForecastSettings.h"
 #include "ConfigurationDialog.h"
 #include "ChartSafetyDefaults.h"
@@ -1166,16 +1167,8 @@ void ConfigurationDialog::OnBoatFilename(wxCommandEvent& event) {
 
 static void SetConfigurationChoiceValue(wxComboBox* combo,
                                         const wxString& value) {
-#ifdef __OCPN__ANDROID__
-  // wxQt's editable combo does not update its displayed selection reliably
-  // through SetValue() when populated position names are restored.
-  const int index = combo->FindString(value, true);
-  if (index != wxNOT_FOUND) {
-    combo->SetSelection(index);
-    return;
-  }
-#endif
-  combo->SetValue(value);
+  combo->SetSelection(value.empty() ? wxNOT_FOUND
+                                   : combo->FindString(value, true));
 }
 
 #define SET_CHOICE_VALUE(FIELD, VALUE)                                        \
@@ -1191,11 +1184,8 @@ static void SetConfigurationChoiceValue(wxComboBox* combo,
     }                                                                         \
     if (allsame)                                                              \
       SetConfigurationChoiceValue(m_c##FIELD, value);                        \
-    else {                                                                    \
-      if (m_c##FIELD->GetString(m_c##FIELD->GetCount() - 1) != wxEmptyString) \
-        m_c##FIELD->Append(wxEmptyString);                                    \
-      SetConfigurationChoiceValue(m_c##FIELD, wxEmptyString);                \
-    }                                                                         \
+    else                                                                      \
+      m_c##FIELD->SetSelection(wxNOT_FOUND);                                  \
   } while (0)
 #define SET_CHOICE(FIELD) SET_CHOICE_VALUE(FIELD, (*it).FIELD)
 
@@ -1545,11 +1535,11 @@ void ConfigurationDialog::AddWaypoints(const bool toStart) {
     const wxString& guid = waypoint_guids[i];
     PlugIn_Waypoint waypoint;
     if (GetSingleWaypoint(guid, &waypoint)) {
-      wxString label = waypoint.m_MarkName;
+      wxString label = weather_routing::HasPositionName(waypoint.m_MarkName)
+          ? waypoint.m_MarkName : _("Unnamed waypoint");
 #ifdef __OCPN__ANDROID__
       label = wxString::Format("%s  (%+.4f, %+.4f)",
-          label.IsEmpty() ? _("Unnamed waypoint") : label,
-          waypoint.m_lat, waypoint.m_lon);
+          label, waypoint.m_lat, waypoint.m_lon);
 #endif
       combo->Append(label, new wxStringClientData(guid));
     }
@@ -1571,7 +1561,8 @@ void ConfigurationDialog::AddPositions(const bool toStart) {
   combo->Clear();
 
   for (const auto& position : RouteMap::Positions)
-    combo->Append(position.Name);
+    if (weather_routing::HasPositionName(position.Name))
+      combo->Append(position.Name);
 
 #ifdef __OCPN__ANDROID__
   if (combo->GetCount()) {
@@ -2177,11 +2168,8 @@ void ConfigurationDialog::SetStartDateTime(wxDateTime datetime) {
   if (NO_EDITED_CONTROLS ||                                                   \
       std::find(m_edited_controls.begin(), m_edited_controls.end(),           \
                 (wxObject*)m_c##FIELD) != m_edited_controls.end())            \
-    if (m_c##FIELD->GetValue() != wxEmptyString) {                            \
-      configuration.FIELD = m_c##FIELD->GetValue();                           \
-      if (m_c##FIELD->GetString(m_c##FIELD->GetCount() - 1) == wxEmptyString) \
-        m_c##FIELD->Delete(m_c##FIELD->GetCount() - 1);                       \
-    }
+    if (m_c##FIELD->GetValue() != wxEmptyString)                              \
+      configuration.FIELD = m_c##FIELD->GetValue();
 
 void ConfigurationDialog::OnChartSafetyChanged(wxCommandEvent&) {
   if (m_bBlockUpdate || !m_WeatherRouting.HasEnhancedChartSafety()) return;
