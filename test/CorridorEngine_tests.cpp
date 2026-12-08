@@ -62,6 +62,30 @@ TEST(CorridorEngine, ConnectedWaterRecognisesAnExitAwayFromTheDestination) {
   EXPECT_FALSE(corridor_routing::BuildDepartureGuide(fixture.request, &land));
 }
 
+TEST(CorridorEngine, WiderArrivalSamplesANarrowChannelAwayFromTheEndpoint) {
+  using Guide = corridor_routing::ConnectedWaterGuide;
+  wr::RoutingRequest request;
+  request.start = {0., 0.};
+  request.destination = {0., 20.};
+  request.constraints.landSafetyMarginNm = .2;
+  const wr::PolygonBoundaryProvider land({
+      {{-8., 17.75}, {-.641, 17.75}, {-.641, 18.15}, {-8., 18.15}},
+      {{-.620, 17.75}, {8., 17.75}, {8., 18.15}, {-.620, 18.15}},
+  });
+
+  const Guide normal(request, land, Guide::Detail::Budgeted);
+  EXPECT_FALSE(normal.available());
+  const Guide wider(request, land, Guide::Detail::WiderArrival, normal.queries());
+  ASSERT_TRUE(wider.available());
+  auto previous = request.start;
+  for (const auto& point : wider.route()) {
+    EXPECT_FALSE(land.segmentForbidden(previous, point,
+                                       request.constraints.landSafetyMarginNm));
+    previous = point;
+  }
+  EXPECT_LT(wr::distanceNm(previous, request.destination), .001);
+}
+
 TEST(CorridorEngine, RecoveryPreservesAnAlreadyValidatedOffshoreRoute) {
   auto fixture = quick2_fixtures::make("open");
   fixture.request.destination = wr::destinationPoint(fixture.request.start, 90, 160);

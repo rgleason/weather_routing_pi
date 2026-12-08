@@ -53,6 +53,9 @@ class ConfigurationDialog : public ConfigurationDialogBase {
 public:
   ConfigurationDialog(WeatherRouting& weatherrouting);
   ~ConfigurationDialog();
+#ifndef __OCPN__ANDROID__
+  bool Show(bool show = true) override;
+#endif
 
   void EditBoat();
   void ShowDivertedCourseSetting();
@@ -99,6 +102,7 @@ public:
   void RefreshTimeZoneControls();
   void RefreshDepartureChartDisplayControls();
   void RefreshRoutingDefaultsButton();
+  void RefreshEditAvailability();
 
   wxDateTime m_GribTimelineTime;
 
@@ -162,6 +166,12 @@ protected:
   void OnClose(wxCommandEvent& event) { Hide(); }
 
 private:
+  bool CanEditSelection();
+  void SaveWindowGeometry();
+#ifndef __OCPN__ANDROID__
+  void RememberWindowGeometry();
+  wxRect m_normalWindowGeometry;
+#endif
   void SaveReadOnlyGribForecastSettings();
   wxCheckBox* m_cbAllowSpatialWindFallback{};
   wxCheckBox* m_cbReadOnlyGribForecast{};

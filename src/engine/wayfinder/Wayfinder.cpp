@@ -982,8 +982,19 @@ class Search {
                                     request_.constraints.landSafetyMarginNm)) {
       return;
     }
-    connected_.emplace(request_, *shoreline, true);
+    using Detail = corridor_routing::ConnectedWaterGuide::Detail;
+    connected_.emplace(request_, *shoreline, Detail::Budgeted);
+    if (!connected_->available() && length_ > 450. && !request_.cancellation.cancelled()) {
+      const auto priorQueries = connected_->queries();
+      connected_.emplace(request_, *shoreline, Detail::WiderArrival, priorQueries);
+      if (connected_->available())
+        diagnostics_.stageStopReasons.emplace_back(
+            "Wayfinder found a shoreline detour after extending detailed arrival coverage");
+    }
     if (!connected_->available()) {
+      if (!request_.cancellation.cancelled())
+        diagnostics_.stageStopReasons.emplace_back(
+            "Wayfinder could not link the endpoints within its shoreline guidance mesh");
       return;
     }
     detourRanking_ = true;

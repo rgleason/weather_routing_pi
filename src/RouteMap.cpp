@@ -81,6 +81,7 @@
 #include "SunCalculator.h"
 #include "WeatherDataProvider.h"
 #include "weather_routing_pi.h"
+#include "RouteWaypointValidation.h"
 
 #include "georef.h"
 
@@ -99,17 +100,21 @@ bool ResolveWaypoint(wxString& name, wxString& guid, double& lat, double& lon) {
   const wxArrayString waypoint_guids = GetWaypointGUIDArray();
   PlugIn_Waypoint waypoint;
   if (!guid.IsEmpty() && waypoint_guids.Index(guid) != wxNOT_FOUND &&
-      GetSingleWaypoint(guid, &waypoint)) {
+      GetSingleWaypoint(guid, &waypoint) &&
+      weather_routing::IsValidPositionCoordinates(waypoint.m_lat, waypoint.m_lon)) {
     name = waypoint.m_MarkName;
     lat = waypoint.m_lat;
     lon = waypoint.m_lon;
     return true;
   }
 
+  if (!weather_routing::HasPositionName(name)) return false;
   for (size_t i = 0; i < waypoint_guids.GetCount(); ++i) {
     const wxString& waypoint_guid = waypoint_guids[i];
     if (!GetSingleWaypoint(waypoint_guid, &waypoint)) continue;
     if (waypoint.m_MarkName != name) continue;
+    if (!weather_routing::IsValidPositionCoordinates(waypoint.m_lat, waypoint.m_lon))
+      continue;
 
     guid = waypoint_guid;
     lat = waypoint.m_lat;
@@ -121,19 +126,25 @@ bool ResolveWaypoint(wxString& name, wxString& guid, double& lat, double& lon) {
 }
 
 bool ResolvePosition(const wxString& name, double& lat, double& lon) {
+  if (!weather_routing::HasPositionName(name)) return false;
   for (const auto& position : RouteMap::Positions) {
     if (name != position.Name) continue;
 
-    lat = position.lat;
-    lon = position.lon;
-    if (!position.GUID.IsEmpty()) {
+    if (!position.GUID.IsEmpty() &&
+        GetWaypointGUIDArray().Index(position.GUID) != wxNOT_FOUND) {
       PlugIn_Waypoint waypoint;
-      if (GetSingleWaypoint(position.GUID, &waypoint)) {
+      if (GetSingleWaypoint(position.GUID, &waypoint) &&
+          weather_routing::IsValidPositionCoordinates(waypoint.m_lat, waypoint.m_lon)) {
         lat = waypoint.m_lat;
         lon = waypoint.m_lon;
+        return true;
       }
     }
-    return true;
+    if (weather_routing::IsValidPositionCoordinates(position.lat, position.lon)) {
+      lat = position.lat;
+      lon = position.lon;
+      return true;
+    }
   }
 
   return false;
@@ -243,15 +254,13 @@ double RouteMapConfiguration::GetBoatLon() {
   return NAN;
 }
 
-bool RouteMapConfiguration::Update() {
+bool RouteMapConfiguration::Update(EndpointAvailability* availability) {
   bool havestart = false, haveend = false;
 
   if (StartType == RouteMapConfiguration::START_FROM_BOAT) {
     StartLat = GetBoatLat();
     StartLon = GetBoatLon();
-    if (!std::isnan(StartLat) && !std::isnan(StartLon)) {
-      havestart = true;
-    }
+    havestart = weather_routing::IsValidPositionCoordinates(StartLat, StartLon);
   }
 
   if (!RouteGUID.IsEmpty()) {
@@ -259,9 +268,7 @@ bool RouteMapConfiguration::Update() {
         ResolveWaypoint(Start, StartGUID, StartLat, StartLon)) {
       havestart = true;
     }
-    if (ResolveWaypoint(End, EndGUID, EndLat, EndLon)) {
-      haveend = true;
-    }
+    haveend = ResolveWaypoint(End, EndGUID, EndLat, EndLon);
   }
 
   if (!havestart && StartType == RouteMapConfiguration::START_FROM_WAYPOINT) {
@@ -270,11 +277,14 @@ bool RouteMapConfiguration::Update() {
   if (!havestart && StartType == RouteMapConfiguration::START_FROM_POSITION) {
     havestart = ResolvePosition(Start, StartLat, StartLon);
   }
-  if (EndType == RouteMapConfiguration::END_AT_WAYPOINT)
-    haveend = ResolveWaypoint(End, EndGUID, EndLat, EndLon);
-  else
-    haveend = ResolvePosition(End, EndLat, EndLon);
+  if (!haveend) {
+    if (EndType == RouteMapConfiguration::END_AT_WAYPOINT)
+      haveend = ResolveWaypoint(End, EndGUID, EndLat, EndLon);
+    else
+      haveend = ResolvePosition(End, EndLat, EndLon);
+  }
 
+  if (availability) *availability = {havestart, haveend};
   if (!havestart || !haveend) {
     StartLat = StartLon = EndLat = EndLon = NAN;
     return false;

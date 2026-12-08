@@ -5,6 +5,22 @@
 #include <wx/intl.h>
 
 namespace weather_routing {
+bool HasPositionName(const wxString& name) {
+  return !wxString(name).Trim().Trim(false).empty();
+}
+
+bool IsValidPositionCoordinates(double latitude, double longitude) {
+  return std::isfinite(latitude) && std::isfinite(longitude) &&
+         std::abs(latitude) <= 90.0 && std::abs(longitude) <= 180.0;
+}
+
+bool IsValidSavedPosition(const wxString& name, const wxString& guid,
+                          double latitude, double longitude) {
+  // OpenCPN can identify an unnamed waypoint unambiguously by GUID.
+  return (HasPositionName(name) || !guid.empty()) &&
+         IsValidPositionCoordinates(latitude, longitude);
+}
+
 bool PositionsCoincide(double lat1, double lon1, double lat2, double lon2) {
   if (!std::isfinite(lat1) || !std::isfinite(lon1) ||
       !std::isfinite(lat2) || !std::isfinite(lon2) ||

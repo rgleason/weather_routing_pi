@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ShorelineDataset.h"
 #include "ShorelineSpec.h"
+#include "../src/engine/corridor/ConnectedWaterGuide.h"
+#include "engine/meridian/ShorelineHints.h"
 #include <gtest/gtest.h>
 #include <fstream>
 #include <random>
@@ -363,6 +365,43 @@ TEST(ShorelineDataset, VerifiedBundledFullResolutionRealWorld) {
   EXPECT_FALSE(d.CrossesLand(45, -40, 46, -39));
   EXPECT_FALSE(d.CrossesLand(54, -4.8, 54, -4.5));
   EXPECT_LE(d.CacheBytes(), 16u * 1024 * 1024);
+}
+
+TEST(ShorelineDataset, WiderArrivalFindsAConnectedPassageToRuegen) {
+  namespace wr = supercpn::weather_routing;
+  using Guide = corridor_routing::ConnectedWaterGuide;
+  Files files;
+  const auto& spec = ShorelineSpecFor(2);
+  const auto archive = fs::u8path(WR_TEST_SHORELINE_DATA) / "poly-i-2.3.7.dat.gz";
+  InstallShorelineGzip(archive, files / "shoreline.dat", spec.hash, spec.bytes);
+  const meridian_routing::ShorelineHints land(
+      std::make_shared<ShorelineDataset>(files / "shoreline.dat"));
+
+  wr::RoutingRequest request;
+  request.constraints.landSafetyMarginNm = 1.;
+  request.start = {42.083680, -70.161990};
+  request.destination = {54.097837, 11.068765};
+  EXPECT_TRUE(Guide(request, land, Guide::Detail::Budgeted).available());
+
+  // Check both the full Atlantic passage and a start off the Isle of Man.
+  request.destination = {54.467608, 13.785233};
+  for (const auto start : {wr::GeoPoint{42.007086, -70.140566},
+                           wr::GeoPoint{54.15, -4.3}}) {
+    request.start = start;
+    const Guide normal(request, land, Guide::Detail::Budgeted);
+    const Guide wider(request, land, Guide::Detail::WiderArrival, normal.queries());
+    EXPECT_FALSE(normal.available());
+    ASSERT_TRUE(wider.available());
+    ASSERT_FALSE(wider.route().empty());
+    auto previous = start;
+    for (const auto& point : wider.route()) {
+      EXPECT_FALSE(land.segmentForbidden(previous, point,
+                                         request.constraints.landSafetyMarginNm));
+      previous = point;
+    }
+    EXPECT_LT(wr::distanceNm(previous, request.destination), .001);
+    EXPECT_LE(normal.queries() + wider.queries(), 460000U);
+  }
 }
 
 class BundledShoreline : public testing::TestWithParam<int> {};

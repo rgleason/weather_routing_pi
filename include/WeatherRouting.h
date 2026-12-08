@@ -232,6 +232,8 @@ private:
   WeatherRoutingPanel* m_panel;
   /** Timer for auto-saving positions and routes. */
   wxTimer m_tAutoSaveXML;
+  bool m_loadingRouteFile = false;
+  wxString m_positionLoadWarning;
 
 public:
   void ApplyNewAdaptiveSettingsChoice(RouteMapConfiguration& configuration) const;
@@ -300,6 +302,8 @@ public:
   bool CanClearComputedResults(const std::list<RouteMapOverlay*>& routes);
   bool ClearComputedResults(const std::list<RouteMapOverlay*>& routes);
   bool RouteComputationActive(RouteMapOverlay* route);
+  bool CanEditRouteConfigurations(const std::list<RouteMapOverlay*>& routes);
+  bool AllowSharedRouteEdit();
 
   void Render(piDC& dc, PlugIn_ViewPort& vp);
   void RenderPassageShoreline(piDC& dc, PlugIn_ViewPort& vp);
@@ -378,6 +382,7 @@ public:
    * the number of concurrent computations is limited by settings).
    */
   std::list<RouteMapOverlay*> m_WaitingRouteMaps;
+  bool HasActiveRouteComputations() const;
   std::shared_ptr<weather_routing::GribTimelineFrameCache>
       m_GribTimelineFrameCache;
   bool m_GribTimelineCacheBatchActive{false};
@@ -496,7 +501,9 @@ public:
    * This is a public method that can be called from dialog classes
    * to trigger auto-save when configuration changes.
    */
-  void ScheduleAutoSave() { m_tAutoSaveXML.Start(5000, true); }
+  void ScheduleAutoSave() {
+    if (!m_loadingRouteFile) m_tAutoSaveXML.Start(5000, true);
+  }
 
   SettingsDialog m_SettingsDialog;
   weather_routing_pi& GetPlugin() { return m_weather_routing_pi; }

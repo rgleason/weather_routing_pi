@@ -29,6 +29,9 @@
 #include "ModernNativeRoute.h"
 #include "WeatherRoutingWxCompat.h"
 #include <wx/wx.h>
+#ifndef __OCPN__ANDROID__
+#include <wx/display.h>
+#endif
 #include "WeatherRoutingFileDialog.h"
 
 #include <stdlib.h>
@@ -43,6 +46,7 @@
 #include "DepartureScheduler.h"
 #include "RoutingResourcePolicy.h"
 #include "RoutingDefaults.h"
+#include "RouteWaypointValidation.h"
 #include "ReadOnlyGribForecastSettings.h"
 #include "ConfigurationDialog.h"
 #include "ChartSafetyDefaults.h"
@@ -185,21 +189,36 @@ void StyleTabletControls(wxWindow* parent) {
 }
 #endif
 
-constexpr int kDefaultConfigurationWidthDip = 1320;
-constexpr int kDefaultConfigurationHeightDip = 900;
-constexpr int kConfigurationScreenMarginDip = 40;
-
-wxSize DefaultConfigurationDialogSize(wxWindow* window) {
-  const wxSize best = window->GetBestSize();
-  const wxSize preferred = WR_FromDIP(window,
-      wxSize(kDefaultConfigurationWidthDip, kDefaultConfigurationHeightDip));
-  const int margin = WR_FromDIP(window, kConfigurationScreenMarginDip);
-  const wxSize display = wxGetClientDisplayRect().GetSize();
-  const wxSize available(std::max(1, display.x - margin),
-                         std::max(1, display.y - margin));
-  return wxSize(std::min(available.x, std::max(best.x, preferred.x)),
-                std::min(available.y, std::max(best.y, preferred.y)));
+#ifndef __OCPN__ANDROID__
+wxRect ConfigurationWorkArea(const wxWindow* dialog, const wxPoint& position) {
+  if (!wxDisplay::GetCount()) return {};
+  int display = wxDisplay::GetFromPoint(position);
+  if (display == wxNOT_FOUND) display = wxDisplay::GetFromWindow(dialog->GetParent());
+  return wxDisplay(display == wxNOT_FOUND ? 0 : display).GetClientArea();
 }
+
+wxRect ConstrainConfigurationGeometry(const wxWindow* dialog, wxRect bounds) {
+  const wxRect workArea = ConfigurationWorkArea(dialog, bounds.GetPosition());
+  if (workArea.IsEmpty()) return bounds;
+  bounds.width = std::min(bounds.width, workArea.width);
+  bounds.height = std::min(bounds.height, workArea.height);
+  bounds.x = std::clamp(bounds.x, workArea.x, workArea.GetRight() + 1 - bounds.width);
+  bounds.y = std::clamp(bounds.y, workArea.y, workArea.GetBottom() + 1 - bounds.height);
+  return bounds;
+}
+
+wxSize DefaultConfigurationDialogSize(wxWindow* window, const wxPoint& position) {
+  const wxSize best = window->GetBestSize();
+  const wxSize preferred = WR_FromDIP(window, wxSize(1320, 900));
+  const wxSize desired(std::max(best.x, preferred.x),
+                       std::max(best.y, preferred.y));
+  const wxRect workArea = ConfigurationWorkArea(window, position);
+  if (workArea.IsEmpty()) return desired;
+  const int margin = WR_FromDIP(window, 40);
+  return wxSize(std::min(desired.x, std::max(1, workArea.width - margin)),
+                std::min(desired.y, std::max(1, workArea.height - margin)));
+}
+#endif
 
 bool GetWaypointByGuid(const wxString& guid, PlugIn_Waypoint* waypoint) {
   return !guid.IsEmpty() && GetSingleWaypoint(guid, waypoint);
@@ -282,7 +301,8 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
     : ConfigurationDialogBase(&weatherrouting, wxID_ANY,
                               _("WeatherRouting Configuration"),
                               wxDefaultPosition, wxDefaultSize,
-                              wxDEFAULT_DIALOG_STYLE | wxSTAY_ON_TOP),
+                              wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER |
+                                  wxSTAY_ON_TOP),
 #endif
       m_WeatherRouting(weatherrouting),
       m_bBlockUpdate(false) {
@@ -672,20 +692,25 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
   wxSize sz = ::wxGetDisplaySize();
   SetSize(0, 0, sz.x, sz.y - 40);
 #else
-  const wxSize default_size = DefaultConfigurationDialogSize(this);
-  long width = default_size.x;
-  long height = default_size.y;
-  pConf->Read(_T("ConfigurationWidth"), &width,
-              static_cast<long>(default_size.x));
-  pConf->Read(_T("ConfigurationHeight"), &height,
-              static_cast<long>(default_size.y));
-  if (width > 0 && height > 0)
-    SetSize(wxSize(static_cast<int>(width), static_cast<int>(height)));
-
-  wxPoint p = GetPosition();
-  pConf->Read(_T ( "ConfigurationX" ), &p.x, p.x);
-  pConf->Read(_T ( "ConfigurationY" ), &p.y, p.y);
-  SetPosition(p);
+  wxPoint position = GetPosition();
+  pConf->Read("/PlugIns/WeatherRouting/ConfigurationX", &position.x, position.x);
+  pConf->Read("/PlugIns/WeatherRouting/ConfigurationY", &position.y, position.y);
+  const wxSize defaultSize = DefaultConfigurationDialogSize(this, position);
+  wxSize size;
+  pConf->Read("/PlugIns/WeatherRouting/ConfigurationWidth", &size.x, defaultSize.x);
+  pConf->Read("/PlugIns/WeatherRouting/ConfigurationHeight", &size.y, defaultSize.y);
+  if (size.x <= 0) size.x = defaultSize.x;
+  if (size.y <= 0) size.y = defaultSize.y;
+  m_normalWindowGeometry = ConstrainConfigurationGeometry(this, wxRect(position, size));
+  SetSize(m_normalWindowGeometry);
+  Bind(wxEVT_MOVE, [this](wxMoveEvent& event) {
+    RememberWindowGeometry();
+    event.Skip();
+  });
+  Bind(wxEVT_SIZE, [this](wxSizeEvent& event) {
+    RememberWindowGeometry();
+    event.Skip();
+  });
 #endif
 }
 
@@ -703,6 +728,7 @@ void ConfigurationDialog::SaveReadOnlyGribForecastSettings() {
 
 #ifdef __OCPN__ANDROID__
 void ConfigurationDialog::SetAndroidEndpoint(bool start, const wxString& name) {
+  if (!CanEditSelection()) return;
   auto* choice = start ? m_cStart : m_cEnd;
   if (start) {
     m_rbStartFromBoat->SetValue(false);
@@ -727,6 +753,7 @@ void ConfigurationDialog::ShowAndroidSection(size_t section) {
   const wxSize size = canvas ? canvas->GetClientSize() : ::wxGetDisplaySize();
   SetSize(20, 15, size.x - 40, size.y - 30);
   if (section == 5) UpdateAndroidMemoryStatus();
+  RefreshEditAvailability();
   Show();
   Raise();
 }
@@ -792,24 +819,52 @@ void ConfigurationDialog::ShowDivertedCourseSetting() {
 }
 
 ConfigurationDialog::~ConfigurationDialog() {
-  if (getenv("WR_HEADLESS_ROUTE_TEST")) {
-    wxLogMessage(
-        "WR_HEADLESS_ROUTE_TEST shutdown: skipping ConfigurationDialog "
-        "position save during headless app teardown.");
-    return;
-  }
-  wxFileConfig* pConf = GetOCPNConfigObject();
-  pConf->SetPath(_T( "/PlugIns/WeatherRouting" ));
+#ifndef __OCPN__ANDROID__
+  if (!IsShown()) return;
+#endif
+  SaveWindowGeometry();
+}
 
-  wxPoint p = GetPosition();
-  pConf->Write(_T ( "ConfigurationX" ), p.x);
-  pConf->Write(_T ( "ConfigurationY" ), p.y);
-  const wxSize size = GetSize();
-  pConf->Write(_T("ConfigurationWidth"), size.x);
-  pConf->Write(_T("ConfigurationHeight"), size.y);
+#ifndef __OCPN__ANDROID__
+bool ConfigurationDialog::Show(bool show) {
+  if (show) RefreshEditAvailability();
+  if (show && !IsShown() && !IsMaximized() && !IsIconized()) {
+    const wxRect current = GetRect();
+    m_normalWindowGeometry = ConstrainConfigurationGeometry(this, current);
+    if (m_normalWindowGeometry != current) SetSize(m_normalWindowGeometry);
+  } else if (!show && IsShown()) {
+    SaveWindowGeometry();
+  }
+  return ConfigurationDialogBase::Show(show);
+}
+
+void ConfigurationDialog::RememberWindowGeometry() {
+  if (IsShown() && !IsMaximized() && !IsIconized())
+    m_normalWindowGeometry = GetRect();
+}
+#endif
+
+void ConfigurationDialog::SaveWindowGeometry() {
+  if (getenv("WR_HEADLESS_ROUTE_TEST")) return;
+  auto* config = GetOCPNConfigObject();
+  if (!config) return;
+#ifdef __OCPN__ANDROID__
+  const wxRect bounds = GetRect();
+#else
+  RememberWindowGeometry();
+  const wxRect bounds = ConstrainConfigurationGeometry(this, m_normalWindowGeometry);
+#endif
+  config->Write("/PlugIns/WeatherRouting/ConfigurationX", bounds.x);
+  config->Write("/PlugIns/WeatherRouting/ConfigurationY", bounds.y);
+  config->Write("/PlugIns/WeatherRouting/ConfigurationWidth", bounds.width);
+  config->Write("/PlugIns/WeatherRouting/ConfigurationHeight", bounds.height);
+#ifndef __OCPN__ANDROID__
+  config->Flush();
+#endif
 }
 
 void ConfigurationDialog::EditBoat() {
+  if (!CanEditSelection()) return;
   m_WeatherRouting.m_BoatDialog.LoadPolar(m_tBoat->GetValue());
   m_WeatherRouting.m_BoatDialog.Show();
 }
@@ -975,12 +1030,17 @@ void ConfigurationDialog::UpdateRoutingTimeModeControls() {
   m_sArrivalSafetyMarginMinutes->Show(arrival);
   m_staticTextArrivalSafetyMarginMinutes->Show(arrival);
   m_tArrivalPlanningHint->Show(arrival);
+#ifdef __OCPN__ANDROID__
   const wxSize current_size = GetSize();
   Layout();
   Fit();
   const wxSize fitted_size = GetSize();
   SetSize(wxSize(std::max(current_size.x, fitted_size.x),
                  std::max(current_size.y, fitted_size.y)));
+#else
+  m_pBasic->FitInside();
+  Layout();
+#endif
 }
 
 void ConfigurationDialog::OnStartFromBoat(wxCommandEvent& event) {
@@ -1111,16 +1171,8 @@ void ConfigurationDialog::OnBoatFilename(wxCommandEvent& event) {
 
 static void SetConfigurationChoiceValue(wxComboBox* combo,
                                         const wxString& value) {
-#ifdef __OCPN__ANDROID__
-  // wxQt's editable combo does not update its displayed selection reliably
-  // through SetValue() when populated position names are restored.
-  const int index = combo->FindString(value, true);
-  if (index != wxNOT_FOUND) {
-    combo->SetSelection(index);
-    return;
-  }
-#endif
-  combo->SetValue(value);
+  combo->SetSelection(value.empty() ? wxNOT_FOUND
+                                   : combo->FindString(value, true));
 }
 
 #define SET_CHOICE_VALUE(FIELD, VALUE)                                        \
@@ -1136,11 +1188,8 @@ static void SetConfigurationChoiceValue(wxComboBox* combo,
     }                                                                         \
     if (allsame)                                                              \
       SetConfigurationChoiceValue(m_c##FIELD, value);                        \
-    else {                                                                    \
-      if (m_c##FIELD->GetString(m_c##FIELD->GetCount() - 1) != wxEmptyString) \
-        m_c##FIELD->Append(wxEmptyString);                                    \
-      SetConfigurationChoiceValue(m_c##FIELD, wxEmptyString);                \
-    }                                                                         \
+    else                                                                      \
+      m_c##FIELD->SetSelection(wxNOT_FOUND);                                  \
   } while (0)
 #define SET_CHOICE(FIELD) SET_CHOICE_VALUE(FIELD, (*it).FIELD)
 
@@ -1164,6 +1213,7 @@ void ConfigurationDialog::SetConfigurations(
 
   if (configurations.empty()) {
     m_bBlockUpdate = false;
+    RefreshEditAvailability();
     return;
   }
 
@@ -1453,6 +1503,7 @@ void ConfigurationDialog::SetConfigurations(
   RefreshEnginePresetStatus();
   RefreshDepartureChartDisplayControls();
   m_bBlockUpdate = false;
+  RefreshEditAvailability();
 }
 
 void ConfigurationDialog::AddSource(wxString name) {
@@ -1490,11 +1541,11 @@ void ConfigurationDialog::AddWaypoints(const bool toStart) {
     const wxString& guid = waypoint_guids[i];
     PlugIn_Waypoint waypoint;
     if (GetSingleWaypoint(guid, &waypoint)) {
-      wxString label = waypoint.m_MarkName;
+      wxString label = weather_routing::HasPositionName(waypoint.m_MarkName)
+          ? waypoint.m_MarkName : _("Unnamed waypoint");
 #ifdef __OCPN__ANDROID__
       label = wxString::Format("%s  (%+.4f, %+.4f)",
-          label.IsEmpty() ? _("Unnamed waypoint") : label,
-          waypoint.m_lat, waypoint.m_lon);
+          label, waypoint.m_lat, waypoint.m_lon);
 #endif
       combo->Append(label, new wxStringClientData(guid));
     }
@@ -1516,7 +1567,8 @@ void ConfigurationDialog::AddPositions(const bool toStart) {
   combo->Clear();
 
   for (const auto& position : RouteMap::Positions)
-    combo->Append(position.Name);
+    if (weather_routing::HasPositionName(position.Name))
+      combo->Append(position.Name);
 
 #ifdef __OCPN__ANDROID__
   if (combo->GetCount()) {
@@ -1529,6 +1581,7 @@ void ConfigurationDialog::AddPositions(const bool toStart) {
 }
 
 void ConfigurationDialog::SetBoatFilename(wxString path) {
+  if (!CanEditSelection()) return;
   m_tBoat->SetValue(path);
 #ifdef __OCPN__ANDROID__
   UpdateAndroidBoatName();
@@ -1557,7 +1610,7 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
       control != m_sMainGribTimelineCacheMiB && control != m_sQuickGribTimelineCacheMiB &&
       control != m_cShorelineResolution && control != m_cbAllowSpatialWindFallback)
     return false;
-  if (m_bBlockUpdate) return true;
+  if (m_bBlockUpdate || !CanEditSelection()) return true;
   // A text/spin event queued before a mode change must not overwrite saved
   // manual inputs after the control has become policy-managed or disabled.
   if (auto* window = wxDynamicCast(control, wxWindow);
@@ -1565,7 +1618,6 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
   // Engine edits must not round-trip unrelated controls: some old controls
   // display rounded percentages or mixed values. Keep their exact saved data.
   for (auto* route : m_WeatherRouting.CurrentRouteMaps(false)) {
-    if (route->Running()) continue;
     auto config = route->GetConfiguration();
     if (control == m_cbLimitPassageDuration) {
       if (m_cbLimitPassageDuration->Get3StateValue() == wxCHK_UNDETERMINED)
@@ -1680,12 +1732,11 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
 }
 
 void ConfigurationDialog::OnAdaptiveSettings(wxCommandEvent&) {
-  if (m_bBlockUpdate || !m_cbAutomaticAdaptiveSettings ||
+  if (m_bBlockUpdate || !CanEditSelection() || !m_cbAutomaticAdaptiveSettings ||
       m_cbAutomaticAdaptiveSettings->Get3StateValue() == wxCHK_UNDETERMINED) return;
   const bool enabled = m_cbAutomaticAdaptiveSettings->IsChecked();
   bool changed = false;
   for (auto* route : m_WeatherRouting.CurrentRouteMaps(false)) {
-    if (route->Running()) continue;
     auto configuration = route->GetConfiguration();
     configuration.AutomaticAdaptiveSettings = enabled;
     route->SetConfiguration(configuration);
@@ -1922,6 +1973,21 @@ void ConfigurationDialog::RefreshRoutingDefaultsButton() {
       m_WeatherRouting.CurrentRouteMaps(false)));
 }
 
+bool ConfigurationDialog::CanEditSelection() {
+  return m_WeatherRouting.CanEditRouteConfigurations(
+      m_WeatherRouting.CurrentRouteMaps(false));
+}
+
+void ConfigurationDialog::RefreshEditAvailability() {
+  const bool editable = CanEditSelection();
+  bool changed = false;
+  // Keep the notebook itself enabled so the settings can still be inspected.
+  for (size_t page = 0; page < m_notebook7->GetPageCount(); ++page)
+    changed |= m_notebook7->GetPage(page)->Enable(editable);
+  if (editable && changed) UpdateEngineControls();
+  RefreshRoutingDefaultsButton();
+}
+
 void ConfigurationDialog::OnRestoreRoutingDefaults(wxCommandEvent&) {
   using weather_routing::RoutingDefaultsScope;
   const auto routes = m_WeatherRouting.CurrentRouteMaps(false);
@@ -2024,8 +2090,8 @@ void ConfigurationDialog::OnResetAdvanced(wxCommandEvent&) {
       engine == weather_routing::RoutingEngine::Cowboy || m_cEnginePreset->GetSelection() != 0)
     return;
   const auto routes = m_WeatherRouting.CurrentRouteMaps(false);
-  if (routes.empty()) return;
-  for (auto* route : routes) if (route->Running()) return;
+  if (routes.empty() || !m_WeatherRouting.CanEditRouteConfigurations(routes))
+    return;
   // The configuration editor applies changes immediately. Previewing the
   // explicit reset gives it an Apply/Cancel boundary without changing that
   // established workflow or modifying routes before the user accepts.
@@ -2045,6 +2111,9 @@ void ConfigurationDialog::OnResetAdvanced(wxCommandEvent&) {
       _("Reset engine to preset"), wxOK | wxCANCEL);
   preview.SetOKLabel(_("Apply preset"));
   if (preview.ShowModal() != wxID_OK) return;
+  if (routes != m_WeatherRouting.CurrentRouteMaps(false) ||
+      !m_WeatherRouting.CanEditRouteConfigurations(routes))
+    return;
   std::list<RouteMapConfiguration> configurations;
   for (auto* route : routes) {
     auto config = route->GetConfiguration();
@@ -2122,14 +2191,13 @@ void ConfigurationDialog::SetStartDateTime(wxDateTime datetime) {
   if (NO_EDITED_CONTROLS ||                                                   \
       std::find(m_edited_controls.begin(), m_edited_controls.end(),           \
                 (wxObject*)m_c##FIELD) != m_edited_controls.end())            \
-    if (m_c##FIELD->GetValue() != wxEmptyString) {                            \
-      configuration.FIELD = m_c##FIELD->GetValue();                           \
-      if (m_c##FIELD->GetString(m_c##FIELD->GetCount() - 1) == wxEmptyString) \
-        m_c##FIELD->Delete(m_c##FIELD->GetCount() - 1);                       \
-    }
+    if (m_c##FIELD->GetValue() != wxEmptyString)                              \
+      configuration.FIELD = m_c##FIELD->GetValue();
 
 void ConfigurationDialog::OnChartSafetyChanged(wxCommandEvent&) {
-  if (m_bBlockUpdate || !m_WeatherRouting.HasEnhancedChartSafety()) return;
+  if (m_bBlockUpdate || !CanEditSelection() ||
+      !m_WeatherRouting.HasEnhancedChartSafety())
+    return;
   m_WeatherRouting.ApplyChartSafetySettings(
       m_cbUseExperimentalChartSafety->GetValue(),
       m_cbEnforceExperimentalChartSafety->GetValue());
@@ -2138,6 +2206,14 @@ void ConfigurationDialog::OnChartSafetyChanged(wxCommandEvent&) {
 
 void ConfigurationDialog::Update() {
   if (m_bBlockUpdate) return;
+  auto currentroutemaps = m_WeatherRouting.CurrentRouteMaps(false);
+  if (!m_WeatherRouting.CanEditRouteConfigurations(currentroutemaps)) {
+    m_edited_controls.clear();
+    std::list<RouteMapConfiguration> saved;
+    for (auto* route : currentroutemaps) saved.push_back(route->GetConfiguration());
+    SetConfigurations(std::move(saved));
+    return;
+  }
 
   if (std::find(m_edited_controls.begin(), m_edited_controls.end(),
                 (wxObject*)m_sChartSafetyRamCacheMiB) !=
@@ -2153,8 +2229,6 @@ void ConfigurationDialog::Update() {
 
   bool refresh = false;
   RouteMapConfiguration configuration;
-  std::list<RouteMapOverlay*> currentroutemaps =
-      m_WeatherRouting.CurrentRouteMaps();
   for (std::list<RouteMapOverlay*>::iterator it = currentroutemaps.begin();
        it != currentroutemaps.end(); it++) {
     configuration = (*it)->GetConfiguration();

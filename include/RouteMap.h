@@ -321,6 +321,11 @@ struct RouteMapConfiguration {
     DepartureTimeOptimizationGroupId.Clear();
   }
 
+  struct EndpointAvailability {
+    bool start;
+    bool destination;
+  };
+
   /**
    * Updates the route configuration with the latest position information.
    *
@@ -332,9 +337,11 @@ struct RouteMapConfiguration {
    * 4. Calculates the bearing between the start and end points
    * 5. Generates the list of course angles to test during route calculation
    *
+   * @param availability Optional result for each endpoint before coordinates
+   * are cleared on failure.
    * @return true if both start and end positions are valid, false otherwise
    */
-  bool Update();
+  bool Update(EndpointAvailability* availability = nullptr);
 
   wxString RouteGUID; /* Route GUID if any */
   /** The name of starting position, which is resolved to StartLat/StartLon. */

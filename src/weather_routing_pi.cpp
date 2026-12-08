@@ -938,6 +938,7 @@ void weather_routing_pi::OnContextMenuItemCallback(int id) {
     return;
   }
   if (!m_pWeather_Routing) NewWR();
+  if (!m_pWeather_Routing->AllowSharedRouteEdit()) return;
 
   wxLogMessage(
       "WeatherRouting context menu callback: id=%d analysis_id=%d "
@@ -984,7 +985,7 @@ void weather_routing_pi::OnContextMenuItemCallback(int id) {
     m_pWeather_Routing->CreateMultiLegConfigurationsFromRoute(GUID);
     return;
   }
-  m_pWeather_Routing->Reset();
+  if (m_pWeather_Routing->AllowSharedRouteEdit()) m_pWeather_Routing->Reset();
 }
 
 void weather_routing_pi::StartRouteSafetyCheck(const wxString& route_guid,
