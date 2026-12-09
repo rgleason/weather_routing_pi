@@ -47,6 +47,7 @@
 #include "engine/corridor/Engine.h"
 #include "engine/wayfinder/Engine.h"
 #include "../corridor/DepartureGuide.h"
+#include "../wayfinder/DepartureExit.h"
 #include "../corridor/ArrivalGuide.h"
 #include "../corridor/ForecastField.h"
 #include "engine/meridian/Engine.h"
@@ -887,6 +888,13 @@ public:
     return std::make_shared<OpenCpnLandProvider>(overlay_, std::move(recovery), methodStop_);
   }
 
+  std::shared_ptr<const OpenCpnLandProvider> WithLocalDepartureAllowance(
+      std::vector<wr::GeoPoint> exit) const {
+    auto recovery = std::make_shared<OpenCpnLandProvider>(overlay_, configuration_, methodStop_);
+    recovery->departureExit_ = std::move(exit);
+    return recovery;
+  }
+
   bool pointForbidden(wr::GeoPoint point) const override {
     if (configuration_.IsOriginal() && configuration_.DetectLand &&
         !configuration_.UseChartSafetyForPropagation && configuration_.shoreline_dataset)
@@ -973,6 +981,20 @@ public:
   }
 
 private:
+  bool allowsDepartureExcursion(const RouteMapConfiguration& configuration,
+                                 wr::GeoPoint start, wr::GeoPoint end) const {
+    if (departureExit_.empty()) return false;
+    // A motion may enter the exception from the berth and stay in it only
+    // while outside the configured sector. A branch that rejoins the sector
+    // cannot re-enter the exception.
+    if (wr::distanceNm(departureExit_.front(), start) > 1e-5 &&
+        ConstraintChecker::CheckMaxDivertedCourse(configuration, start.latitude,
+                                                  start.longitude))
+      return false;
+    return wayfinder::NearDepartureExit(start, departureExit_) &&
+           wayfinder::NearDepartureExit(end, departureExit_);
+  }
+
   bool segmentForbiddenAtImpl(wr::GeoPoint start, wr::GeoPoint end,
                               wr::TimePoint time, double margin,
                               bool authoritativeChart) const {
@@ -982,8 +1004,9 @@ private:
     configuration.SafetyMarginLand = std::max(0.0, margin);
     if (!ConstraintChecker::CheckMaxCourseAngleConstraint(
             configuration, end.latitude, end.longitude) ||
-        !ConstraintChecker::CheckMaxDivertedCourse(configuration, end.latitude,
-                                                   end.longitude))
+        (!ConstraintChecker::CheckMaxDivertedCourse(configuration, end.latitude,
+                                                    end.longitude) &&
+         !allowsDepartureExcursion(configuration, start, end)))
       return true;
     const double bearing = wr::initialBearingDegrees(start, end);
     auto deadline = RouteMap::DataClock::time_point{};
@@ -1134,6 +1157,7 @@ private:
   RouteMapOverlay& overlay_;
   RouteMapConfiguration configuration_;
   std::shared_ptr<std::atomic_bool> methodStop_;
+  std::vector<wr::GeoPoint> departureExit_;
 };
 
 // Advisory samples only. Search/validation continue to use the ordinary
@@ -1857,7 +1881,119 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       };
       if (selectedConfiguration.DetectLand && selectedConfiguration.shoreline_dataset) {
         const AtlasShorelineHints shoreline(selectedConfiguration.shoreline_dataset);
-        return wayfinder::route(labeled, solveEnvironment, &shoreline).route;
+        if (selectedConfiguration.chart_safety_scout_preview ||
+            selectedConfiguration.MaxDivertedCourse != weather_routing::kDefaultMaxDivertedCourse)
+          return wayfinder::route(labeled, solveEnvironment, &shoreline).route;
+        const auto staysInCourse = [&](wr::GeoPoint p) {
+          return ConstraintChecker::CheckMaxDivertedCourse(selectedConfiguration, p.latitude,
+                                                          p.longitude);
+        };
+        auto trial = labeled;
+        std::vector<wr::GeoPoint> exit, excursion;
+        bool departureChecked = false;
+        const auto hasCheckedDeparture = [&] {
+          if (departureChecked) return !excursion.empty();
+          departureChecked = true;
+          if (!selectedConfiguration.AutomaticAdaptiveSettings) return false;
+          trial.cancellation = labeled.cancellation.bounded(
+              std::chrono::steady_clock::now() + std::chrono::seconds{120}, {});
+          exit = wayfinder::FindDepartureExit(trial, shoreline, staysInCourse);
+          if (exit.empty()) return false;
+          excursion = wayfinder::FindDepartureExit(trial, shoreline, staysInCourse, 5.);
+          if (excursion.empty()) {
+            const auto reentry = std::find_if(exit.begin() + 1, exit.end(), staysInCourse);
+            if (reentry == exit.end() || reentry == exit.begin() + 1) return false;
+            excursion.assign(exit.begin(), std::next(reentry));
+          }
+          return true;
+        };
+        const std::function<bool()> channelBeforeDeparture = [&] { return !hasCheckedDeparture(); };
+        auto normal = wayfinder::routeWithChannelRecovery(labeled, solveEnvironment, &shoreline,
+                                                          staysInCourse, &channelBeforeDeparture).route;
+        if (normal.status != wr::RoutingStatus::SearchIncomplete ||
+            labeled.cancellation.cancelled() || !selectedConfiguration.AutomaticAdaptiveSettings ||
+            normal.diagnostics.generatedStates >= labeled.limits.maximumGeneratedStates ||
+            normal.diagnostics.validationSamples >= labeled.limits.maximumValidationSamples)
+          return normal;
+
+        const auto native = std::dynamic_pointer_cast<const OpenCpnLandProvider>(
+            solveEnvironment.landAndBoundaries);
+        if (!native) return normal;
+        if (!hasCheckedDeparture()) return normal;
+        auto guided = std::make_shared<wr::RoutingRequest::DepartureGuide>();
+        guided->heading = [exit](wr::GeoPoint point) -> std::optional<double> {
+          if (!wayfinder::NearDepartureExit(point, exit) ||
+              wr::distanceNm(point, exit.back()) < .35) return {};
+          auto nearest = std::min_element(exit.begin(), exit.end(), [&](auto a, auto b) {
+            return wr::distanceNm(point, a) < wr::distanceNm(point, b);
+          });
+          const auto target = nearest + std::min<std::ptrdiff_t>(3, exit.end() - nearest - 1);
+          return wr::initialBearingDegrees(point, *target);
+        };
+        std::vector<double> remaining(exit.size(), wr::distanceNm(exit.back(), labeled.destination));
+        for (auto i = exit.size() - 1; i > 0; --i)
+          remaining[i-1] = remaining[i] + wr::distanceNm(exit[i-1], exit[i]);
+        guided->remainingNm = [exit, remaining = std::move(remaining),
+                               target = labeled.destination](wr::GeoPoint point) {
+          const auto direct = wr::distanceNm(point, target);
+          if (wr::distanceNm(point, exit.front()) > wr::distanceNm(exit.front(), exit.back()) + 3.)
+            return direct;
+          double nearestDistance = std::numeric_limits<double>::infinity();
+          std::size_t nearest = 0;
+          for (std::size_t i = 0; i < exit.size(); ++i) {
+            const auto distance = wr::distanceNm(point, exit[i]);
+            if (distance < nearestDistance) {
+              nearest = i;
+              nearestDistance = distance;
+            }
+          }
+          if (nearest + 1 == exit.size()) return direct;
+          return std::max(direct, remaining[nearest] + 4. * nearestDistance);
+        };
+        auto recovery = solveEnvironment;
+        recovery.landAndBoundaries = native->WithLocalDepartureAllowance(std::move(excursion));
+        const auto generatedBudget = std::min<std::uint64_t>(185000,
+            trial.limits.maximumGeneratedStates - normal.diagnostics.generatedStates);
+        const auto validationBudget = std::min<std::uint64_t>(32000,
+            trial.limits.maximumValidationSamples - normal.diagnostics.validationSamples);
+        trial.limits.maximumGeneratedStates = std::min<std::uint64_t>(75000, generatedBudget);
+        trial.limits.maximumValidationSamples = validationBudget;
+        auto retry = wayfinder::route(trial, recovery, &shoreline).route;
+        const auto spent = retry.diagnostics.generatedStates;
+        const auto validation = retry.diagnostics.validationSamples;
+        if (!weather_routing::native::AcceptedRoute(retry) && !trial.cancellation.cancelled() &&
+            spent < generatedBudget && validation < validationBudget) {
+          trial.limits.maximumGeneratedStates = generatedBudget - spent;
+          trial.limits.maximumValidationSamples = validationBudget - validation;
+          trial.departureGuide = std::move(guided);
+          retry = wayfinder::routeWithChannelRecovery(trial, recovery, &shoreline, staysInCourse).route;
+          retry.diagnostics.generatedStates += spent;
+          retry.diagnostics.validationSamples += validation;
+        }
+        wxLogMessage("WF_EXIT_BUDGET proposed=%llu/%llu validation=%llu/%llu expired=%d passed=%d",
+            static_cast<unsigned long long>(retry.diagnostics.generatedStates),
+            static_cast<unsigned long long>(generatedBudget),
+            static_cast<unsigned long long>(retry.diagnostics.validationSamples),
+            static_cast<unsigned long long>(validationBudget),
+            int(trial.cancellation.cancelled() && !labeled.cancellation.cancelled()),
+            int(weather_routing::native::AcceptedRoute(retry)));
+        retry.diagnostics.generatedStates += normal.diagnostics.generatedStates;
+        retry.diagnostics.validationSamples += normal.diagnostics.validationSamples;
+        if (!weather_routing::native::AcceptedRoute(retry) && !labeled.cancellation.cancelled()) {
+          normal.diagnostics.generatedStates = retry.diagnostics.generatedStates;
+          normal.diagnostics.validationSamples = retry.diagnostics.validationSamples;
+          normal.diagnostics.stageStopReasons.emplace_back(
+              "Wayfinder retried a shoreline-checked departure outside the default diverted course without a validated arrival");
+          normal.diagnostics.stageStopReasons.push_back(retry.message);
+          normal.diagnostics.stageStopReasons.emplace_back(
+              "Departure retry closest NM: " + std::to_string(retry.diagnostics.closestApproachNm));
+          normal.diagnostics.stageStopReasons.insert(normal.diagnostics.stageStopReasons.end(),
+              retry.diagnostics.stageStopReasons.begin(), retry.diagnostics.stageStopReasons.end());
+          return normal;
+        }
+        retry.diagnostics.stageStopReasons.emplace_back(
+            "Wayfinder used a shoreline-checked departure outside the default 120-degree diverted course and restored the limit when the track rejoined the sector");
+        return retry;
       }
       return wayfinder::route(labeled, solveEnvironment).route;
     }
