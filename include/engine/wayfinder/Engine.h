@@ -3,6 +3,8 @@
 
 #include "supercpn/weather_routing/Engine.h"
 
+#include <functional>
+
 namespace wayfinder {
 namespace wr = supercpn::weather_routing;
 
@@ -19,4 +21,8 @@ struct Result {
 Result route(const wr::RoutingRequest&, const wr::RoutingEnvironment&);
 Result route(const wr::RoutingRequest&, const wr::RoutingEnvironment&,
              const wr::LandAndBoundaryProvider* shorelineHints);
+Result routeWithChannelRecovery(const wr::RoutingRequest&, const wr::RoutingEnvironment&,
+    const wr::LandAndBoundaryProvider* shorelineHints,
+    const std::function<bool(wr::GeoPoint)>& strictCourse,
+    const std::function<bool()>* retryAllowed = nullptr);
 }  // namespace wayfinder
