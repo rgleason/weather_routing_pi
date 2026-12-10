@@ -705,8 +705,17 @@ void ReportDialog::CopyDiagnostics() {
                   _("Copy diagnostic report"), wxOK | wxICON_WARNING, this);
     return;
   }
-  wxTheClipboard->SetData(new wxTextDataObject(diagnosticText));
+  const bool copied = wxTheClipboard->SetData(new wxTextDataObject(diagnosticText));
   wxTheClipboard->Close();
+#ifdef __WXMSW__
+  // Render the text now so Windows has no delayed clipboard data to request
+  // after OpenCPN unloads this plugin.
+  if (copied) wxTheClipboard->Flush();
+#endif
+  if (!copied) {
+    WR_MessageBox(_("The clipboard is unavailable. Please try again."),
+                  _("Copy diagnostic report"), wxOK | wxICON_WARNING, this);
+  }
 #endif
 }
 
