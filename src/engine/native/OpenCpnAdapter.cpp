@@ -1958,7 +1958,10 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             trial.limits.maximumValidationSamples - normal.diagnostics.validationSamples);
         trial.limits.maximumGeneratedStates = std::min<std::uint64_t>(75000, generatedBudget);
         trial.limits.maximumValidationSamples = validationBudget;
-        auto retry = wayfinder::route(trial, recovery, &shoreline).route;
+        // The established departure searches get their turn before an
+        // offshore stall retry can produce a new route.
+        auto retry = wayfinder::route(trial, recovery, &shoreline,
+                                      /*allowClimatologyRetry=*/false).route;
         const auto spent = retry.diagnostics.generatedStates;
         const auto validation = retry.diagnostics.validationSamples;
         if (!weather_routing::native::AcceptedRoute(retry) && !trial.cancellation.cancelled() &&

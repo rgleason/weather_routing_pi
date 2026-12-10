@@ -184,6 +184,7 @@ class Search {
   std::uint64_t loopRejectedMotions_{};
   std::size_t labelsCompacted_{};
   bool detourRanking_{};
+  bool allowClimatologyRetry_{};
   // The retry reserves room for a small sailing prefix inside the same label
   // allowance. Geometry alone never adds a sailing leg.
   const std::function<bool(wr::GeoPoint)>* strictCourse_{};
@@ -1231,13 +1232,15 @@ public:
   Search(const wr::RoutingRequest& request, const wr::RoutingEnvironment& environment,
          const wr::LandAndBoundaryProvider* shorelineHints,
          const std::function<bool(wr::GeoPoint)>* strictCourse = nullptr,
-         const std::function<bool()>* retryAllowed = nullptr)
+         const std::function<bool()>* retryAllowed = nullptr,
+         bool allowClimatologyRetry = true)
       : request_(request), environment_(environment), land_(environment.landAndBoundaries.get()),
         shorelineHints_(shorelineHints),
         fallback_(request.vessel), performance_(environment.performance ? *environment.performance : fallback_),
         length_(wr::distanceNm(request.start, request.destination)),
         bearing_(wr::initialBearingDegrees(request.start, request.destination)),
-        best_(request.limits.maximumRouteDuration), strictCourse_(strictCourse), retryAllowed_(retryAllowed),
+        best_(request.limits.maximumRouteDuration), allowClimatologyRetry_(allowClimatologyRetry),
+        strictCourse_(strictCourse), retryAllowed_(retryAllowed),
         channelReserve_(strictCourse ? std::min<std::uint64_t>(30000, request.limits.maximumGeneratedStates / 4) : 0),
         prefixReserve_(strictCourse ? std::min<std::uint64_t>(512, request.limits.maximumRetainedStates / 32) : 0) {}
 
@@ -1387,6 +1390,28 @@ public:
       recoverAroundLand({quantum, coast, open, ocean ? 9u : 10u,
                          ocean ? 25u : 15u, 0., 7, true});
     recoverThroughChannel({quantum, coast, open, ocean ? 12u : 16u, 15u, 0., 7});
+    if (allowClimatologyRetry_ && route_.legs.empty() && stagnantClimatologySweeps_ >= 2 && ocean &&
+        detourRanking_ && connected_ && connected_->available() &&
+        request_.options.adaptiveTimeStep && open > Seconds{10800} &&
+        !request_.cancellation.cancelled() && !ordinaryWorkSpent() &&
+        diagnostics_.generatedStates < request_.limits.maximumGeneratedStates &&
+        diagnostics_.validationSamples < request_.limits.maximumValidationSamples &&
+        (!retryAllowed_ || (*retryAllowed_)())) {
+      // A coarser offshore sweep can miss the branch that reaches a coastal
+      // approach at a usable time. Change the time layers once, after the
+      // normal attempts have failed, using the existing shoreline guide.
+      const auto previousStalls = stagnantClimatologySweeps_;
+      stagnantClimatologySweeps_ = 0;
+      const auto used = diagnostics_.generatedStates;
+      const auto available = request_.limits.maximumGeneratedStates - channelReserve_ - used;
+      retryCeiling_ = used + std::min(available, 2 * used);
+      visibility_ = connected_->route();
+      diagnostics_.stageStopReasons.emplace_back(
+          "Wayfinder retried a stalled climatology passage with finer offshore time layers");
+      sweep({quantum, coast, Seconds{10800}, 9, 25, 0., 7, true, false, true, true}, 4);
+      retryCeiling_ = 0;
+      if (route_.legs.empty()) stagnantClimatologySweeps_ = previousStalls;
+    }
     if (!route_.legs.empty()) return finish(wr::RoutingStatus::Complete, "Validated");
     if (request_.cancellation.cancelled())
       return finish(wr::RoutingStatus::Cancelled, "Time-layer search cancelled");
@@ -1414,7 +1439,12 @@ Result route(const wr::RoutingRequest& request, const wr::RoutingEnvironment& en
 
 Result route(const wr::RoutingRequest& request, const wr::RoutingEnvironment& environment,
              const wr::LandAndBoundaryProvider* shorelineHints) {
-  return Search(request, environment, shorelineHints).run();
+  return route(request, environment, shorelineHints, true);
+}
+
+Result route(const wr::RoutingRequest& request, const wr::RoutingEnvironment& environment,
+             const wr::LandAndBoundaryProvider* shorelineHints, bool allowClimatologyRetry) {
+  return Search(request, environment, shorelineHints, nullptr, nullptr, allowClimatologyRetry).run();
 }
 
 Result routeWithChannelRecovery(const wr::RoutingRequest& request,
