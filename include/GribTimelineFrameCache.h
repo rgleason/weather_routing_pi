@@ -41,6 +41,12 @@ public:
   using Statistics = Cache::Statistics;
   using Request = Cache::Request;
 
+  struct ForecastImport {
+    bool admitted{};
+    std::uint64_t required_mib{};
+    int allowance_mib{};
+  };
+
   GribTimelineFrameCache();
 
   GribTimelineCacheAdmission Configure(int requested_mib, bool quick,
@@ -54,9 +60,11 @@ public:
   std::optional<Request> TakePendingRequest(bool allowPrefetch = false);
   void WakeHost();
   // Acquire a snapshot on the UI thread before starting the batch's workers.
-  bool ImportSource(const GribRecordSet* const* records, std::size_t count,
-                    std::shared_ptr<const void> lease, int allowance_mib,
-                    std::size_t provider_bytes);
+  ForecastImport ImportSource(const GribRecordSet* const* records,
+                              std::size_t count,
+                              std::shared_ptr<const void> lease,
+                              int allowance_mib, std::size_t provider_bytes,
+                              bool automatic = false);
   std::size_t SourceViewLimitBytes() const { return source_view_limit_bytes_; }
   std::uint64_t LocalBuildMicroseconds() const {
     return local_build_microseconds_.load(std::memory_order_relaxed);

@@ -156,11 +156,24 @@ inline int NormalizeReadOnlyForecastMiB(
 inline int ReadOnlyForecastAllowanceMiB(
     int requested, std::uint64_t available_mib,
     unsigned process_bits = sizeof(void*) * 8U) {
-  // Automatic allows room for the provider's decoded forecast and views.
-  // A manual ceiling still goes through the physical-memory guard.
-  const int limit = NormalizeReadOnlyForecastMiB(
-      requested > 0 ? requested : 640, process_bits);
-  if (!available_mib) return std::min(limit, 64);
+  if (!available_mib)
+    return requested > 0
+               ? std::min(NormalizeReadOnlyForecastMiB(requested, process_bits),
+                          64)
+               : 64;
+
+  int limit = requested;
+  if (limit <= 0) {
+    // This is a ceiling for admission. The imported forecast uses only the
+    // allowance it needs for the retained source and views.
+    const auto headroom = available_mib > kGribTimelineCacheBaseReserveMiB
+        ? (available_mib - kGribTimelineCacheBaseReserveMiB) / 3
+        : 0;
+    limit = static_cast<int>(std::clamp<std::uint64_t>(
+        headroom, GribTimelineCacheFallbackMiB(false, process_bits),
+        kGribTimelineCacheMaximum64BitMiB));
+  }
+  limit = NormalizeReadOnlyForecastMiB(limit, process_bits);
   return EvaluateGribTimelineCacheAdmission(limit, false, available_mib,
                                             process_bits).effective_mib;
 }

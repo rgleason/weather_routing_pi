@@ -1954,16 +1954,24 @@ void WeatherRouting::HandleReadOnlyGribForecast(
     }
     return;
   }
-  const bool admitted = m_GribTimelineFrameCache->ImportSource(
-      records, count, std::move(lease), m_GribSourceAllowanceMiB, provider_bytes);
-  if (admitted) {
+  const auto admission = m_GribTimelineFrameCache->ImportSource(
+      records, count, std::move(lease), m_GribSourceAllowanceMiB, provider_bytes,
+      m_GribSourceAutomatic);
+  if (admission.admitted) {
+    m_GribSourceAllowanceMiB = admission.allowance_mib;
     m_GribSourceRequestToken.clear();
     m_GribSourceFallbackDetail.clear();
     return;
   }
-  m_GribSourceFallbackDetail = wxString::Format(
-      _("The loaded forecast could not be shared within the %d MiB allowance."),
-      m_GribSourceAllowanceMiB);
+  if (admission.required_mib > static_cast<std::uint64_t>(admission.allowance_mib))
+    m_GribSourceFallbackDetail = wxString::Format(
+        _("Sharing this decoded forecast requires at least %llu MiB. "
+          "The available allowance is %d MiB."),
+        static_cast<unsigned long long>(admission.required_mib),
+        admission.allowance_mib);
+  else
+    m_GribSourceFallbackDetail =
+        _("The active GRIB provider's loaded forecast could not be shared.");
 }
 
 void WeatherRouting::HandleGribTimelineFrame(
@@ -14246,6 +14254,7 @@ void WeatherRouting::BeginGribTimelineCacheBatch(
   const auto forecast = weather_routing::ReadOnlyGribForecastSettings::Load(
       *GetOCPNConfigObject());
   if (use_grib && forecast.enabled) {
+    m_GribSourceAutomatic = forecast.automatic;
     m_GribSourceAllowanceMiB = weather_routing::ReadOnlyForecastAllowanceMiB(
         forecast.automatic ? 0 : forecast.limit_mib, availableMiB);
     if (m_GribSourceAllowanceMiB >= weather_routing::kMinimumReadOnlyForecastMiB) {

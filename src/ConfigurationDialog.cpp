@@ -377,8 +377,9 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
   m_cReadOnlyGribAllowance->Append(_("Automatic"));
   m_cReadOnlyGribAllowance->Append(_("Custom"));
   m_cReadOnlyGribAllowance->SetToolTip(
-      _("Limit memory retained for the shared forecast and its views. "
-        "Available RAM can reduce a custom limit."));
+      _("Automatic sizes the allowance for the decoded forecast and its views "
+        "within available memory. Custom sets a ceiling that available RAM can "
+        "reduce."));
   forecastLimitRow->Add(m_cReadOnlyGribAllowance, 0, wxALIGN_CENTER_VERTICAL | wxALL, 5);
   m_sReadOnlyGribLimitMiB = new wxSpinCtrl(
       forecastParent, wxID_ANY, wxEmptyString, wxDefaultPosition,
