@@ -1731,6 +1731,9 @@ WeatherRouting::WeatherRouting(wxWindow* parent, weather_routing_pi& plugin)
 
 WeatherRouting::~WeatherRouting() {
   m_ShuttingDown = true;
+#ifndef __OCPN__ANDROID__
+  m_DepartureResultsDialog.reset();
+#endif
 #ifdef __OCPN__ANDROID__
   delete m_androidChartPickHint;
   m_androidLayoutTimer.Stop();
@@ -6702,19 +6705,15 @@ static wxChoice* AddDepartureChartChoice(wxWindow* parent,
 
 class DepartureTimeOptimizationResultsDialog : public wxDialog {
 public:
-  DepartureTimeOptimizationResultsDialog(
-      WeatherRouting* parent, const std::list<RouteMapOverlay*>& routemaps,
-      const wxDateTime& nominalStartTime)
+  explicit DepartureTimeOptimizationResultsDialog(WeatherRouting* parent)
       : wxDialog(parent, wxID_ANY, _("Departure Time Optimisation Results"),
                  wxDefaultPosition, wxSize(1100, 420),
                  wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER),
         m_WeatherRouting(parent),
-        m_RouteMaps(routemaps),
-        m_NominalStartTime(nominalStartTime),
         m_AutoRefreshTimer(this),
         m_AutoRefreshCount(0),
         m_UpdatingSelection(false),
-        m_CloseHandled(false) {
+        m_CloseHandled(true) {
     wxBoxSizer* topSizer = new wxBoxSizer(wxVERTICAL);
     m_ChartDisplay = AddDepartureChartChoice(this, topSizer);
     m_List = new wxListCtrl(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
@@ -6816,9 +6815,7 @@ public:
 #ifdef __OCPN__ANDROID__
     WR_StyleAndroidControls(this);
     WR_AddAndroidDoneHeader(this, _("Departure comparison"), [this]() {
-      StopAutoRefresh();
-      CloseCorridor("results_closed");
-      EndModal(wxID_OK);
+      CloseResults();
     });
     const wxSize canvas = GetCanvasByIndex(0)->GetClientSize();
     SetSize(canvas.x - 24, canvas.y - 24);
@@ -6829,9 +6826,7 @@ public:
       UpdateAutoRefresh();
     });
     close->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-      StopAutoRefresh();
-      CloseCorridor("results_closed");
-      EndModal(wxID_OK);
+      CloseResults();
     });
     m_ShowCorridor->Bind(wxEVT_CHECKBOX,
                          [this](wxCommandEvent&) { UpdateCorridor(); });
@@ -6853,13 +6848,7 @@ public:
         &DepartureTimeOptimizationResultsDialog::OnDisplayChanged, this);
     Bind(wxEVT_TIMER, &DepartureTimeOptimizationResultsDialog::OnAutoRefresh,
          this);
-    Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent&) {
-      StopAutoRefresh();
-      CloseCorridor("results_closed");
-      EndModal(wxID_OK);
-    });
-    Populate();
-    UpdateAutoRefresh();
+    Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent&) { CloseResults(); });
   }
 
   ~DepartureTimeOptimizationResultsDialog() override {
@@ -6869,7 +6858,49 @@ public:
     CloseCorridor("results_destroyed");
   }
 
+  void SetRoutes(const std::list<RouteMapOverlay*>& routes,
+                 const wxString& groupId) {
+    StopAutoRefresh();
+    CloseCorridor("results_replaced");
+    m_RouteMaps = routes;
+    m_GroupId = groupId;
+    m_AutoRefreshCount = 0;
+    m_CloseHandled = false;
+    m_ShowCorridor->SetValue(false);
+    m_KeepCorridor->SetValue(m_WeatherRouting->StabilityCorridorKeepPreference());
+    Populate();
+    UpdateAutoRefresh();
+  }
+
+  void RefreshChangedRoutes(const std::list<RouteMapOverlay*>& routes) {
+    if (!IsShown() || std::none_of(routes.begin(), routes.end(), [this](auto* route) {
+          return std::find(m_RouteMaps.begin(), m_RouteMaps.end(), route) !=
+                 m_RouteMaps.end();
+        })) return;
+    if (!AnchorRoute()) {
+      CloseResults();
+      return;
+    }
+    Populate();
+    UpdateAutoRefresh();
+  }
+
 private:
+  void CloseResults() {
+    StopAutoRefresh();
+    CloseCorridor("results_closed");
+    if (IsModal())
+      EndModal(wxID_OK);
+    else
+      Hide();
+  }
+
+  bool OwnsDisplayedCorridor() const {
+    return std::any_of(m_RouteMaps.begin(), m_RouteMaps.end(), [this](auto* route) {
+      return m_WeatherRouting->m_StabilityCorridorLifecycle.Contains(route);
+    });
+  }
+
   RouteMapOverlay* AnchorRoute() {
     for (auto* route : m_RouteMaps)
       if (FindWeatherRoute(route)) return route;
@@ -6884,8 +6915,9 @@ private:
 
   void OnDisplayChanged(wxCommandEvent& event) {
     event.Skip();
+    if (!IsShown() || m_UpdatingSelection) return;
     auto* anchor = AnchorRoute();
-    if (!anchor || m_UpdatingSelection) return;
+    if (!anchor) return;
     if (anchor->GetConfiguration().DepartureTimeOptimizationGroupId !=
         event.GetString()) return;
     SyncDisplaySelection();
@@ -6919,11 +6951,19 @@ private:
   static const int AUTO_REFRESH_INTERVAL_MS = 1000;
   static const int AUTO_REFRESH_MAX_COUNT = 3600;
 
-  WeatherRoute* FindWeatherRoute(RouteMapOverlay* routemap) {
+  WeatherRoute* FindWeatherRoute(RouteMapOverlay* routemap) const {
     for (auto it = m_WeatherRouting->m_WeatherRoutes.begin();
-         it != m_WeatherRouting->m_WeatherRoutes.end(); it++)
-      if ((*it)->routemapoverlay == routemap) return *it;
-    return NULL;
+         it != m_WeatherRouting->m_WeatherRoutes.end(); it++) {
+      if ((*it)->routemapoverlay != routemap) continue;
+      if (!m_GroupId.IsEmpty()) {
+        const auto configuration = routemap->GetConfiguration();
+        if (!configuration.DepartureTimeOptimizationCandidate ||
+            configuration.DepartureTimeOptimizationGroupId != m_GroupId)
+          return nullptr;
+      }
+      return *it;
+    }
+    return nullptr;
   }
 
   bool RouteMapIsInList(RouteMapOverlay* routemap,
@@ -6954,8 +6994,9 @@ private:
   void CloseCorridor(const wxString& reason) {
     if (m_CloseHandled || !m_WeatherRouting) return;
     m_CloseHandled = true;
-    m_WeatherRouting->CloseStabilityCorridorResults(
-        m_ShowCorridor->GetValue() && m_KeepCorridor->GetValue(), reason);
+    if (OwnsDisplayedCorridor())
+      m_WeatherRouting->CloseStabilityCorridorResults(
+          m_ShowCorridor->GetValue() && m_KeepCorridor->GetValue(), reason);
   }
 
   void UpdateAutoRefresh() {
@@ -6977,9 +7018,9 @@ private:
     if (totalMs >= UI_TIMING_LOG_THRESHOLD_MS)
       wxLogMessage(
           "WR_UI_TIMING departure_results_autorefresh total_ms=%ld "
-          "populate_ms=%ld routes=%lu pending=%d modal=1",
+          "populate_ms=%ld routes=%lu pending=%d modal=%d",
           totalMs, populateMs, static_cast<unsigned long>(m_RouteMaps.size()),
-          HasPendingRoutes() ? 1 : 0);
+          HasPendingRoutes() ? 1 : 0, IsModal() ? 1 : 0);
   }
 
   wxString FormatOffset(int minutes) {
@@ -7034,7 +7075,7 @@ private:
       return NULL;
     auto route = m_RouteMaps.begin();
     std::advance(route, routeIndex);
-    return *route;
+    return FindWeatherRoute(*route) ? *route : nullptr;
   }
 
   void SetCorridorStatus(const wxString& text) {
@@ -7051,7 +7092,8 @@ private:
     RouteMapOverlay* selected = SelectedRoute();
     if (!m_ShowCorridor->GetValue()) {
       m_KeepCorridor->Enable(false);
-      m_WeatherRouting->HideStabilityCorridor("checkbox_disabled");
+      if (OwnsDisplayedCorridor())
+        m_WeatherRouting->HideStabilityCorridor("checkbox_disabled");
       if (m_ShowCorridor->IsEnabled())
         SetCorridorStatus(
             _("Enable Show stability corridor to compare departure alternatives."));
@@ -7059,7 +7101,8 @@ private:
     }
     if (!selected || !selected->Finished() || !selected->ReachedDestination()) {
       m_KeepCorridor->Enable(false);
-      m_WeatherRouting->HideStabilityCorridor("selection_not_complete");
+      if (OwnsDisplayedCorridor())
+        m_WeatherRouting->HideStabilityCorridor("selection_not_complete");
       SetCorridorStatus(
           _("A completed route is required to display a stability corridor."));
       return;
@@ -7081,9 +7124,10 @@ private:
 
   void Populate() {
     wxStopWatch timer;
+    m_UpdatingSelection = true;
+    m_RouteMaps.remove_if([this](auto* route) { return !FindWeatherRoute(route); });
     RouteMapOverlay* selectedRoute =
         m_WeatherRouting->SelectedDepartureOnChart(AnchorRoute());
-    m_UpdatingSelection = true;
     m_List->DeleteAllItems();
 #ifdef __OCPN__ANDROID__
     m_androidRows.clear();
@@ -7160,8 +7204,9 @@ private:
     m_KeepCorridor->Enable(available && m_ShowCorridor->GetValue());
     if (!available) {
       if (m_ShowCorridor->GetValue()) m_ShowCorridor->SetValue(false);
-      m_WeatherRouting->HideStabilityCorridor(
-          pending ? "optimization_running" : "too_few_completed_routes");
+      if (OwnsDisplayedCorridor())
+        m_WeatherRouting->HideStabilityCorridor(
+            pending ? "optimization_running" : "too_few_completed_routes");
       SetCorridorStatus(
           pending ? _("Waiting for completed routes...")
                   : _("No stability corridor: fewer than 3 completed routes."));
@@ -7184,14 +7229,14 @@ private:
     if (totalMs >= UI_TIMING_LOG_THRESHOLD_MS)
       wxLogMessage(
           "WR_UI_TIMING departure_results_populate total_ms=%ld routes=%lu "
-          "rows=%ld modal=1",
+          "rows=%ld modal=%d",
           totalMs, static_cast<unsigned long>(m_RouteMaps.size()),
-          m_List->GetItemCount());
+          m_List->GetItemCount(), IsModal() ? 1 : 0);
   }
 
   WeatherRouting* m_WeatherRouting;
   std::list<RouteMapOverlay*> m_RouteMaps;
-  wxDateTime m_NominalStartTime;
+  wxString m_GroupId;
   wxListCtrl* m_List;
   wxChoice* m_ChartDisplay;
 #ifdef __OCPN__ANDROID__
@@ -7208,28 +7253,66 @@ private:
 };
 
 void WeatherRouting::ShowDepartureTimeOptimizationResults(
-    const std::list<RouteMapOverlay*>& routemapoverlays,
-    const wxDateTime& nominalStartTime) {
+    const std::list<RouteMapOverlay*>& routes, const wxString& groupId) {
+#ifdef __OCPN__ANDROID__
   wxStopWatch timer;
   wxLogMessage(
       "WR_UI_TIMING departure_results_show begin routes=%lu modal=1 "
       "progress_dialog=%d progress_timer=%d deferred_start=%d",
-      static_cast<unsigned long>(routemapoverlays.size()),
+      static_cast<unsigned long>(routes.size()),
       m_RoutingProgressDialog && m_RoutingProgressDialog->IsShown() ? 1 : 0,
       m_tRoutingProgress.IsRunning() ? 1 : 0,
       m_DeferredRoutingStartPending ? 1 : 0);
-  DepartureTimeOptimizationResultsDialog dialog(this, routemapoverlays,
-                                                nominalStartTime);
+  DepartureTimeOptimizationResultsDialog dialog(this);
+  dialog.SetRoutes(routes, groupId);
   long constructMs = timer.Time();
   dialog.ShowModal();
   wxLogMessage(
       "WR_UI_TIMING departure_results_show end total_ms=%ld construct_ms=%ld "
       "routes=%lu modal=1 progress_dialog=%d progress_timer=%d",
       timer.Time(), constructMs,
-      static_cast<unsigned long>(routemapoverlays.size()),
+      static_cast<unsigned long>(routes.size()),
       m_RoutingProgressDialog && m_RoutingProgressDialog->IsShown() ? 1 : 0,
       m_tRoutingProgress.IsRunning() ? 1 : 0);
+#else
+  if (!m_DepartureResultsDialog)
+    m_DepartureResultsDialog =
+        std::make_unique<DepartureTimeOptimizationResultsDialog>(this);
+  auto& dialog = static_cast<DepartureTimeOptimizationResultsDialog&>(
+      *m_DepartureResultsDialog);
+  dialog.SetRoutes(routes, groupId);
+  dialog.Show();
+  dialog.Raise();
+  wxLogMessage("WR_UI_TIMING departure_results_show group=%s routes=%lu modal=0",
+               groupId, static_cast<unsigned long>(routes.size()));
+#endif
 }
+
+#ifndef __OCPN__ANDROID__
+void WeatherRouting::ShowStartedDepartureOptimization(const wxString& groupId) {
+  const auto group = m_DepartureChartGroups.find(groupId);
+  if (group == m_DepartureChartGroups.end() ||
+      !group->second.showResultsWhenStarted) return;
+  group->second.showResultsWhenStarted = false;
+
+  std::list<RouteMapOverlay*> routes;
+  for (auto* item : m_WeatherRoutes) {
+    auto* route = item->routemapoverlay;
+    const auto configuration = route->GetConfiguration();
+    if (configuration.DepartureTimeOptimizationCandidate &&
+        configuration.DepartureTimeOptimizationGroupId == groupId)
+      routes.push_back(route);
+  }
+  if (!routes.empty()) ShowDepartureTimeOptimizationResults(routes, groupId);
+}
+
+void WeatherRouting::RefreshDepartureOptimizationResults(
+    const std::list<RouteMapOverlay*>& changedRoutes) {
+  if (m_DepartureResultsDialog)
+    static_cast<DepartureTimeOptimizationResultsDialog&>(*m_DepartureResultsDialog)
+        .RefreshChangedRoutes(changedRoutes);
+}
+#endif
 
 bool WeatherRouting::ShowStabilityCorridor(
     const std::list<RouteMapOverlay*>& routes, RouteMapOverlay* selected,
@@ -7464,7 +7547,7 @@ void WeatherRouting::OnViewStabilityCorridor(wxCommandEvent& event) {
   auto routes = m_DepartureOptimizationRoutes.empty()
       ? CurrentRouteMaps(true) : m_DepartureOptimizationRoutes;
   if (routes.empty()) return;
-  ShowDepartureTimeOptimizationResults(routes, routes.front()->GetConfiguration().StartTime);
+  ShowDepartureTimeOptimizationResults(routes);
 #else
   if (!event.IsChecked()) HideStabilityCorridor("view_menu_disabled");
 #endif
@@ -8105,7 +8188,7 @@ void WeatherRouting::ShowMultiLegDepartureOptimizationResults() {
 
 WeatherRouting::DepartureOptimizationStart
 WeatherRouting::ComputeDepartureTimeOptimization(
-    RouteMapOverlay* routemapoverlay) {
+    RouteMapOverlay* routemapoverlay, bool showResultsWhenStarted) {
   if (!routemapoverlay) return DepartureOptimizationStart::NotRequested;
 
   RouteMapConfiguration base = routemapoverlay->GetConfiguration();
@@ -8283,6 +8366,8 @@ WeatherRouting::ComputeDepartureTimeOptimization(
                                    _("departure optimisation scouts"));
   if (weather_routing::chart_safety_host::PrewarmCancellationRequested())
     return DepartureOptimizationStart::Aborted;
+  m_DepartureChartGroups.at(groupId).showResultsWhenStarted =
+      showResultsWhenStarted;
   for (std::vector<RouteMapOverlay*>::iterator route = candidate_routes.begin();
        route != candidate_routes.end(); ++route)
     Start(*route);
@@ -8294,16 +8379,19 @@ WeatherRouting::ComputeDepartureTimeOptimization(
 void WeatherRouting::StartCurrentRouteComputations() {
   m_EndpointPreflightDecisions.clear();
   std::list<RouteMapOverlay*> currentroutemaps = CurrentRouteMaps();
-  wxDateTime optimizationNominalStartTime;
+#ifdef __OCPN__ANDROID__
   bool showOptimizationResults = false;
+#endif
   for (auto it = currentroutemaps.begin(); it != currentroutemaps.end(); it++) {
     if (!RouteMapIsManaged(*it)) continue;
     RouteMapConfiguration configuration = (*it)->GetConfiguration();
+#ifdef __OCPN__ANDROID__
     const auto optimization = ComputeDepartureTimeOptimization(*it);
-    if (optimization == DepartureOptimizationStart::Started) {
-      optimizationNominalStartTime = configuration.StartTime;
-      showOptimizationResults = true;
-    } else if (optimization == DepartureOptimizationStart::NotRequested) {
+    showOptimizationResults |= optimization == DepartureOptimizationStart::Started;
+#else
+    const auto optimization = ComputeDepartureTimeOptimization(*it, true);
+#endif
+    if (optimization == DepartureOptimizationStart::NotRequested) {
       configuration.ChartSafetyPropagationFallbackTried = false;
       ApplyAuthoritativeChartSearchPolicy(configuration);
       configuration.chart_safety_missing_tile_retry_count = 0;
@@ -8336,9 +8424,10 @@ void WeatherRouting::StartCurrentRouteComputations() {
     }
   }
   UpdateComputeState();
+#ifdef __OCPN__ANDROID__
   if (showOptimizationResults && !m_DepartureOptimizationRoutes.empty())
-    ShowDepartureTimeOptimizationResults(m_DepartureOptimizationRoutes,
-                                         optimizationNominalStartTime);
+    ShowDepartureTimeOptimizationResults(m_DepartureOptimizationRoutes);
+#endif
 }
 
 void WeatherRouting::StartAllRouteComputations() {
@@ -8922,6 +9011,9 @@ bool WeatherRouting::ClearComputedResults(
     route->Reset();
     UpdateRouteMap(route);
   }
+#ifndef __OCPN__ANDROID__
+  RefreshDepartureOptimizationResults(routes);
+#endif
   UpdateStates();
   OnWeatherRouteSelected();
   SetEnableConfigurationMenu();
@@ -10171,6 +10263,9 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
   auto workerSlot = !m_WaitingRouteMaps.empty() &&
       static_cast<int>(m_RunningRouteMaps.size()) < route_worker_limit
       ? m_RoutingWorkerBudget->TryAcquire() : std::nullopt;
+#ifndef __OCPN__ANDROID__
+  wxString startedDepartureGroup;
+#endif
   if (workerSlot && (int)m_RunningRouteMaps.size() < route_worker_limit &&
       m_WaitingRouteMaps.size()) {
     sectionTimer.Start();
@@ -10184,9 +10279,13 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
     routemapoverlay->AdmitRoutingWorker(m_RoutingWorkerBudget, std::move(*workerSlot),
                                        parallelLimit, m_SettingsDialog.m_cbAdditionalHelpers->GetValue());
     wxString error;
-    if (routemapoverlay->Start(error))
+    if (routemapoverlay->Start(error)) {
       m_RunningRouteMaps.push_back(routemapoverlay);
-    else {
+#ifndef __OCPN__ANDROID__
+      if (config.DepartureTimeOptimizationCandidate)
+        startedDepartureGroup = config.DepartureTimeOptimizationGroupId;
+#endif
+    } else {
       routemapoverlay->ReleaseRoutingWorker();
       routemapoverlay->SetError(error);
       if (EnvString("WR_HEADLESS_ROUTE_TEST").empty() &&
@@ -10265,6 +10364,10 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
   }
 
   UpdateDepartureChartCompletion();
+#ifndef __OCPN__ANDROID__
+  if (!startedDepartureGroup.IsEmpty())
+    ShowStartedDepartureOptimization(startedDepartureGroup);
+#endif
   if (m_RunningRouteMaps.size()) {
     // A native worker blocks while a GRIB or chart request is serviced on the
     // GUI thread.  The historical fixed 25 ms poll imposed up to 40 round
@@ -14474,6 +14577,8 @@ void WeatherRouting::StopAll() {
 
   m_RunningRouteMaps.clear();
   m_WaitingRouteMaps.clear();
+  for (auto& group : m_DepartureChartGroups)
+    group.second.showResultsWhenStarted = false;
   ReleaseGribTimelineCacheBatch();
 
   s_chartSafetySharedPrewarmScopes.clear();
@@ -14605,6 +14710,9 @@ void WeatherRouting::DeleteRouteMaps(
   }
   m_UpdatingDepartureSelection = previouslyUpdating;
 
+#ifndef __OCPN__ANDROID__
+  RefreshDepartureOptimizationResults(routemapoverlays);
+#endif
   SetEnableConfigurationMenu();
 
   if (current) UpdateDialogs();

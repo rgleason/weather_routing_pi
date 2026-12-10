@@ -225,6 +225,7 @@ class WeatherRouting : public WeatherRoutingBase {
 private:
   friend class RoutingTablePanel;
   friend class RouteComparisonDialog;
+  friend class DepartureTimeOptimizationResultsDialog;
 
   bool m_disable_colpane;
   wxCollapsiblePane* m_colpane;
@@ -417,9 +418,6 @@ public:
   std::list<RouteMapOverlay*> m_DepartureOptimizationRoutes;
 
   void GenerateBatch();
-  void ShowDepartureTimeOptimizationResults(
-      const std::list<RouteMapOverlay*>& routemapoverlays,
-      const wxDateTime& nominalStartTime);
   bool Show(bool show);
 
   void UpdateDisplaySettings();
@@ -793,7 +791,16 @@ private:
   void PaintRoutingProgressNow();
   enum class DepartureOptimizationStart { NotRequested, Aborted, Started };
   DepartureOptimizationStart ComputeDepartureTimeOptimization(
-      RouteMapOverlay* routemapoverlay);
+      RouteMapOverlay* routemapoverlay, bool showResultsWhenStarted = false);
+  void ShowDepartureTimeOptimizationResults(
+      const std::list<RouteMapOverlay*>& routes,
+      const wxString& groupId = wxEmptyString);
+#ifndef __OCPN__ANDROID__
+  void ShowStartedDepartureOptimization(const wxString& groupId);
+  void RefreshDepartureOptimizationResults(
+      const std::list<RouteMapOverlay*>& changedRoutes);
+  std::unique_ptr<wxDialog> m_DepartureResultsDialog;
+#endif
   void RecordChartSafetyPreparationFailure(RouteMapOverlay* route,
                                            const wxString& reason);
   std::map<wxString, bool> m_EndpointPreflightDecisions;
@@ -913,6 +920,7 @@ private:
     int selectedOffset = 0;
     bool userInteracted = false;
     bool completed = false;
+    bool showResultsWhenStarted = false;
   };
   std::map<wxString, DepartureChartGroup> m_DepartureChartGroups;
   bool m_UpdatingDepartureSelection = false;

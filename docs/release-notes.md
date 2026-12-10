@@ -1,5 +1,9 @@
 # Weather Routing release notes
 
+1.50.8 opens the desktop Departure Time Optimisation Results when the first
+candidate begins computing. The chart, route list and progress controls stay usable
+while the results are open.
+
 1.50.7 lets Automatic read-only GRIB access share larger decoded forecasts when memory
 permits. If sharing falls back to the timeline service because of size, the report gives the
 required memory and the available allowance. The Plugin Manager description is shorter, so
