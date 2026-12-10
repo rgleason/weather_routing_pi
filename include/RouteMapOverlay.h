@@ -370,7 +370,7 @@ public:
       const supercpn::weather_routing::RoutingResult& result,
       std::uint64_t previewPhase, std::uint64_t generation);
   wxString EngineOutcomeText();
-  wxString DiagnosticReportText();
+  wxString DiagnosticReportText(const wxString& scheduledStatus = {});
   std::uint64_t ModernProgressGeneration() const {
     return m_ModernProgress.Read().generation;
   }
