@@ -18,6 +18,8 @@ The production 1.44.2 change is present here; integration into Rick's `master`
 is tracked in [PR #740](https://github.com/rgleason/weather_routing_pi/pull/740).
 The version declared here does not mean the plugin catalogue has already updated.
 
+See the [release notes](docs/release-notes.md) for the version history.
+
 1.44.3 fixes downloading the optional High and Full GSHHG datasets on a fresh profile.
 The plugin includes Crude, Low and Intermediate for offline installation.
 Forecast wind failures report the requested UTC time and the forecast end

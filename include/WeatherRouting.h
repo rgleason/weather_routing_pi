@@ -392,6 +392,7 @@ public:
   std::optional<std::int64_t> m_GribWindForecastEndReply;
   wxString m_GribSourceFallbackDetail;
   int m_GribSourceAllowanceMiB{};
+  bool m_GribSourceAutomatic{};
   std::shared_ptr<weather_routing::RoutingWorkerBudget> m_RoutingWorkerBudget{
       std::make_shared<weather_routing::RoutingWorkerBudget>()};
   std::int64_t m_NextMemoryWorkerCheckMilliseconds{0};

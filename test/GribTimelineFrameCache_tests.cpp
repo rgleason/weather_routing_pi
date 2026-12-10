@@ -277,7 +277,7 @@ TEST(GribTimelineFrameCache, ForecastSourceMatchesMaterializationWithoutHostRequ
   later.m_GribRecordPtrArray[Idx_WIND_VY] = &v2;
   later.m_GribRecordPtrArray[Idx_HTSIGW] = &waves2;
   const GribRecordSet* rows[] = {&earlier, &later};
-  ASSERT_TRUE(cache.ImportSource(rows, 2, forecast, 64, 0));
+  ASSERT_TRUE(cache.ImportSource(rows, 2, forecast, 64, 0).admitted);
   GribRecord* y = nullptr;
   const std::unique_ptr<GribRecord> expectedX(
       GribRecord::Interpolated2DRecord(y, u1, v1, u2, v2, .5));
@@ -320,11 +320,19 @@ TEST(GribTimelineFrameCache, BorrowedForecastKeepsNativeAndDeferredRecordsAlive)
   auto forecast = std::make_shared<Forecast>();
   std::weak_ptr<Forecast> alive = forecast;
   const GribRecordSet* rows[] = {&forecast->a, &forecast->b};
-  EXPECT_FALSE(cache.ImportSource(rows, 2, {}, 64, 0));
-  EXPECT_FALSE(cache.ImportSource(rows, 2, forecast, 64, 60 * 1024 * 1024));
+  EXPECT_FALSE(cache.ImportSource(rows, 2, {}, 64, 0).admitted);
+  const auto refusal =
+      cache.ImportSource(rows, 2, forecast, 64, 60 * 1024 * 1024);
+  EXPECT_FALSE(refusal.admitted);
+  EXPECT_EQ(refusal.required_mib, 69U);
+  EXPECT_EQ(refusal.allowance_mib, 64);
   EXPECT_EQ(cache.SourceBytes(), 0U);
   EXPECT_EQ(cache.EffectiveMiB(), 64);
-  ASSERT_TRUE(cache.ImportSource(rows, 2, forecast, 384, 60 * 1024 * 1024));
+  const auto automatic =
+      cache.ImportSource(rows, 2, forecast, 384, 60 * 1024 * 1024, true);
+  ASSERT_TRUE(automatic.admitted);
+  EXPECT_EQ(automatic.allowance_mib, 69);
+  EXPECT_EQ(cache.EffectiveMiB(), 69);
   EXPECT_GT(cache.SourceBytes(), 60U * 1024 * 1024);
   auto native = cache.Acquire(0, 100, {}).frame;
   ASSERT_TRUE(native.GetGribRecordSet());

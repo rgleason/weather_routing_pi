@@ -34,6 +34,10 @@ std::size_t MiBToBytes(std::uint64_t mib) {
   return static_cast<std::size_t>(mib * kMiB);
 }
 
+std::uint64_t RoundUpMiB(std::uint64_t bytes) {
+  return bytes / kMiB + (bytes % kMiB != 0);
+}
+
 }  // namespace
 
 namespace weather_routing {
@@ -56,39 +60,38 @@ public:
     std::shared_ptr<const GribRecord> partner;
   };
 
-  bool Import(const GribRecordSet* const* records, std::size_t count,
-              std::size_t byte_limit, std::size_t provider_bytes,
-              const std::shared_ptr<const void>& lease) {
-    if (!records[0]) return false;
-    first_ = records[0]->m_Reference_Time;
-    id_ = records[0]->m_ID;
+  static std::optional<std::uint64_t> Measure(
+      const GribRecordSet* const* records, std::size_t count,
+      std::size_t provider_bytes) {
     // The lease can keep the whole provider forecast alive after a reload.
     // Charge the larger of the provider estimate and the exposed data.
-    std::size_t grid_bytes = 0;
-    std::size_t index_bytes = 0;
+    constexpr auto max_bytes = std::numeric_limits<std::uint64_t>::max();
+    std::uint64_t grid_bytes = 0;
+    std::uint64_t index_bytes = 0;
     for (std::size_t i = 0; i < count; ++i) {
-      if (!records[i]) return false;
+      if (!records[i] ||
+          (i && records[i]->m_Reference_Time < records[i - 1]->m_Reference_Time))
+        return std::nullopt;
       for (const auto index : routing_fields) {
         const auto* grid = records[i]->m_GribRecordPtrArray[index];
         if (!grid) continue;
         const auto storage = grid->StorageBytes();
-        if (storage > byte_limit - grid_bytes) return false;
+        if (storage > max_bytes - grid_bytes) return std::nullopt;
         grid_bytes += storage;
-        constexpr auto overhead = sizeof(Field) + 64;
-        if (overhead > byte_limit - index_bytes) return false;
-        index_bytes += overhead;
+        index_bytes += sizeof(Field) + 64;
       }
     }
+    const auto retained_bytes = std::max<std::uint64_t>(grid_bytes, provider_bytes);
+    if (index_bytes > max_bytes - retained_bytes) return std::nullopt;
+    return retained_bytes + index_bytes;
+  }
 
-    bytes_ = std::max(grid_bytes, provider_bytes);
-    if (bytes_ > byte_limit - index_bytes) return false;
-    bytes_ += index_bytes;
-
-    std::int64_t previous = first_;
+  bool Import(const GribRecordSet* const* records, std::size_t count,
+              const std::shared_ptr<const void>& lease) {
+    first_ = records[0]->m_Reference_Time;
+    id_ = records[0]->m_ID;
     for (std::size_t i = 0; i < count; ++i) {
       const auto& row = *records[i];
-      if (row.m_Reference_Time < previous) return false;
-      previous = row.m_Reference_Time;
       std::array<std::shared_ptr<const GribRecord>, Idx_COUNT> grids;
       for (const auto index : routing_fields) {
         const auto* grid = row.m_GribRecordPtrArray[index];
@@ -99,7 +102,7 @@ public:
         if (!grids[index]) continue;
         const auto partner = index == Idx_WIND_VX ? grids[Idx_WIND_VY] :
                              index == Idx_SEACURRENT_VX ? grids[Idx_SEACURRENT_VY] : nullptr;
-        fields_[index].push_back({previous, grids[index], partner});
+        fields_[index].push_back({row.m_Reference_Time, grids[index], partner});
       }
     }
     if (fields_[Idx_WIND_VX].empty() || fields_[Idx_WIND_VY].empty()) return false;
@@ -155,44 +158,54 @@ public:
     return {Shared_GribRecordSet(std::move(result)), Status::Available, last_wind_};
   }
 
-  std::size_t Bytes() const { return bytes_; }
-
 private:
   std::array<std::vector<Field>, Idx_COUNT> fields_;
   std::int64_t first_{};
   std::int64_t last_wind_{};
   unsigned int id_{};
-  std::size_t bytes_{};
 };
 
-bool GribTimelineFrameCache::ImportSource(
+GribTimelineFrameCache::ForecastImport GribTimelineFrameCache::ImportSource(
     const GribRecordSet* const* records, std::size_t count,
     std::shared_ptr<const void> lease, int allowance_mib,
-    std::size_t provider_bytes) {
+    std::size_t provider_bytes, bool automatic) {
+  ForecastImport result{false, 0, allowance_mib};
   if (!records || !count || count > kFrameCapacity || !lease ||
       !configured_ || allowance_mib < kMinimumReadOnlyForecastMiB)
-    return false;
-  const auto allowed = MiBToBytes(allowance_mib);
-  const auto minimum_views = MiBToBytes(8);
+    return result;
+
+  constexpr int minimum_views_mib = 8;
+  const auto source_bytes = ForecastSource::Measure(records, count, provider_bytes);
+  if (!source_bytes) return result;
+  const auto view_target_mib =
+      std::clamp<std::uint64_t>(minimum_views_mib + count / 6, minimum_views_mib, 64);
+  const auto source_mib = RoundUpMiB(*source_bytes);
+  result.required_mib = std::max<std::uint64_t>(
+      kMinimumReadOnlyForecastMiB, source_mib + minimum_views_mib);
+  if (result.required_mib > static_cast<std::uint64_t>(allowance_mib))
+    return result;
+  if (automatic)
+    allowance_mib = static_cast<int>(std::min<std::uint64_t>(
+        allowance_mib, std::max(result.required_mib, source_mib + view_target_mib)));
+
   try {
     auto source = std::make_shared<ForecastSource>();
-    if (!source->Import(records, count, allowed - minimum_views,
-                        provider_bytes, lease))
-      return false;
-    source_bytes_ = source->Bytes();
+    if (!source->Import(records, count, lease)) return result;
+    source_bytes_ = static_cast<std::size_t>(*source_bytes);
     source_ = std::move(source);
     effective_mib_ = current_limit_mib_ = allowance_mib;
     required_reserve_mib_ = kGribTimelineCacheBaseReserveMiB + 2ULL * allowance_mib;
-    const auto views_available = allowed - source_bytes_;
+    const auto views_available = MiBToBytes(allowance_mib) - source_bytes_;
     // Most views hold references and interpolation metadata. The weight
     // limit also bounds the materialized views of mixed-resolution grids.
-    source_view_limit_bytes_ = std::min(
-        views_available, MiBToBytes(std::clamp<std::uint64_t>(8 + count / 6, 8, 64)));
+    source_view_limit_bytes_ = std::min(views_available, MiBToBytes(view_target_mib));
     cache_.SetMaximumWeight(source_view_limit_bytes_);
-    return true;
+    result.admitted = true;
+    result.allowance_mib = allowance_mib;
   } catch (const std::bad_alloc&) {
-    return false;
+    return result;
   }
+  return result;
 }
 
 GribTimelineFrameCache::GribTimelineFrameCache()
