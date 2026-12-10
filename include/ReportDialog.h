@@ -52,11 +52,11 @@ protected:
 private:
   void SetConfigurationReportHTML(const wxString& html);
   void SetRoutesReportHTML(const wxString& html);
+  wxString DiagnosticTextForRoute(RouteMapOverlay& route) const;
 #ifdef __OCPN__ANDROID__
   QTextBrowser* m_androidConfigurationReport = nullptr;
   QTextBrowser* m_androidRoutesReport = nullptr;
 #endif
-  wxString m_DiagnosticText;
   wxButton* m_CopyDiagnostics = nullptr;
   void CopyDiagnostics();
   void StartCycloneAssessment();

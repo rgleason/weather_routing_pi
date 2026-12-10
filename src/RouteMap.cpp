@@ -386,8 +386,8 @@ bool RouteMap::AcquireGribTimelineFrame(const wxDateTime& time,
   switch (reply.status) {
     case Status::NoReply:
       AddDiagnostic({"provider.no_reply", weather_routing::DiagnosticSeverity::Warning,
-          _("The weather service did not answer a request"), requestedTime(),
-          _("Check that the weather provider is enabled and ready. A missing reply is not proof that the GRIB contains no wind.")});
+          _("Timed out waiting for a matching GRIB response"), requestedTime(),
+          _("Check that the GRIB provider is enabled and ready, and review the OpenCPN log for response errors.")});
       break;
     case Status::NoFrame:
       AddDiagnostic({"provider.no_frame", weather_routing::DiagnosticSeverity::Warning,

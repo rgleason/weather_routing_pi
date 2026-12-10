@@ -339,9 +339,7 @@ void GribTimelineFrameCache::PublishFrame(
     std::optional<std::int64_t> windForecastEnd) {
   if (!grib || !grib->m_GribRecordPtrArray[Idx_WIND_VX] ||
       !grib->m_GribRecordPtrArray[Idx_WIND_VY]) {
-    if (cache_.DiscardUnusedPrefetch(request)) return;
-    Publish(request, {{}, grib ? Status::NoWind : Status::NoFrame,
-                      windForecastEnd});
+    PublishMissingFrame(request, grib != nullptr, windForecastEnd);
     return;
   }
 
@@ -374,6 +372,14 @@ void GribTimelineFrameCache::PublishFrame(
   } catch (const std::bad_alloc&) {
     PublishOutOfMemory(request);
   }
+}
+
+void GribTimelineFrameCache::PublishMissingFrame(
+    const Request& request, bool hasFrame,
+    std::optional<std::int64_t> windForecastEnd) {
+  if (!cache_.DiscardUnusedPrefetch(request))
+    Publish(request, {{}, hasFrame ? Status::NoWind : Status::NoFrame,
+                      windForecastEnd});
 }
 
 void GribTimelineFrameCache::PublishUnavailable(const Request& request) {

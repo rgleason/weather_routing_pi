@@ -347,7 +347,8 @@ public:
   RouteMapOverlay* FirstCurrentRouteMap();
   void HandleGribTimelineFrame(const wxString& requestToken,
                                GribRecordSet* frame,
-                               std::optional<std::int64_t> windForecastEnd);
+                               std::optional<std::int64_t> windForecastEnd,
+                               std::optional<std::int64_t> timelineKey);
   bool ExpectsReadOnlyGribReply(const wxString& token) const;
   void HandleReadOnlyGribForecast(const wxString& token,
                                   const GribRecordSet* const* records,
@@ -896,12 +897,26 @@ private:
       bool allowPrefetch = false);
 
   struct PendingGribRequest {
+    struct MissingFrame {
+      bool hasFrame;
+      std::optional<std::int64_t> windForecastEnd;
+    };
+
+    wxString token;
     std::shared_ptr<weather_routing::GribTimelineFrameCache> cache;
     weather_routing::GribTimelineFrameCache::Request request;
+    std::chrono::steady_clock::time_point sent;
+    bool dispatching{true};
+    std::optional<MissingFrame> missing;
   };
 
+  void PublishGribTimelineReply(const PendingGribRequest& pending,
+                                const GribRecordSet* windFrame,
+                                bool hasFrame,
+                                std::optional<std::int64_t> windForecastEnd);
+  void ClearPendingGribTimelineRequest();
   std::mutex m_GribRequestMutex;
-  std::map<wxString, PendingGribRequest> m_PendingGribRequests;
+  std::optional<PendingGribRequest> m_PendingGribRequest;
   std::uint64_t m_NextGribRequestToken{1};
 
   struct SimplifiedRouteState {

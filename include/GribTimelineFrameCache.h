@@ -75,6 +75,9 @@ public:
   bool TryResident(std::int64_t key, Shared_GribRecordSet* value) const;
   void PublishFrame(const Request& request, const GribRecordSet* grib,
                     std::optional<std::int64_t> windForecastEnd = {});
+  void PublishMissingFrame(const Request& request, bool hasFrame,
+                           std::optional<std::int64_t> windForecastEnd);
+  bool IsPending(const Request& request) const { return cache_.IsPending(request); }
   bool Publish(const Request& request, const Reply& reply);
   void PublishUnavailable(const Request& request);
   void PublishOutOfMemory(const Request& request);

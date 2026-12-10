@@ -560,7 +560,7 @@ void weather_routing_pi::SetPluginMessage(wxString& message_id,
   } else if (message_id == _T("GRIB_TIMELINE_RECORD")) {
     Json::Reader r;
     Json::Value v;
-    r.parse(static_cast<std::string>(message_body), v);
+    if (!r.parse(message_body.ToStdString(), v)) return;
 
     static bool shown_warnings;
     if (!shown_warnings) {
@@ -594,8 +594,9 @@ void weather_routing_pi::SetPluginMessage(wxString& message_id,
     if (sscanf(ptr, "%p", &gptr) != 1) gptr = nullptr;
 
     if (m_pWeather_Routing) {
-      const wxString requestToken =
-          wxString::FromUTF8(v["WeatherRoutingRequestToken"].asCString());
+      const auto& token = v["WeatherRoutingRequestToken"];
+      const wxString requestToken = token.isString()
+          ? wxString::FromUTF8(token.asCString()) : wxString{};
       if (!requestToken.IsEmpty()) {
         std::optional<std::int64_t> windForecastEnd;
         wxLongLong_t end = 0;
@@ -603,10 +604,15 @@ void weather_routing_pi::SetPluginMessage(wxString& message_id,
             wxString::FromUTF8(v["WindForecastEndEpochSeconds"].asCString())
                 .ToLongLong(&end) && end >= 0)
           windForecastEnd = end;
+        std::optional<std::int64_t> timelineKey;
+        wxLongLong_t epoch = 0;
+        if (v["EpochSeconds"].isString() &&
+            wxString::FromUTF8(v["EpochSeconds"].asCString()).ToLongLong(&epoch))
+          timelineKey = epoch;
         m_pWeather_Routing->HandleGribTimelineFrame(requestToken, gptr,
-                                                    windForecastEnd);
+                                                    windForecastEnd, timelineKey);
       } else
-        wxLogWarning(
+        wxLogDebug(
             "WR_GRIB_BROKER ignored timeline response without request token");
     }
   } else if (message_id == "CLIMATOLOGY_CYCLONE_REVISION") {

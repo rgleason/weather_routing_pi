@@ -21,6 +21,9 @@ struct Result {
 Result route(const wr::RoutingRequest&, const wr::RoutingEnvironment&);
 Result route(const wr::RoutingRequest&, const wr::RoutingEnvironment&,
              const wr::LandAndBoundaryProvider* shorelineHints);
+Result route(const wr::RoutingRequest&, const wr::RoutingEnvironment&,
+             const wr::LandAndBoundaryProvider* shorelineHints,
+             bool allowClimatologyRetry);
 Result routeWithChannelRecovery(const wr::RoutingRequest&, const wr::RoutingEnvironment&,
     const wr::LandAndBoundaryProvider* shorelineHints,
     const std::function<bool(wr::GeoPoint)>& strictCourse,

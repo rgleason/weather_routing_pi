@@ -1897,32 +1897,67 @@ void WeatherRouting::OnGribRequestWakeup(wxThreadEvent&) {
 bool WeatherRouting::ServiceGribTimelineRequest(
     const std::shared_ptr<weather_routing::GribTimelineFrameCache>& cache,
     bool allowPrefetch) {
+  // Allow a reply on a later GUI tick without paying the worker's full
+  // timeout for a disconnected provider. Dispatch one timeline request at a
+  // time so providers can recycle their borrowed record sets.
+  constexpr auto replyTimeout = std::chrono::seconds{2};
+  std::optional<PendingGribRequest> expired;
+  {
+    std::lock_guard<std::mutex> lock(m_GribRequestMutex);
+    if (m_PendingGribRequest) {
+      auto& pending = *m_PendingGribRequest;
+      if (pending.dispatching) return false;
+      if (pending.cache->IsPending(pending.request)) {
+        if (std::chrono::steady_clock::now() - pending.sent < replyTimeout)
+          return false;
+        expired = std::move(pending);
+      }
+      m_PendingGribRequest.reset();
+    }
+  }
+  if (expired) {
+    expired->cache->PublishUnavailable(expired->request);
+    wxLogWarning("WR_GRIB_BROKER response timed out token=%s timeline_key=%lld",
+                 expired->token, static_cast<long long>(expired->request.key));
+  }
+
   const auto request = cache->TakePendingRequest(allowPrefetch);
   if (!request) return false;
 
-  const wxDateTime time(static_cast<time_t>(request->key));
+  // Keep tokens distinct even when the routing window is recreated.
+  static std::atomic<std::uint64_t> nextTimelineToken{1};
   const wxString requestToken = wxString::Format(
-      "wr-%llu", static_cast<unsigned long long>(m_NextGribRequestToken++));
+      "wr-%llu", static_cast<unsigned long long>(
+          nextTimelineToken.fetch_add(1, std::memory_order_relaxed)));
   {
     std::lock_guard<std::mutex> lock(m_GribRequestMutex);
-    m_PendingGribRequests.emplace(requestToken, PendingGribRequest{cache, *request});
+    m_PendingGribRequest = PendingGribRequest{
+        requestToken, cache, *request, std::chrono::steady_clock::now(), true, {}};
   }
 
-  // OpenCPN dispatches plugin messages synchronously on the host thread.
-  // Distinct worker requests may queue while the provider services one time.
-  RouteMapOverlay::RequestGrib(time, requestToken);
+  RouteMapOverlay::RequestGrib(wxDateTime(static_cast<time_t>(request->key)),
+                               requestToken);
 
-  bool unanswered = false;
+  std::optional<PendingGribRequest> missing;
   {
     std::lock_guard<std::mutex> lock(m_GribRequestMutex);
-    unanswered = m_PendingGribRequests.erase(requestToken) != 0;
+    if (m_PendingGribRequest && m_PendingGribRequest->token == requestToken) {
+      m_PendingGribRequest->dispatching = false;
+      if (m_PendingGribRequest->missing) {
+        missing = std::move(m_PendingGribRequest);
+        m_PendingGribRequest.reset();
+      }
+    }
   }
-  if (unanswered) {
-    cache->PublishUnavailable(*request);
-    wxLogWarning("WR_GRIB_BROKER no synchronous response token=%s timeline=%s",
-                 requestToken, time.FormatISOCombined());
-  }
+  if (missing)
+    PublishGribTimelineReply(*missing, nullptr, missing->missing->hasFrame,
+                            missing->missing->windForecastEnd);
   return true;
+}
+
+void WeatherRouting::ClearPendingGribTimelineRequest() {
+  std::lock_guard<std::mutex> lock(m_GribRequestMutex);
+  m_PendingGribRequest.reset();
 }
 
 bool WeatherRouting::ExpectsReadOnlyGribReply(const wxString& token) const {
@@ -1979,23 +2014,50 @@ void WeatherRouting::HandleReadOnlyGribForecast(
 
 void WeatherRouting::HandleGribTimelineFrame(
     const wxString& requestToken, GribRecordSet* frame,
-    std::optional<std::int64_t> windForecastEnd) {
+    std::optional<std::int64_t> windForecastEnd,
+    std::optional<std::int64_t> timelineKey) {
   std::optional<PendingGribRequest> pending;
+  bool hasWind = false;
   {
     std::lock_guard<std::mutex> lock(m_GribRequestMutex);
-    const auto found = m_PendingGribRequests.find(requestToken);
-    if (found == m_PendingGribRequests.end()) {
-      wxLogWarning("WR_GRIB_BROKER ignored unmatched response token=%s",
-                   requestToken);
+    if (!m_PendingGribRequest || m_PendingGribRequest->token != requestToken ||
+        !m_PendingGribRequest->cache->IsPending(m_PendingGribRequest->request)) {
+      wxLogDebug("WR_GRIB_BROKER ignored stale or duplicate response token=%s",
+                 requestToken);
       return;
     }
-    pending = std::move(found->second);
-    m_PendingGribRequests.erase(found);
+    auto& active = *m_PendingGribRequest;
+    if (timelineKey && *timelineKey != active.request.key) {
+      wxLogWarning("WR_GRIB_BROKER ignored response for wrong time token=%s "
+                   "expected=%lld received=%lld", requestToken,
+                   static_cast<long long>(active.request.key),
+                   static_cast<long long>(*timelineKey));
+      return;
+    }
+    hasWind = frame && frame->m_GribRecordPtrArray[Idx_WIND_VX] &&
+                       frame->m_GribRecordPtrArray[Idx_WIND_VY];
+    if (!hasWind && active.dispatching) {
+      // Another provider may answer this broadcast with wind. Save only
+      // metadata from the empty reply, since the pointer is borrowed.
+      if (!active.missing || (!active.missing->hasFrame && frame))
+        active.missing = PendingGribRequest::MissingFrame{
+            frame != nullptr, windForecastEnd};
+      else if (!active.missing->windForecastEnd)
+        active.missing->windForecastEnd = windForecastEnd;
+      return;
+    }
+    pending = std::move(active);
+    m_PendingGribRequest.reset();
   }
 
-  if (!windForecastEnd && m_GribSourceRequestToken.empty() &&
-      (!frame || !frame->m_GribRecordPtrArray[Idx_WIND_VX] ||
-                 !frame->m_GribRecordPtrArray[Idx_WIND_VY])) {
+  PublishGribTimelineReply(*pending, hasWind ? frame : nullptr,
+                           frame != nullptr, windForecastEnd);
+}
+
+void WeatherRouting::PublishGribTimelineReply(
+    const PendingGribRequest& pending, const GribRecordSet* windFrame,
+    bool hasFrame, std::optional<std::int64_t> windForecastEnd) {
+  if (!windFrame && !windForecastEnd && m_GribSourceRequestToken.empty()) {
     // xGRIB versions that share the loaded dataset may still omit the end
     // time from timeline replies. Borrow its metadata from the active file.
     m_GribWindForecastEndReply.reset();
@@ -2003,11 +2065,16 @@ void WeatherRouting::HandleGribTimelineFrame(
                                          kWindCoverageRequestPrefix.size()));
     windForecastEnd = std::exchange(m_GribWindForecastEndReply, std::nullopt);
   }
-  pending->cache->PublishFrame(pending->request, frame, windForecastEnd);
+  if (windFrame)
+    pending.cache->PublishFrame(pending.request, windFrame, windForecastEnd);
+  else
+    pending.cache->PublishMissingFrame(pending.request, hasFrame, windForecastEnd);
+  const auto replyMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - pending.sent).count();
   wxLogMessage(
-      "WR_GRIB_BROKER delivered token=%s timeline_key=%lld valid=%d",
-      requestToken, static_cast<long long>(pending->request.key),
-      frame != nullptr ? 1 : 0);
+      "WR_GRIB_BROKER delivered token=%s timeline_key=%lld valid=%d reply_ms=%lld",
+      pending.token, static_cast<long long>(pending.request.key),
+      windFrame != nullptr ? 1 : 0, static_cast<long long>(replyMs));
 }
 
 #ifdef __OCPN__ANDROID__
@@ -14344,6 +14411,7 @@ void WeatherRouting::BeginGribTimelineCacheBatch(
   m_GribTimelineFrameCache->SetRequestWakeup([this]() {
     wxQueueEvent(this, new wxThreadEvent(wxEVT_WR_GRIB_REQUEST));
   });
+  ClearPendingGribTimelineRequest();
   m_GribTimelineFrameCache->Clear();
   m_GribTimelineFrameCache->SetAdditionalPrefetchEnabled(m_SettingsDialog.m_cbAdditionalHelpers->GetValue());
   const std::uint64_t availableMiB =
@@ -14402,6 +14470,7 @@ void WeatherRouting::BeginGribTimelineCacheBatch(
 }
 
 void WeatherRouting::ReleaseGribTimelineCacheBatch() {
+  ClearPendingGribTimelineRequest();
   if (!m_GribTimelineFrameCache || !m_GribTimelineCacheBatchActive) return;
   const auto statistics = m_GribTimelineFrameCache->Stats();
   const std::size_t frames = m_GribTimelineFrameCache->Size();

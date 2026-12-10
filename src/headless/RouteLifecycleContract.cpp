@@ -7,6 +7,8 @@
 #include "pidc.h"
 
 #include <wx/dcmemory.h>
+#include <wx/clipbrd.h>
+#include <wx/dataobj.h>
 #include <wx/image.h>
 #include <wx/log.h>
 #include <wx/utils.h>
@@ -46,6 +48,55 @@ bool WeatherRouting::RunDepartureChartContract(RouteMapOverlay* route) {
   candidate.StartTime -= wxTimeSpan::Minutes(30);
   if (!AddConfiguration(candidate)) return false;
   auto* earlier = m_WeatherRoutes.back()->routemapoverlay;
+
+#ifndef __OCPN__ANDROID__
+  // Open the report before the scheduler changes, then copy it with one
+  // completed candidate, one active worker and one pending departure.
+  m_ReportDialog.SetRouteMapOverlays({route, nominal, earlier});
+  const auto copyDiagnostics = [&] {
+    auto* button = wxWindow::FindWindowByLabel(_("Copy diagnostic report"), &m_ReportDialog);
+    if (!button) return wxString{};
+    wxCommandEvent click(wxEVT_BUTTON, button->GetId());
+    click.SetEventObject(button);
+    button->GetEventHandler()->ProcessEvent(click);
+    if (!wxTheClipboard->Open()) return wxString{};
+    wxTextDataObject data;
+    const bool copied = wxTheClipboard->GetData(data);
+    wxTheClipboard->Close();
+    return copied ? data.GetText() : wxString{};
+  };
+  const auto initialReport = copyDiagnostics();
+  check(initialReport.Contains(_("Not computed")) &&
+            !initialReport.Contains(_("Queued for calculation")),
+        "diagnostics_distinguish_unscheduled_departures");
+  m_WaitingRouteMaps.push_back(earlier);
+  const auto nominalConfiguration = nominal->GetConfiguration();
+  auto activeConfiguration = nominalConfiguration;
+  activeConfiguration.DetectLand = false;
+  activeConfiguration.UseGrib = true;
+  activeConfiguration.ClimatologyType = RouteMapConfiguration::DISABLED;
+  nominal->SetConfiguration(activeConfiguration);
+  wxString diagnosticStartError;
+  const bool activeStarted = nominal->Start(diagnosticStartError);
+  const auto activeReport = copyDiagnostics();
+  const auto lastSeparator = activeReport.rfind("----------------------------------------");
+  const auto queuedReport = lastSeparator == wxString::npos
+      ? wxString{} : activeReport.Mid(lastSeparator);
+  const auto queuedTime = earlier->GetConfiguration().StartTime.Format(
+      "%Y-%m-%d %H:%M:%S", wxDateTime::UTC);
+  check(activeStarted && activeReport.Contains(_("Calculation is still running")) &&
+            activeReport.Contains(_("Complete")) &&
+            queuedReport.Contains(_("Queued for calculation")) &&
+            queuedReport.Contains(queuedTime + " UTC"),
+        "diagnostics_copy_reads_current_batch_states");
+  nominal->Stop();
+  nominal->DeleteThread();
+  nominal->Reset();
+  nominal->SetConfiguration(nominalConfiguration);
+  m_WaitingRouteMaps.pop_back();
+  m_ReportDialog.SetRouteMapOverlays({});
+#endif
+
   InitializeDepartureChartGroup(id, {controller},
                                RouteMapConfiguration::SELECTED_DEPARTURE);
   check(nominal->m_bEndRouteVisible && !earlier->m_bEndRouteVisible &&

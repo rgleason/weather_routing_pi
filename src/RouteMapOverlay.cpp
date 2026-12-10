@@ -498,9 +498,24 @@ void RouteMapOverlay::SetModernNativeProgress(
   m_ModernProgress.Publish(generation, {stage, detail});
 }
 
-wxString RouteMapOverlay::DiagnosticReportText() {
+wxString RouteMapOverlay::DiagnosticReportText(const wxString& scheduledStatus) {
   auto report = GetDiagnostics();
-  if (Running()) {
+  if (report.context.empty()) {
+    const auto configuration = GetConfiguration();
+    report.context = wxString::Format(_("Route: %s to %s"),
+                                      configuration.Start, configuration.End);
+    const bool byArrival =
+        configuration.TimeMode == RouteMapConfiguration::ROUTE_BY_ARRIVAL_TIME;
+    const auto time = byArrival ? configuration.PlannedArrivalTime : configuration.StartTime;
+    if (time.IsValid())
+      report.context += "\n" + wxString::Format(
+          byArrival ? _("Planned arrival: %s UTC") : _("Configured departure: %s UTC"),
+          time.Format("%Y-%m-%d %H:%M:%S", wxDateTime::UTC));
+  }
+  if (!scheduledStatus.empty()) {
+    report.Add({"worker.scheduled", weather_routing::DiagnosticSeverity::Notice,
+                scheduledStatus});
+  } else if (Running()) {
     wxString stage, detail;
     if (!GetModernNativeProgress(stage, detail)) {
       stage = NeedsChartSafetyData() ? _("Waiting for chart data")
@@ -510,6 +525,9 @@ wxString RouteMapOverlay::DiagnosticReportText() {
     weather_routing::AppendLiveWorkerProgress(report, stage, detail);
   } else {
     report.technical += EngineOutcomeText();
+    if (!Finished() && report.Summary().empty())
+      report.Add({"worker.idle", weather_routing::DiagnosticSeverity::Notice,
+                  _("Not computed")});
   }
   return report.Text();
 }

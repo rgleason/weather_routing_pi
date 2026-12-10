@@ -191,13 +191,21 @@ void ReportDialog::SetRoutesReportHTML(const wxString& html) {
 #endif
 }
 
+wxString ReportDialog::DiagnosticTextForRoute(RouteMapOverlay& route) const {
+  if (m_WeatherRouting.IsPreparingChartSafety(&route))
+    return route.DiagnosticReportText(_("Preparing chart safety grid"));
+  if (std::ranges::find(m_WeatherRouting.m_WaitingRouteMaps, &route) !=
+      m_WeatherRouting.m_WaitingRouteMaps.end())
+    return route.DiagnosticReportText(_("Queued for calculation"));
+  return route.DiagnosticReportText();
+}
+
 void ReportDialog::SetRouteMapOverlays(
     std::list<RouteMapOverlay*> routemapoverlays) {
   if(m_bReportStale || m_SelectedRoutes!=routemapoverlays)
     CancelCycloneAssessment(true);
   m_SelectedRoutes=routemapoverlays;
   GenerateRoutesReport();
-  m_DiagnosticText = _("Weather Routing diagnostic report\nIncludes the displayed route positions and settings; review before sharing.\n");
   m_CopyDiagnostics->Enable(!routemapoverlays.empty());
 
   if (routemapoverlays.empty()) {
@@ -208,8 +216,7 @@ void ReportDialog::SetRouteMapOverlays(
   wxString page;
   for (std::list<RouteMapOverlay*>::iterator it = routemapoverlays.begin();
        it != routemapoverlays.end(); it++) {
-    const wxString diagnosticText = (*it)->DiagnosticReportText();
-    m_DiagnosticText += "\n----------------------------------------\n" + diagnosticText;
+    const wxString diagnosticText = DiagnosticTextForRoute(**it);
     wxString diagnosticHtml = diagnosticText;
     diagnosticHtml.Replace("&", "&amp;");
     diagnosticHtml.Replace("<", "&lt;");
@@ -686,20 +693,19 @@ void ReportDialog::CopyDiagnostics() {
   }
   // Search can advance while the report window stays open. Read every route
   // again on the GUI thread rather than copying the text cached at opening.
-  m_DiagnosticText = _("Weather Routing diagnostic report\nIncludes the displayed route positions and settings; review before sharing.\n");
+  wxString diagnosticText = _("Weather Routing diagnostic report\nIncludes the displayed route positions and settings; review before sharing.\n");
   for (auto* route : m_SelectedRoutes)
-    m_DiagnosticText += "\n----------------------------------------\n" +
-                        route->DiagnosticReportText();
-  if (m_DiagnosticText.empty()) return;
+    diagnosticText += "\n----------------------------------------\n" +
+                      DiagnosticTextForRoute(*route);
 #ifdef __OCPN__ANDROID__
-  QApplication::clipboard()->setText(QString::fromUtf8(m_DiagnosticText.ToUTF8().data()));
+  QApplication::clipboard()->setText(QString::fromUtf8(diagnosticText.ToUTF8().data()));
 #else
   if (!wxTheClipboard->Open()) {
     WR_MessageBox(_("The clipboard is unavailable. Please try again."),
                   _("Copy diagnostic report"), wxOK | wxICON_WARNING, this);
     return;
   }
-  wxTheClipboard->SetData(new wxTextDataObject(m_DiagnosticText));
+  wxTheClipboard->SetData(new wxTextDataObject(diagnosticText));
   wxTheClipboard->Close();
 #endif
 }
