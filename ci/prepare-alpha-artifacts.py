@@ -7,9 +7,12 @@ Rick's CircleCI workflow uses prepare-publication-artifacts.py with a channel.
 
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import tarfile
+from urllib.parse import urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
 from importlib.util import module_from_spec, spec_from_file_location
@@ -34,6 +37,37 @@ EXPECTED_TARGETS = {
     "android-arm64": ("android-arm64", "16", "arm64"),
 }
 SUPPLEMENTAL_TARGETS = {"windows-x64-wx329"}
+
+# Optional CircleCI API token for reading earlier workflows' jobs and artifacts.
+# Without it the requests are anonymous, which works while CircleCI serves this
+# public project's artifacts without a token. Set it (Read Only scope) as a
+# project environment variable if a recovery answers 404 or 401.
+CIRCLECI_READ_TOKEN = "CIRCLECI_READ_TOKEN"
+CIRCLECI_TOKEN_HOSTS = {"circleci.com", "output.circle-artifacts.com"}
+
+
+def circleci_token_host(url):
+    parsed = urlparse(url)
+    return parsed.scheme == "https" and parsed.hostname in CIRCLECI_TOKEN_HOSTS
+
+
+class _CircleCIRedirect(HTTPRedirectHandler):
+    """Follow redirects, but never carry the token to another host (e.g. storage)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and not circleci_token_host(newurl):
+            new.remove_header("Circle-token")
+        return new
+
+
+def circleci_open(url, timeout):
+    """urlopen for CircleCI API and artifact URLs, adding the read token when set."""
+    headers = {}
+    token = os.environ.get(CIRCLECI_READ_TOKEN, "")
+    if token and circleci_token_host(url):
+        headers["Circle-Token"] = token
+    return build_opener(_CircleCIRedirect).open(Request(url, headers=headers), timeout=timeout)
 TARGETS = set(EXPECTED_TARGETS) - SUPPLEMENTAL_TARGETS
 PACKAGE = "xweather_routing_pi"
 REPOSITORY = "pob220/xweather-routing-alpha-oss"

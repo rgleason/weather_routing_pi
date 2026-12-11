@@ -462,7 +462,7 @@ def push(publication_dir, reviewed, phase, fork, token, upstream=UPSTREAM, draft
 
 
 def fetch_json(url):
-    with urlopen(url, timeout=30) as response:
+    with publication.circleci_open(url, timeout=30) as response:
         return json.load(response)
 
 
@@ -495,7 +495,8 @@ def recover(workflow_id, output, job_name="publish-reviewed"):
             raise ValueError("Unexpected artifact host")
         destination = output.joinpath(*path.parts[1:])
         destination.parent.mkdir(parents=True, exist_ok=True)
-        with urlopen(artifact["url"], timeout=60) as response, destination.open("wb") as stream:
+        with publication.circleci_open(artifact["url"], timeout=60) as response, \
+                destination.open("wb") as stream:
             shutil.copyfileobj(response, stream)
         count += 1
     if not (output / "publication.json").is_file():

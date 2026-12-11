@@ -93,11 +93,15 @@ The exact settings for each situation are in [`PIPELINE-SETTINGS.md`](PIPELINE-S
   - `CATALOGUE_GITHUB_TOKEN`: phase 3, the normal PR. Required.
   - `CATALOGUE_FORK_TOKEN`: phase 2, the fork test. Only while you need a fork test.
 
-**CircleCI, reading earlier builds:** Project Settings → API Permissions → Add API Token,
-scope **Read Only**. Then Project Settings → Environment Variables → add it as
-`CIRCLECI_READ_TOKEN`. `stage-publication` and the catalogue PR jobs need it to download
-artifacts from earlier workflows: CircleCI answers `404 Not Found` to anonymous requests for
-job artifacts, even on this public project.
+**CircleCI, reading earlier builds (optional):** `stage-publication` (when it reuses a
+validate workflow) and the catalogue PR jobs download jobs and artifacts from earlier
+workflows. They do this anonymously, which works while CircleCI serves this public
+project's artifacts without a token. If one of them fails with `404 Not Found` or
+`401 Unauthorized`, add a token: Project Settings → API Permissions → Add API Token, scope
+**Read Only**, then Project Settings → Environment Variables → add it as
+`CIRCLECI_READ_TOKEN`. When it is set, `ci/recover-validated-artifacts.py` and
+`ci/catalogue-pull-request.py` send it (header `Circle-Token`) only to `circleci.com` and
+`output.circle-artifacts.com`, and drop it if a download redirects to any other host.
 
 **GitHub:**
 

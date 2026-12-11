@@ -412,5 +412,47 @@ class ReleaseRequest(unittest.TestCase):
             request.check("production", False, "", "pull/714", "weather_routing_pi")
 
 
+class CircleCIReadToken(unittest.TestCase):
+    """CIRCLECI_READ_TOKEN is optional and only ever sent to CircleCI hosts."""
+
+    def opened(self, url, environment):
+        seen = []
+
+        class Opener:
+            def open(self, req, timeout):
+                seen.append(req)
+                return io.BytesIO(b"{}")
+
+        with patch.dict(prepare.os.environ, environment, clear=True), \
+                patch.object(prepare, "build_opener", return_value=Opener()):
+            prepare.circleci_open(url, timeout=5)
+        return seen[0]
+
+    def test_token_sent_to_circleci_hosts_when_set(self):
+        for url in ("https://circleci.com/api/v2/workflow/x/job",
+                    "https://output.circle-artifacts.com/output/job/x/artifacts/0/a.xml"):
+            req = self.opened(url, {"CIRCLECI_READ_TOKEN": "test-fixture"})
+            self.assertEqual(req.get_header("Circle-token"), "test-fixture")
+
+    def test_anonymous_without_token(self):
+        req = self.opened("https://circleci.com/api/v2/workflow/x/job", {})
+        self.assertIsNone(req.get_header("Circle-token"))
+
+    def test_token_never_sent_elsewhere(self):
+        for url in ("https://example.com/a", "http://circleci.com/api/v2/me",
+                    "https://circleci.com.example.com/a"):
+            req = self.opened(url, {"CIRCLECI_READ_TOKEN": "test-fixture"})
+            self.assertIsNone(req.get_header("Circle-token"))
+
+    def test_redirect_off_circleci_drops_token(self):
+        from urllib.request import Request
+        handler = prepare._CircleCIRedirect()
+        original = Request("https://output.circle-artifacts.com/a", headers={"Circle-Token": "test-fixture"})
+        moved = handler.redirect_request(original, None, 302, "Found", {}, "https://storage.example.com/a")
+        self.assertIsNone(moved.get_header("Circle-token"))
+        kept = handler.redirect_request(original, None, 302, "Found", {}, "https://circleci.com/b")
+        self.assertEqual(kept.get_header("Circle-token"), "test-fixture")
+
+
 if __name__ == "__main__":
     unittest.main()
