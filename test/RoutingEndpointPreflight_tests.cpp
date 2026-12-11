@@ -8,6 +8,20 @@
 namespace {
 using namespace weather_routing;
 
+TEST(RoutingEndpointPreflight, ChecksNoClearIngressWithoutChangingEndpointDecision) {
+  namespace wr = supercpn::weather_routing;
+  const wr::GeoPoint start{41.0, -72.0}, end{41.312781, -71.938232};
+  const auto blocked = [&](wr::GeoPoint point, double margin) {
+    EXPECT_NEAR(wr::distanceNm(point, end), 2.0, 1e-6);
+    EXPECT_LT(margin, 2.0);
+    return true;
+  };
+  EXPECT_TRUE(DestinationIngressRingBlocked(start, end, 2.0, blocked));
+  EXPECT_FALSE(DestinationIngressRingBlocked(start, end, 2.0,
+      [](wr::GeoPoint, double) { return false; }));
+  EXPECT_FALSE(DestinationIngressRingBlocked(end, end, 2.0, blocked));
+}
+
 TEST(RoutingEndpointPreflight, LandIsRejectedBeforeAnyBufferedQuery) {
   std::vector<double> margins;
   const auto result = AssessRoutingEndpoint(.4, [&](double margin) {

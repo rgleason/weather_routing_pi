@@ -48,6 +48,7 @@ struct RetainedRouteReport {
 struct RoutingCandidateResult {
   wxString engine;
   wxString selectedEngine;
+  wxString portfolioEngine;
   wxString searchPreset;
   int searchPresetRevision{0};
   double searchTimeStepSeconds{0};

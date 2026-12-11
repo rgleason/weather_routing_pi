@@ -125,7 +125,8 @@ inline AutoFastResults RunStaggeredFastMethods(
     bool delivered{};
     double seconds{};
   };
-  std::array<Job, 2> jobs;
+  constexpr std::array fastMethods{SequenceEngine::Original, SequenceEngine::Quick2};
+  std::array<Job, fastMethods.size()> jobs;
   std::mutex mutex;
   std::condition_variable ready;
   bool repair = false;
@@ -140,7 +141,7 @@ inline AutoFastResults RunStaggeredFastMethods(
     MethodResult result;
     std::exception_ptr failure;
     try {
-      result = solve(kMethodOrder[index], jobs[index].stop, index == 0
+      result = solve(fastMethods[index], jobs[index].stop, index == 0
           ? std::function<void()>(requestHedge) : std::function<void()>{});
     } catch (...) {
       failure = std::current_exception();

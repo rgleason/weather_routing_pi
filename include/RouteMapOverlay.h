@@ -425,6 +425,8 @@ public:
   void SetExploringComfort(bool active) { m_ExploringComfort.store(active); }
   void SetRetainedCandidates(std::vector<weather_routing::RetainedRouteCandidate> candidates);
   std::vector<weather_routing::RetainedRouteCandidate> RetainedCandidates();
+  bool InstallRetainedCandidate(
+      const weather_routing::RetainedRouteCandidate& candidate);
   bool SelectRetainedCandidate(const std::string& id);
   void SetPartialCandidates(std::vector<weather_routing::RetainedRouteCandidate> candidates);
   std::vector<weather_routing::RetainedRouteCandidate> PartialCandidates();

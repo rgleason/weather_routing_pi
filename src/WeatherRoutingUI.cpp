@@ -9,6 +9,7 @@
 #include "GribTimelineCachePolicy.h"
 #include "RoutingEngineSettings.h"
 #include "WeatherRoutingWxCompat.h"
+#include <wx/wrapsizer.h>
 #include <vector>
 #include "AndroidDialogHeader.h"
 
@@ -625,11 +626,8 @@ WeatherRoutingPanel::WeatherRoutingPanel(wxWindow* parent, wxWindowID id,
       wxLC_HRULES | wxLC_NO_SORT_HEADER | wxLC_REPORT | wxHSCROLL | wxVSCROLL);
   fgSizer17->Add(m_lWeatherRoutes, 0, wxALL | wxEXPAND, 5);
 
-  wxFlexGridSizer* fgSizer116;
-  fgSizer116 = new wxFlexGridSizer(1, 0, 0, 0);
-  fgSizer116->AddGrowableCol(3);
-  fgSizer116->SetFlexibleDirection(wxBOTH);
-  fgSizer116->SetNonFlexibleGrowMode(wxFLEX_GROWMODE_SPECIFIED);
+  auto* fgSizer116 = new wxWrapSizer(wxHORIZONTAL);
+  auto* computeActions = new wxBoxSizer(wxHORIZONTAL);
 
   m_bCompute = new wxButton(sbSizer29->GetStaticBox(), wxID_ANY, _("&Compute"),
                             wxDefaultPosition, wxDefaultSize, 0);
@@ -637,7 +635,19 @@ WeatherRoutingPanel::WeatherRoutingPanel(wxWindow* parent, wxWindowID id,
   m_bCompute->SetToolTip(
       _("Calculate weather route based on selected start/end positions and "
         "configuration"));
-  fgSizer116->Add(m_bCompute, 0, wxALL, 5);
+  computeActions->Add(m_bCompute, 0, wxALL, 5);
+
+#ifndef __OCPN__ANDROID__
+  m_bStopSelected = new wxButton(sbSizer29->GetStaticBox(), wxID_ANY,
+                                 _("Stop selected"));
+  m_bStopSelected->SetToolTip(_("Stop the selected routing calculations"));
+  computeActions->Add(m_bStopSelected, 0, wxALL, 5);
+  m_bDeleteSelected = new wxButton(sbSizer29->GetStaticBox(), wxID_ANY,
+                                   _("Delete selected"));
+  m_bDeleteSelected->SetToolTip(_("Delete the selected routings and their results"));
+  computeActions->Add(m_bDeleteSelected, 0, wxALL, 5);
+#endif
+  fgSizer116->Add(computeActions);
 
   m_bSaveAsTrack =
       new wxButton(sbSizer29->GetStaticBox(), wxID_ANY, _("&Save as track"),
@@ -668,7 +678,7 @@ WeatherRoutingPanel::WeatherRoutingPanel(wxWindow* parent, wxWindowID id,
   m_gProgress = new wxGauge(sbSizer29->GetStaticBox(), wxID_ANY, 100,
                             wxDefaultPosition, wxDefaultSize, wxGA_HORIZONTAL);
   m_gProgress->SetValue(0);
-  fgSizer116->Add(m_gProgress, 0, wxALL | wxEXPAND, 5);
+  fgSizer116->Add(m_gProgress, 1, wxALL | wxALIGN_CENTER_VERTICAL, 5);
 
   fgSizer17->Add(fgSizer116, 1, wxEXPAND, 5);
 
@@ -1961,7 +1971,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   }
   engineSettingsBox->Add(membership, 0, wxALL, 5);
   auto membershipHelp = new wxStaticText(engineSettingsBox->GetStaticBox(), wxID_ANY,
-      _("Unchecked engines are skipped. Auto stops at the first accepted validated complete route. Engines run in the displayed order. All compares every selected engine. Select at least one engine per mode."));
+      _("Auto takes the first validated route. All compares the selected engines. Uncheck an engine to skip its separate run. Combination still uses its own search methods."));
   membershipHelp->Wrap(430);
   engineSettingsBox->Add(membershipHelp, 0, wxALL | wxEXPAND, 5);
   m_sizerPassageDuration = new wxBoxSizer(wxHORIZONTAL);
@@ -2022,7 +2032,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   m_sTimeStepHours = new wxSpinCtrl(
       sbTime_Step->GetStaticBox(), wxID_ANY, wxEmptyString, wxDefaultPosition,
       wxSize(-1, -1), wxALIGN_RIGHT | wxSP_ARROW_KEYS, 0, 1000, 1);
-  m_sTimeStepHours->SetToolTip(_("Configured nominal time step for Quick, Professional and Cowboy, including their Auto/All attempts. Quick reduces it near departure and destination. Standard keeps its separate timestep policy."));
+  m_sTimeStepHours->SetToolTip(_("Configured nominal time step for Quick and Professional, including their Auto/All attempts. Quick reduces it near departure and destination. Standard keeps its separate timestep policy."));
   m_sTimeStepHours->SetMaxSize(wxSize(140, -1));
 
   fgSizer921->Add(m_sTimeStepHours, 0, wxALL, 5);

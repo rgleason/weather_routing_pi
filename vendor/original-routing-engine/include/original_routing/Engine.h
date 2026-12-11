@@ -34,6 +34,12 @@ struct Options {
   std::function<double(wr::GeoPoint)> departureRemaining;
   std::function<double(wr::GeoPoint)> arrivalRemaining;
   std::function<double(wr::GeoPoint, wr::TimePoint)> forecastAdjustment;
+  // Keep the existing proposal, geometry, weather and memory bounds.
+  bool workBoundSearch{false};
+  // Optional lab observer for the separate chronological search phases.
+  std::function<void(const char*, const wr::RoutingResult&, double)> phaseObserver;
+  // Zero retains the original per-bridge generated-state allowance only.
+  std::uint64_t prefixBridgeOperations{};
 };
 
 // Stateless, reentrant engine. Providers belong to the request; sharing one

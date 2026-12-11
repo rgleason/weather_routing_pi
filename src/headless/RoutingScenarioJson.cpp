@@ -194,12 +194,17 @@ bool LoadRoutingScenarioJson(const wxString& path,
       }
       unsigned mask = 0;
       for (const auto& id : engines) {
+        if (id.isString() && id.asString() == "cowboy") {
+          mask |= weather_routing::kRetiredCowboyEngineBit;
+          continue;
+        }
         weather_routing::RoutingEngineSettings parsed;
         if (id.isString()) parsed.SetEngineId(id.asString());
         const auto bit = id.isString() ? weather_routing::EngineBit(parsed.engine) : 0;
         if (!bit) { error = "Unknown engine in " + wxString::FromUTF8(key); return false; }
         mask |= bit;
       }
+      mask = weather_routing::MigrateRetiredEngineMask(mask);
       if (all) { scenario.route.allEngineMask = mask; scenario.route.hasAllEngineMask = true; }
       else { scenario.route.autoEngineMask = mask; scenario.route.hasAutoEngineMask = true; }
     }
@@ -473,6 +478,7 @@ bool SaveRoutingResultJson(const wxString& path,
     value["state"] = candidate.state.ToUTF8().data();
     if (!candidate.engine.IsEmpty()) value["engine"] = candidate.engine.ToUTF8().data();
     if (!candidate.selectedEngine.IsEmpty()) value["selectedEngine"] = candidate.selectedEngine.ToUTF8().data();
+    if (!candidate.portfolioEngine.IsEmpty()) value["portfolioEngine"] = candidate.portfolioEngine.ToUTF8().data();
     value["shoreline"]["resolution"] = candidate.shorelineResolution;
     value["shoreline"]["enabled"] = candidate.detectLand;
     value["shoreline"]["dataset"] = candidate.shorelineDataset.ToStdString();

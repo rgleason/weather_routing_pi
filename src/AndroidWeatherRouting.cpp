@@ -281,7 +281,8 @@ wxWindow* WeatherRouting::BuildAndroidWorkspace(wxBoxSizer* root) {
   auto addAction = [this](wxWindow* parent, wxSizer* sizer,
                           const wxString& label, std::function<void()> action) {
     auto* button = new wxButton(parent, wxID_ANY, label);
-    if (label == _("Routing status") || label == _("Show on chart"))
+    if (label == _("Routing status") || label == _("Show on chart") ||
+        label == _("Delete selected"))
       button->SetName("wr-available-during-routing");
     StyleTabletButton(button, label == _("Create route") ||
                               label == _("Compute selected"));
@@ -292,7 +293,7 @@ wxWindow* WeatherRouting::BuildAndroidWorkspace(wxBoxSizer* root) {
     });
     if (label == _("Pick start") || label == _("Pick destination"))
       m_androidPickButtons.push_back(button);
-    if (label == _("Stop")) m_androidStopButtons.push_back(button);
+    if (label == _("Stop selected")) m_androidStopButtons.push_back(button);
     if (label == _("Save all as tracks")) m_androidAnyResultButtons.push_back(button);
     if (label == _("Compute all") || label == _("Delete all"))
       m_androidAnyRouteButtons.push_back(button);
@@ -405,7 +406,8 @@ wxWindow* WeatherRouting::BuildAndroidWorkspace(wxBoxSizer* root) {
             command(&WeatherRouting::OnCompute));
   addAction(routes, routeActions, _("Compute all"),
             command(&WeatherRouting::OnComputeAll));
-  addAction(routes, routeActions, _("Stop"), command(&WeatherRouting::OnStop));
+  addAction(routes, routeActions, _("Stop selected"),
+            command(&WeatherRouting::OnStop));
   routesContent->Add(routeActions, 0, wxEXPAND | wxALL, 5);
   auto* sortRow = new wxBoxSizer(wxHORIZONTAL);
   auto* sortLabel = new wxStaticText(routes, wxID_ANY, _("Sort by"));
@@ -860,9 +862,9 @@ void WeatherRouting::RefreshAndroidWorkspace() {
     button->Enable(selected >= 0 && (!running ||
         button->GetName() == "wr-available-during-routing"));
   for (auto* button : m_androidPickButtons) button->Enable(!running);
-  for (auto* button : m_androidStopButtons)
-    button->Enable(!m_RunningRouteMaps.empty() || !m_WaitingRouteMaps.empty() ||
-                   m_ChartSafetyComputeProgressActive);
+  const auto selectedMaps = CurrentRouteMaps(false);
+  const bool canStop = CanStopSelectedRoutes(selectedMaps);
+  for (auto* button : m_androidStopButtons) button->Enable(canStop);
   RouteMapOverlay* selectedMap = FirstCurrentRouteMap();
   const bool hasResult = selectedMap && selectedMap->Finished() &&
                         selectedMap->ReachedDestination();
@@ -871,7 +873,6 @@ void WeatherRouting::RefreshAndroidWorkspace() {
     allComplete &= map->Finished() && map->ReachedDestination();
   for (auto* button : m_androidNeedsResult)
     button->Enable(button->GetName() == "wr-all-selected-complete" ? allComplete : hasResult);
-  const auto selectedMaps = CurrentRouteMaps(false);
   const bool hasPartials = selectedMaps.size() == 1 &&
       !selectedMaps.front()->PartialCandidates().empty();
   for (auto* button : m_androidPartialResultButtons)

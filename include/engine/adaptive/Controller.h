@@ -19,7 +19,8 @@ enum class Role {
   ReplayRecovery,
   QualityTimeAngle,
   QualityHeading,
-  StandardComparison
+  StandardComparison,
+  OffshoreFine
 };
 struct Recipe {
   wr::Duration step{};
@@ -52,6 +53,7 @@ struct Options {
   // Optional portfolio handoff; individual/manual methods and All keep their
   // established numerical attempts. Qualification is separate from recovery.
   bool handoffAfterRepeatedRepair{};
+  bool yieldBeforeOffshoreFine{};
 };
 struct AttemptResult {
   wr::RoutingResult route;
@@ -65,6 +67,7 @@ struct AttemptAudit {
   std::uint64_t quota{};
   wr::Duration passage{};
   double milliseconds{};
+  double closestNm{std::numeric_limits<double>::infinity()};
 };
 struct Result {
   wr::RoutingResult route;
@@ -118,7 +121,7 @@ inline std::vector<Recipe> InitialRecipes(const Options& options,
           "Offshore first attempt; native endpoint reductions retained");
       add(wr::Duration{10800}, 15, Role::Refinement,
           "Offshore time/heading alternative");
-      add(wr::Duration{3600}, 10, Role::Refinement,
+      add(wr::Duration{3600}, 10, Role::OffshoreFine,
           "Finer optional numerical comparison");
     } else if (f.chordBlocked || f.coastalFraction > .2 || !f.sketchResolved ||
                f.windChange3h > 3 || f.currentSpatialDelta > 1) {
@@ -248,6 +251,19 @@ inline Result Run(const Options& options, const wr::RoutingRequest& original,
     const auto remaining = output.allowance - output.spent;
     if (have && (first || remaining < base / 8 || underPressure())) break;
     const auto recipe = choices[index];
+    if (first && !have && options.yieldBeforeOffshoreFine &&
+        recipe.role == Role::OffshoreFine &&
+        (output.spent >= base / 8 ||
+         (output.attempts.size() >= 2 &&
+          std::none_of(output.attempts.begin(), output.attempts.end(), [&](const auto& prior) {
+            return prior.closestNm + std::max(1., original.constraints.landSafetyMarginNm) < f.directNm;
+          }))) &&
+        (recipe.step != original.options.timeStep ||
+         recipe.heading != original.options.headingStepDegrees)) {
+      output.stopReason = "Quick yielded its optional finer offshore search";
+      output.route.diagnostics.stageStopReasons.push_back(output.stopReason);
+      break;
+    }
     if (options.engine == RoutingEngine::Quick2 && have) {
       const auto estimate = Quick2Work(f, schedule, recipe.step, true);
       if (estimate.available && estimate.proposals > remaining * .85) break;
@@ -289,7 +305,8 @@ inline Result Run(const Options& options, const wr::RoutingRequest& original,
     const auto quota = outcome.quotaUsed.value_or(0);
     output.spent += quota;
     AttemptAudit audit{recipe, outcome.route.status,          valid,  false,
-                       quota,  outcome.route.metrics.elapsed, elapsed};
+                       quota, outcome.route.metrics.elapsed, elapsed,
+                       outcome.route.diagnostics.closestApproachNm};
     bool addedRecovery = false;
     if (options.engine == RoutingEngine::Original && saved && !valid &&
         !replayUsed &&

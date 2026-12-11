@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <gtest/gtest.h>
+#include <bit>
 #include <map>
 #include "engine/native/RoutingEngineSequence.h"
+#include "engine/native/Combination.h"
 #include "engine/native/RoutingMethodExecution.h"
 #include "original_routing/Engine.h"
 #include "quick2_routing/Engine.h"
@@ -34,50 +36,395 @@ wr::RoutingResult Failure(
   return result;
 }
 
-TEST(RoutingEngineSequence, FreshDefaultsIncludeWayfinderAndCowboyIsOptIn) {
-  using namespace weather_routing;
-  const auto cowboy = EngineBit(RoutingEngine::Cowboy);
-  EXPECT_EQ(cowboy, 1U << 8);
-  EXPECT_EQ(kFirstInstallEnginesMask & cowboy, 0U);
-  EXPECT_EQ(EngineBit(RoutingEngine::Wayfinder), 1U << 9);
-  EXPECT_EQ(EngineBit(RoutingEngine::QuickOld), 0U);
-  EXPECT_EQ(kFirstInstallEnginesMask | cowboy, kSelectableEnginesMask);
-  EXPECT_EQ((kAutoEnginesMask | kAllEnginesMask) & cowboy, 0U);
-  RoutingEngineSettings saved;
-  saved.SetEngineId("cowboy");
-  EXPECT_EQ(EngineFromSelection(EngineSelection(saved.engine)), RoutingEngine::Cowboy);
-  EXPECT_EQ(saved.EngineId(), "cowboy");
-
-  std::vector<SequenceEngine> calls;
-  const unsigned selected = cowboy | EngineBit(RoutingEngine::Original);
-  const auto solve = [&](auto engine) {
-    calls.push_back(engine);
-    return Success(engine == SequenceEngine::Cowboy ? 90 : 100);
-  };
-  EXPECT_EQ(native::RunRoutingEngineSequence(RoutingEngine::Auto, {}, solve, {}, selected)
-                .engineIdentity, "original");
-  EXPECT_EQ(calls, (std::vector{SequenceEngine::Original}));
-  calls.clear();
-  EXPECT_EQ(native::RunRoutingEngineSequence(RoutingEngine::All, {}, solve, {}, selected)
-                .engineIdentity, "cowboy");
-  EXPECT_EQ(calls, (std::vector{SequenceEngine::Original, SequenceEngine::Cowboy}));
+TEST(CombinationRouting, PublishesFirstArrivalAndKeepsItOnMemoryPressure) {
+  wr::RoutingRequest request;
+  request.start = {0., 0.};
+  request.destination = {0., 1.};
+  request.departure = wr::TimePoint{wr::Duration{1000}};
+  request.limits.maximumGeneratedStates = 2000000;
+  auto initial = Success(200);
+  initial.legs.front().start = request.start;
+  initial.legs.front().end = {0., .5};
+  auto tail = initial.legs.front();
+  tail.start = tail.end;
+  tail.end = request.destination;
+  tail.startTime = tail.endTime;
+  tail.endTime += wr::Duration{200};
+  initial.legs.push_back(tail);
+  std::vector<bool> published;
+  int offshoreChecks = 0;
+  const auto result = native::combination::Search(request, {true, true},
+      [&] { ++offshoreChecks; return true; },
+      [&](SequenceEngine method, std::uint64_t, std::span<const wr::RouteLeg>) {
+        if (method == SequenceEngine::Wayfinder) throw std::bad_alloc();
+        EXPECT_EQ(method, SequenceEngine::Original);
+        return initial;
+      }, [&](auto, auto, const auto&, auto, auto, auto, bool publish, const auto&) {
+        published.push_back(publish);
+      });
+  EXPECT_EQ(offshoreChecks, 0);
+  EXPECT_EQ(published, (std::vector<bool>{true, false}));
+  EXPECT_TRUE(native::AcceptedRoute(result));
+  EXPECT_EQ(result.legs.back().endTime, tail.endTime);
 }
 
-TEST(RoutingEngineSequence, AutoCanUseCowboyAfterEarlierMethodsFail) {
-  const auto selected = weather_routing::EngineBit(RoutingEngine::Cowboy) |
-                        weather_routing::EngineBit(RoutingEngine::Main) |
-                        weather_routing::EngineBit(RoutingEngine::Original);
+TEST(CombinationRouting, ConservesPassageAllowanceAndRunsDifferentOffshoreOrder) {
+  wr::RoutingRequest request;
+  request.start = {0., 0.};
+  request.destination = {0., 9.};
+  request.limits.maximumGeneratedStates = 3000000;
+  std::uint64_t used = 0;
+  std::vector<SequenceEngine> methods;
+  const auto result = native::combination::Search(request, {true, false, 3800000}, [] { return true; },
+      [&](SequenceEngine method, std::uint64_t slice, std::span<const wr::RouteLeg>) {
+        methods.push_back(method);
+        used += slice;
+        return Failure(wr::RoutingStatus::ResourceLimitReached);
+      }, [](auto&&...) {});
+  EXPECT_EQ(methods, (std::vector{SequenceEngine::Original, SequenceEngine::Quick2, SequenceEngine::Wayfinder}));
+  EXPECT_EQ(used, 3800000U);
+  EXPECT_EQ(result.status, wr::RoutingStatus::ResourceLimitReached);
+}
+
+TEST(CombinationRouting, ComponentCompletionWithoutValidationCannotBeDelivered) {
+  wr::RoutingRequest request;
+  request.start = {0., 0.};
+  request.destination = {0., .1};
+  request.limits.maximumGeneratedStates = 1000000;
+  const auto result = native::combination::Search(request, {}, [] { return false; },
+      [](auto, auto, std::span<const wr::RouteLeg>) { return Success(100, false); },
+      [](auto, auto, const auto&, auto, auto, auto, bool publish, const auto&) {
+        EXPECT_FALSE(publish);
+      });
+  EXPECT_EQ(result.status, wr::RoutingStatus::ValidationFailure);
+  EXPECT_FALSE(native::AcceptedRoute(result));
+}
+
+TEST(CombinationRouting, DedicatedWayfinderRunsOnceBeforeTheOtherAutoFallbacks) {
+  wr::RoutingRequest request;
+  request.destination = {0., 8.};
+  request.departure = wr::TimePoint{wr::Duration{1000}};
+  request.limits.maximumGeneratedStates = 3000000;
+  native::combination::Policy policy;
+  policy.continueAuto = true;
+  policy.dedicatedWayfinderHandoff = true;
+  policy.prioritizeCoastalCorridor = true;
+  policy.obstructedCoast = [] { return true; };
+  std::vector<SequenceEngine> attempts;
+  const auto result = native::combination::Search(request, policy, [] { return false; },
+      [&](SequenceEngine method, std::uint64_t allowance, std::span<const wr::RouteLeg>) {
+        attempts.push_back(method);
+        if (method == SequenceEngine::Wayfinder) {
+          EXPECT_GT(allowance, 0U);
+          EXPECT_LE(allowance, request.limits.maximumGeneratedStates);
+        }
+        if (method != SequenceEngine::Corridor) return Failure();
+        auto route = Success(600);
+        route.legs.front().start = request.start;
+        route.legs.front().end = request.destination;
+        return route;
+      }, [](auto&&...) {});
+  EXPECT_EQ(attempts, (std::vector{SequenceEngine::Original, SequenceEngine::Quick2,
+                                  SequenceEngine::Quick, SequenceEngine::Wayfinder,
+                                  SequenceEngine::Corridor}));
+  EXPECT_TRUE(native::AcceptedRoute(result));
+}
+
+TEST(CombinationRouting, ComparesConnectedWaterAfterPublishingTheFirstCleanRoute) {
+  wr::RoutingRequest request;
+  request.destination = {0., 1.};
+  request.departure = wr::TimePoint{wr::Duration{1000}};
+  request.limits.maximumGeneratedStates = 3000000;
+  native::combination::Policy policy;
+  policy.continueAuto = true;
+  policy.refineDifficultOnly = true;
+  policy.compareCoastalDeparture = true;
+  policy.quick2AllowanceAfterQuickExhaustion = 2000000;
+  policy.obstructedCoast = [] { return true; };
+  auto route = Success(600);
+  route.legs.front().start = request.start;
+  route.legs.front().end = request.destination;
+  for (const int comparisonTime : {500, 700}) {
+    std::vector<int> published;
+    unsigned quick2Attempts = 0;
+    const auto result = native::combination::Search(request, policy, [] { return false; },
+        [&](SequenceEngine method, std::uint64_t allowance, std::span<const wr::RouteLeg>) {
+          if (method == SequenceEngine::Original) {
+            auto exhausted = Failure(wr::RoutingStatus::ResourceLimitReached);
+            exhausted.diagnostics.generatedStates = allowance;
+            return exhausted;
+          }
+          EXPECT_EQ(method, SequenceEngine::Quick2);
+          if (quick2Attempts++ == 0) {
+            EXPECT_EQ(allowance, 2000000U);
+            return route;
+          }
+          EXPECT_EQ(published, (std::vector<int>{600}));
+          auto refined = route;
+          refined.legs.front().endTime = request.departure + wr::Duration{comparisonTime};
+          refined.metrics.elapsed = wr::Duration{comparisonTime};
+          return refined;
+        }, [&](auto, auto, const auto& candidate, auto, auto, auto, bool publish, const auto&) {
+          if (publish) published.push_back(candidate.metrics.elapsed.count());
+        });
+    EXPECT_EQ(quick2Attempts, 2U);
+    EXPECT_TRUE(native::AcceptedRoute(result));
+    EXPECT_EQ(result.metrics.elapsed, wr::Duration{std::min(600, comparisonTime)});
+    EXPECT_EQ(published.size(), comparisonTime < 600 ? 2U : 1U);
+  }
+}
+
+TEST(CombinationRouting, CoastalSchedulesShareOrAddOnlyTheStandardAllowance) {
+  using Policy = native::combination::Policy;
+  wr::RoutingRequest request;
+  request.start = {0., 0.};
+  request.destination = {0., .5};
+  request.limits.maximumGeneratedStates = 1000000;
+  const auto allocations = [&](Policy::CoastalAllowance coastalAllowance) {
+    Policy policy;
+    policy.recovery = Policy::Recovery::Coastal;
+    policy.coastalAllowance = coastalAllowance;
+    policy.obstructedCoast = [] { return true; };
+    std::map<SequenceEngine, std::uint64_t> work;
+    native::combination::Search(request, policy, [] { return false; },
+        [&](SequenceEngine method, std::uint64_t allowance, std::span<const wr::RouteLeg>) {
+          work.emplace(method, allowance);
+          auto exhausted = Failure(method == SequenceEngine::Quick2
+              ? wr::RoutingStatus::SearchIncomplete : wr::RoutingStatus::ResourceLimitReached);
+          exhausted.diagnostics.generatedStates = allowance;
+          return exhausted;
+        }, [](auto&&...) {});
+    return work;
+  };
+  const auto swap = allocations(Policy::CoastalAllowance::ReplaceStandard);
+  const auto shared = allocations(Policy::CoastalAllowance::ShareStandard);
+  const auto extra = allocations(Policy::CoastalAllowance::AddWork);
+  const auto reallocated = allocations(Policy::CoastalAllowance::ReallocateRecovery);
+  const auto expanded = allocations(Policy::CoastalAllowance::ExpandRecovery);
+  EXPECT_FALSE(swap.contains(SequenceEngine::Quick));
+  EXPECT_EQ(shared.at(SequenceEngine::Quick) + shared.at(SequenceEngine::Corridor),
+            swap.at(SequenceEngine::Corridor));
+  EXPECT_EQ(extra.at(SequenceEngine::Quick), swap.at(SequenceEngine::Corridor));
+  EXPECT_EQ(extra.at(SequenceEngine::Corridor), swap.at(SequenceEngine::Corridor));
+  EXPECT_EQ(shared.at(SequenceEngine::Quick2), swap.at(SequenceEngine::Quick2));
+  EXPECT_EQ(extra.at(SequenceEngine::Wayfinder), swap.at(SequenceEngine::Wayfinder));
+  EXPECT_EQ(reallocated.at(SequenceEngine::Corridor) + reallocated.at(SequenceEngine::Wayfinder),
+            swap.at(SequenceEngine::Corridor) + swap.at(SequenceEngine::Wayfinder));
+  EXPECT_EQ(expanded.at(SequenceEngine::Corridor), reallocated.at(SequenceEngine::Corridor));
+  EXPECT_EQ(expanded.at(SequenceEngine::Wayfinder), swap.at(SequenceEngine::Wayfinder));
+}
+
+TEST(CombinationRouting, ValidatedWaitDoesNotTriggerCoastalRecovery) {
+  using Policy = native::combination::Policy;
+  wr::RoutingRequest request;
+  request.start = {0., 0.};
+  request.destination = {0., .5};
+  request.departure = wr::TimePoint{wr::Duration{1000}};
+  request.limits.maximumGeneratedStates = 1000000;
+  Policy policy;
+  policy.recovery = Policy::Recovery::Coastal;
+  int coastalChecks = 0;
+  policy.obstructedCoast = [&] { ++coastalChecks; return true; };
+  auto clean = Success(100);
+  clean.legs.front().start = clean.legs.front().end = request.start;
+  clean.legs.front().stationaryWait = true;
+  auto sailing = clean.legs.front();
+  sailing.startTime = sailing.endTime;
+  sailing.endTime += wr::Duration{3600};
+  sailing.end = request.destination;
+  sailing.stationaryWait = false;
+  clean.legs.push_back(sailing);
+  const auto result = native::combination::Search(request, policy, [] { return false; },
+      [&](SequenceEngine method, auto, std::span<const wr::RouteLeg>) {
+        EXPECT_NE(method, SequenceEngine::Corridor);
+        return method == SequenceEngine::Quick2 ? clean : Failure();
+      }, [](auto&&...) {});
+  EXPECT_EQ(coastalChecks, 0);
+  ASSERT_TRUE(native::AcceptedRoute(result));
+  EXPECT_TRUE(result.legs.front().stationaryWait);
+}
+
+TEST(CombinationRouting, RejectsCrossingBeforePublishingAndTriesQuick2) {
+  wr::RoutingRequest request;
+  request.start = {0., 0.};
+  request.destination = {0., .1};
+  request.departure = wr::TimePoint{wr::Duration{1000}};
+  request.limits.maximumGeneratedStates = 2500000;
+  const std::array<wr::GeoPoint,4> positions{{request.start,{.1,.1},{.1,0.},request.destination}};
+  auto crossing = Success(200);
+  crossing.legs.clear();
+  for (std::size_t index=0; index+1<positions.size(); ++index) {
+    auto leg=Success(200).legs.front();
+    leg.start=positions[index];
+    leg.end=positions[index+1];
+    leg.startTime += wr::Duration{200*static_cast<long long>(index)};
+    leg.endTime += wr::Duration{200*static_cast<long long>(index)};
+    crossing.legs.push_back(leg);
+  }
+  auto direct = Success(800);
+  direct.legs.front().start=request.start;
+  direct.legs.front().end=request.destination;
+  std::vector<SequenceEngine> published;
+  const auto result = native::combination::Search(request, {}, [] { return false; },
+      [&](SequenceEngine method, auto, std::span<const wr::RouteLeg>) {
+        return method == SequenceEngine::Original ? crossing : direct;
+      }, [&](auto method, auto, const auto&, auto, auto, auto count, bool better, const auto&) {
+        if (method == SequenceEngine::Original) {
+          EXPECT_EQ(count, 1U);
+        }
+        if (better) published.push_back(method);
+      });
+  EXPECT_EQ(published, (std::vector{SequenceEngine::Quick2}));
+  EXPECT_EQ(result.engineIdentity, "quick2");
+  EXPECT_EQ(result.portfolioEngineIdentity, "combination");
+}
+
+TEST(CombinationRouting, TrialContinuesWithEnabledMethodsWithoutRepeatingTheCore) {
+  using namespace weather_routing;
+  RoutingEngineSettings settings;
+  settings.SetEngineId("auto");
+  settings.autoEngines = EngineBit(RoutingEngine::Original) |
+      EngineBit(RoutingEngine::Wayfinder) | EngineBit(RoutingEngine::Corridor) |
+      EngineBit(RoutingEngine::Atlas);
+  settings.allEngines = EngineBit(RoutingEngine::Main);
+  EXPECT_EQ(settings.EngineId(), "auto");
+  EXPECT_EQ(EngineFromSelection(EngineSelection(settings.engine)), settings.engine);
+  EXPECT_EQ(settings.SelectedEngines(), settings.autoEngines);
+  wr::RoutingRequest request;
+  request.destination = {0., 1.};
+  request.departure = wr::TimePoint{wr::Duration{1000}};
+  request.limits.maximumGeneratedStates = 3000000;
+  native::combination::Policy policy;
+  policy.enabled = settings.SelectedEngines();
+  policy.continueAuto = true;
+  policy.prioritizeCoastalCorridor = true;
+  policy.obstructedCoast = [] { return true; };
+  std::vector<SequenceEngine> invoked;
+  const auto route = native::combination::Search(request, policy, [] { return false; },
+      [&](SequenceEngine method, std::uint64_t allowance, std::span<const wr::RouteLeg>) {
+        invoked.push_back(method);
+        if (method != SequenceEngine::Atlas) return Failure();
+        EXPECT_EQ(allowance, 0U);
+        auto accepted = Success(500);
+        accepted.legs.front().end = request.destination;
+        return accepted;
+      }, [](auto&&...) {});
+  EXPECT_EQ(invoked, (std::vector{SequenceEngine::Original, SequenceEngine::Corridor,
+                                SequenceEngine::Wayfinder, SequenceEngine::Atlas}));
+  EXPECT_TRUE(native::AcceptedRoute(route));
+  EXPECT_EQ(route.engineIdentity, "atlas");
+}
+
+TEST(CombinationRouting, AutoCheckboxesAllowOnlySelectedIndependentFallbacks) {
+  using namespace weather_routing;
+  wr::RoutingRequest request;
+  request.destination = {0., 1.};
+  request.departure = wr::TimePoint{wr::Duration{1000}};
+  request.limits.maximumGeneratedStates = 3000000;
+  native::combination::Policy policy;
+  policy.enabled = kCombinationEngines;
+  policy.remainingEngines = EngineBit(RoutingEngine::Combination) |
+      EngineBit(RoutingEngine::Wayfinder) | EngineBit(RoutingEngine::Original) |
+      EngineBit(RoutingEngine::Alternative);
+  policy.continueAuto = true;
+  policy.dedicatedWayfinderHandoff = true;
+  policy.allowIndependentFallbacks = true;
+  std::vector<SequenceEngine> independent;
+  const auto route = native::combination::Search(request, policy, [] { return false; },
+      [&](SequenceEngine engine, std::uint64_t allowance, std::span<const wr::RouteLeg>) {
+        if (allowance) return Failure();
+        independent.push_back(engine);
+        if (engine != SequenceEngine::Alternative) return Failure();
+        auto accepted = Success(500);
+        accepted.legs.front().end = request.destination;
+        return accepted;
+      }, [](auto&&...) {});
+  EXPECT_EQ(independent, (std::vector{SequenceEngine::Original, SequenceEngine::Alternative}));
+  EXPECT_TRUE(native::AcceptedRoute(route));
+  EXPECT_EQ(route.engineIdentity, "alternative");
+  EXPECT_TRUE(route.portfolioEngineIdentity.empty());
+}
+
+TEST(CombinationRouting, TrialRetainsFirstArrivalThroughSlowerOrStoppedRefinement) {
+  wr::RoutingRequest request;
+  request.destination = {0., 1.};
+  request.departure = wr::TimePoint{wr::Duration{1000}};
+  request.limits.maximumGeneratedStates = 3000000;
+  auto initial = Success(200);
+  initial.legs.front().end = {0., .5};
+  auto tail = initial.legs.front();
+  tail.start = tail.end;
+  tail.end = request.destination;
+  tail.startTime = tail.endTime;
+  tail.endTime += wr::Duration{200};
+  initial.legs.push_back(tail);
+  const auto run = [&](bool stopRefinement, bool cancelRoute) {
+    auto current = request;
+    native::combination::Policy policy;
+    policy.continueAuto = true;
+    policy.refineDifficultOnly = true;
+    policy.dedicatedWayfinderHandoff = true;
+    std::vector<bool> published;
+    auto result = native::combination::Search(current, policy, [] { return false; },
+        [&](SequenceEngine method, auto, std::span<const wr::RouteLeg> prefix) {
+          if (method == SequenceEngine::Wayfinder) return initial;
+          if (prefix.empty()) return Failure();
+          EXPECT_EQ(published, (std::vector<bool>{false, false, false, true}));
+          if (cancelRoute) current.cancellation.cancel();
+          if (stopRefinement || cancelRoute) return Failure(wr::RoutingStatus::Cancelled);
+          auto slower = initial;
+          slower.legs.back().endTime += wr::Duration{1};
+          return slower;
+        }, [&](auto, auto, const auto&, auto, auto, auto, bool display, const auto&) {
+          published.push_back(display);
+        });
+    EXPECT_EQ(published, (std::vector<bool>{false, false, false, true, false}));
+    return result;
+  };
+  for (bool stop : {false, true}) {
+    const auto result = run(stop, false);
+    ASSERT_TRUE(native::AcceptedRoute(result));
+    EXPECT_EQ(result.legs.back().endTime, tail.endTime);
+    EXPECT_EQ(result.engineIdentity, "wayfinder");
+    EXPECT_TRUE(result.portfolioEngineIdentity.empty());
+  }
+  const auto cancelled = run(false, true);
+  EXPECT_EQ(cancelled.status, wr::RoutingStatus::Cancelled);
+  EXPECT_TRUE(cancelled.legs.empty());
+}
+
+TEST(RoutingEngineSequence, AutoAndAllSkipRetiredCowboyInSavedMembership) {
+  using namespace weather_routing;
+  EXPECT_EQ(kFirstInstallEnginesMask & kRetiredCowboyEngineBit, 0U);
+  EXPECT_EQ(EngineBit(RoutingEngine::Wayfinder), 1U << 9);
+  EXPECT_EQ(EngineBit(RoutingEngine::QuickOld), 0U);
+  const unsigned selected = kRetiredCowboyEngineBit |
+      EngineBit(RoutingEngine::Original) | EngineBit(RoutingEngine::Wayfinder);
+  for (auto mode : {RoutingEngine::Auto, RoutingEngine::All}) {
+    std::vector<SequenceEngine> calls;
+    const auto result = native::RunRoutingEngineSequence(mode, {}, [&](auto engine) {
+      calls.push_back(engine);
+      return engine == SequenceEngine::Wayfinder ? Success(100) : Failure();
+    }, {}, selected);
+    const auto expected = mode == RoutingEngine::Auto
+        ? std::vector{SequenceEngine::Wayfinder}
+        : std::vector{SequenceEngine::Wayfinder, SequenceEngine::Original};
+    EXPECT_EQ(calls, expected);
+    EXPECT_EQ(result.engineIdentity, "wayfinder");
+  }
+}
+
+TEST(RoutingEngineSequence, CowboyOnlyMembershipUsesCurrentDefaults) {
   std::vector<SequenceEngine> calls;
-  const auto result = native::RunRoutingEngineSequence(RoutingEngine::Auto, {},
+  const auto result = native::RunRoutingEngineSequence(RoutingEngine::All, {},
       [&](auto engine) {
         calls.push_back(engine);
-        return engine == SequenceEngine::Cowboy ? Success(100) : Failure();
+        return Success(100);
       },
-      {}, selected);
+      {}, weather_routing::kRetiredCowboyEngineBit);
   EXPECT_TRUE(native::AcceptedRoute(result));
-  EXPECT_EQ(result.engineIdentity, "cowboy");
-  EXPECT_EQ(calls, (std::vector{SequenceEngine::Original, SequenceEngine::Main, SequenceEngine::Cowboy}));
-  EXPECT_EQ(result.engineAttempts.size(), 3U);
+  EXPECT_TRUE(std::ranges::equal(calls, native::kMethodOrder));
+  EXPECT_EQ(result.engineAttempts.size(), native::kMethodOrder.size());
 }
 
 TEST(RoutingEngineSequence, AutoStopsAtQuickSuccess) {
@@ -102,7 +449,9 @@ TEST(RoutingEngineSequence, AutoCanCompleteBeforeRunningTheLaterMethods) {
   std::vector<SequenceEngine> calls;
   auto result=native::RunRoutingEngineSequence(RoutingEngine::Auto,{},
       [&](auto engine) { calls.push_back(engine);return Failure(); },{},
-      weather_routing::kSelectableEnginesMask,
+      weather_routing::EngineBit(RoutingEngine::Original) |
+          weather_routing::EngineBit(RoutingEngine::Quick2) |
+          weather_routing::EngineBit(RoutingEngine::Quick),
       []() -> std::optional<wr::RoutingResult> { return Success(200); });
   EXPECT_TRUE(native::AcceptedRoute(result));
   EXPECT_EQ(result.engineIdentity,"quick3");
@@ -113,7 +462,9 @@ TEST(RoutingEngineSequence, AutoCanCompleteBeforeRunningTheLaterMethods) {
 TEST(RoutingEngineSequence, CancellationAfterCompletionDiscardsRouteAndKeepsAttemptHistory) {
   wr::CancellationToken cancel;
   auto result=native::RunRoutingEngineSequence(RoutingEngine::Auto,cancel,
-      [](auto){return Failure();},{},weather_routing::kSelectableEnginesMask,
+      [](auto) { return Failure(); }, {},
+      weather_routing::EngineBit(RoutingEngine::Original) |
+          weather_routing::EngineBit(RoutingEngine::Quick2),
       [&]() -> std::optional<wr::RoutingResult>{cancel.cancel();return Success(100);});
   EXPECT_EQ(result.status,wr::RoutingStatus::Cancelled);
   EXPECT_TRUE(result.legs.empty());
@@ -211,11 +562,13 @@ TEST(RoutingEngineSequence, AllCanSelectAtlasForQualityAndRejectItsInvalidRoute)
     const auto result = native::RunRoutingEngineSequence(
         RoutingEngine::All, {}, [&](auto engine) {
           calls.push_back(engine);
-          return Success(engine == SequenceEngine::Atlas ? 90 : 100,
-                         engine != SequenceEngine::Atlas || validated);
+          auto route = Success(engine == SequenceEngine::Atlas ? 90 : 100,
+                               engine != SequenceEngine::Atlas || validated);
+          if (engine == SequenceEngine::Combination) route.engineIdentity = "original";
+          return route;
         }, {}, weather_routing::kSelectableEnginesMask);
     EXPECT_TRUE(std::ranges::equal(calls, native::kMethodOrder));
-    EXPECT_EQ(calls.back(), SequenceEngine::Cowboy);
+    EXPECT_EQ(calls.back(), SequenceEngine::Main);
     EXPECT_EQ(result.engineIdentity, validated ? "atlas" : "original");
   }
 }
@@ -230,17 +583,16 @@ TEST(RoutingEngineSequence, RejectedAtlasInAutoFallsBackToProfessional) {
   EXPECT_EQ(calls, (std::vector{SequenceEngine::Atlas, SequenceEngine::Main}));
   EXPECT_EQ(result.engineIdentity, "main");
 }
-TEST(RoutingEngineSequence, AutoStopsAtWayfinderAfterEarlierEnginesFail) {
+TEST(RoutingEngineSequence, AutoStopsAtWayfinderWhenCombinationFails) {
   std::vector<SequenceEngine> calls;
   const auto result = native::RunRoutingEngineSequence(
       RoutingEngine::Auto, {}, [&](auto engine) {
         calls.push_back(engine);
-        if (engine == SequenceEngine::Original || engine == SequenceEngine::Quick2)
+        if (engine == SequenceEngine::Combination)
           return Failure(wr::RoutingStatus::SearchIncomplete);
         return Success(100);
       }, {}, weather_routing::kSelectableEnginesMask);
-  EXPECT_EQ(calls, (std::vector{SequenceEngine::Original,
-      SequenceEngine::Quick2, SequenceEngine::Wayfinder}));
+  EXPECT_EQ(calls, (std::vector{SequenceEngine::Combination, SequenceEngine::Wayfinder}));
   EXPECT_EQ(result.engineIdentity, "wayfinder");
 }
 TEST(RoutingEngineSequence, AutoFallsBackOnMissingWavesAndStopsAtStandard) {
@@ -577,7 +929,9 @@ TEST(RoutingMethodExecution, ParallelAllPreservesStableComparisonAndBudgets) {
   auto quickReady = quickStarted.get_future();
   auto quick2Ready = quick2Started.get_future();
   std::array<std::atomic<unsigned>, weather_routing::kSequenceEngines.size()> calls{};
-  const unsigned selected = weather_routing::kSelectableEnginesMask;
+  const unsigned selected = weather_routing::EngineBit(RoutingEngine::Original) |
+      weather_routing::EngineBit(RoutingEngine::Quick2) |
+      weather_routing::EngineBit(RoutingEngine::Quick);
   native::ParallelAllMethods batch(selected, 6, [&](auto engine, const auto&, const auto&) {
     ++calls[static_cast<unsigned>(engine)];
     if (engine == SequenceEngine::Original) {
@@ -593,8 +947,11 @@ TEST(RoutingMethodExecution, ParallelAllPreservesStableComparisonAndBudgets) {
   const auto result = native::RunRoutingEngineSequence(
       RoutingEngine::All, {}, [&](auto engine) { return batch.Take(engine); }, {}, selected);
   EXPECT_EQ(result.engineIdentity, "original");
-  EXPECT_EQ(result.engineAttempts.size(), native::kMethodOrder.size());
-  for (const auto& count : calls) EXPECT_EQ(count.load(), 1u);
+  EXPECT_EQ(result.engineAttempts.size(), std::popcount(selected));
+  for (auto engine : native::kMethodOrder) {
+    const bool enabled = selected & weather_routing::EngineBit(native::SequenceRoutingEngine(engine));
+    EXPECT_EQ(calls[static_cast<unsigned>(engine)].load(), enabled ? 1u : 0u);
+  }
 }
 
 TEST(RoutingMethodExecution, StaggeredAutoPublishesThenRetainsImprovement) {
@@ -742,10 +1099,10 @@ TEST(RoutingMethodExecution, DisplayAndParallelOrdersMatchSerialMembership) {
   for (std::size_t i=0;i<native::kMethodOrder.size();++i)
     EXPECT_EQ(native::SequenceRoutingEngine(native::kMethodOrder[i]),weather_routing::kRoutingEngineOrder[i]);
   EXPECT_EQ(native::kMethodOrder, (std::array{
-      SequenceEngine::Original, SequenceEngine::Quick2, SequenceEngine::Wayfinder,
+      SequenceEngine::Combination, SequenceEngine::Wayfinder, SequenceEngine::Original,
+      SequenceEngine::Quick2,
       SequenceEngine::Corridor, SequenceEngine::Meridian, SequenceEngine::Atlas,
-      SequenceEngine::Quick, SequenceEngine::Alternative, SequenceEngine::Main,
-      SequenceEngine::Cowboy}));
+      SequenceEngine::Quick, SequenceEngine::Alternative, SequenceEngine::Main}));
 }
 
 TEST(RoutingEngineSequence, CorridorPrecedesStandardAndCanWinAutoOrAll) {

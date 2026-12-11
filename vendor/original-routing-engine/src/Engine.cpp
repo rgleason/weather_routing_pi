@@ -16,9 +16,11 @@ namespace original_routing::detail {
 void Arena::checkpoint() {
   if (++operations > options.maximumGeometryOperations)
     throw Stop{wr::RoutingStatus::ResourceLimitReached, "geometry work limit"};
+  if (childStop && operations >= childOperationsEnd)
+    childStop->store(true, std::memory_order_relaxed);
   if (request.cancellation.cancelled())
     throw Stop{wr::RoutingStatus::Cancelled, "cancelled"};
-  if ((operations == 1 || !(operations & 63)) &&
+  if (!options.workBoundSearch && (operations == 1 || !(operations & 63)) &&
       std::chrono::steady_clock::now() >= deadline)
     throw Stop{wr::RoutingStatus::ResourceLimitReached, "wall-clock limit"};
 }
@@ -935,8 +937,9 @@ public:
       bridge.preview = {};
       bridge.partials.reset();
       bridge.options.allowWaiting = false;
-      bridge.cancellation = request.cancellation.bounded(
-          std::chrono::steady_clock::now() + std::chrono::seconds{3}, {});
+      if (!options.workBoundSearch)
+        bridge.cancellation = request.cancellation.bounded(
+            std::chrono::steady_clock::now() + std::chrono::seconds{3}, {});
     }
     bridge.options.timeStep =
         std::min(bridge.options.timeStep, wr::Duration{recovery ? 900 : 3600});
@@ -984,7 +987,31 @@ public:
         return rememberFailure();
       *bridge.vessel.propulsion.maximumFuelLitres -= s.fuel;
     }
-    const auto local = wr::RoutingEngine{}.route(bridge, environment);
+    const auto started = std::chrono::steady_clock::now();
+    const auto operationsBefore = arena.operations;
+    auto local = [&] {
+      if (!recovery || !options.prefixBridgeOperations)
+        return wr::RoutingEngine{}.route(bridge, environment);
+      auto childStop = std::make_shared<std::atomic_bool>(false);
+      bridge.cancellation = bridge.cancellation.bounded(
+          std::chrono::steady_clock::time_point::max(), childStop);
+      struct ClearChildStop {
+        Arena& arena;
+        ~ClearChildStop() { arena.childStop = nullptr; }
+      } clear{arena};
+      arena.childOperationsEnd = operationsBefore + options.prefixBridgeOperations;
+      arena.childStop = childStop.get();
+      auto route = wr::RoutingEngine{}.route(bridge, environment);
+      if (childStop->load(std::memory_order_relaxed))
+        route.diagnostics.stageStopReasons.emplace_back("Quick prefix bridge exhausted its operation allowance");
+      return route;
+    }();
+    if (options.phaseObserver) {
+      local.diagnostics.stageStopReasons.push_back(
+          "Quick prefix bridge counted operations: " + std::to_string(arena.operations - operationsBefore));
+      options.phaseObserver(recovery ? "prefix-bridge" : "interim-bridge", local,
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+    }
     if (recovery) {
       result.diagnostics.generatedStates += std::min(
           local.diagnostics.generatedStates, bridge.limits.maximumGeneratedStates);
@@ -2152,7 +2179,11 @@ wr::RoutingResult Engine::refineDeparture(const wr::RoutingRequest& request,
     auto bounded = options;
     bounded.maximumRuntime = std::min(bounded.maximumRuntime,
                                       std::chrono::milliseconds{210000});
+    const auto started = std::chrono::steady_clock::now();
     auto retry = runSearch(trial, environment, bounded, true);
+    if (options.phaseObserver)
+      options.phaseObserver("diverse-departure", retry,
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
     const bool complete = retry.status == wr::RoutingStatus::Complete &&
                           retry.validation.passed && !retry.legs.empty();
     if (complete) {
@@ -2187,11 +2218,19 @@ wr::RoutingResult Engine::route(const wr::RoutingRequest& request,
     auto incumbent = route(request, environment, original);
     return refineDeparture(request, environment, options, std::move(incumbent));
   }
-  if (!options.optimizeTacking) return runSearch(request, environment, options);
+  const auto run = [&](const wr::RoutingRequest& input, const Options& controls, const char* phase) {
+    const auto started = std::chrono::steady_clock::now();
+    auto route = runSearch(input, environment, controls);
+    if (options.phaseObserver)
+      options.phaseObserver(phase, route,
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+    return route;
+  };
+  if (!options.optimizeTacking) return run(request, options, "ordinary");
 
   auto ordinary = options;
   ordinary.optimizeTacking = false;
-  auto incumbent = runSearch(request, environment, ordinary);
+  auto incumbent = run(request, ordinary, "ordinary");
   const auto used = incumbent.diagnostics.generatedStates;
   if (request.cancellation.cancelled() ||
       incumbent.status == wr::RoutingStatus::InvalidStart ||
@@ -2206,9 +2245,10 @@ wr::RoutingResult Engine::route(const wr::RoutingRequest& request,
   trial.limits.maximumGeneratedStates -= used;
   trial.partials.reset();
   trial.preview = {};
-  trial.cancellation = request.cancellation.bounded(
-      std::chrono::steady_clock::now() + std::chrono::seconds{45}, {});
-  auto optimized = runSearch(trial, environment, options);
+  if (!options.workBoundSearch)
+    trial.cancellation = request.cancellation.bounded(
+        std::chrono::steady_clock::now() + std::chrono::seconds{45}, {});
+  auto optimized = run(trial, options, "optimized-tacking");
   if (request.cancellation.cancelled()) {
     wr::RoutingResult cancelled;
     cancelled.status = wr::RoutingStatus::Cancelled;

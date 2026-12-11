@@ -88,15 +88,15 @@ else()
 endif()
 set(PACKAGE_CONTACT "Sean d'Epagnier; Weather Routing Plugin Team")
 set(SHORT_DESCRIPTION
-    "Ten routing methods, including Wayfinder and opt-in Cowboy.")
+    "Ten routing methods, including Combination and Wayfinder.")
 # OpenCPN wraps this text when displaying the Plugin Manager.
 # Put release history in docs/release-notes.md.
 set(LONG_DESCRIPTION
     "Plan sailing passages in OpenCPN using boat polars, GRIB forecasts and optional climatology. Compare routes across ten routing methods, optimise departure times, and review wind, current and wave exposure. Includes shoreline avoidance and optional chart-backed safety checks on compatible OpenCPN hosts.")
 
 set(VERSION_MAJOR "1")
-set(VERSION_MINOR "50")
-set(VERSION_PATCH "9")
+set(VERSION_MINOR "51")
+set(VERSION_PATCH "0")
 set(VERSION_TWEAK "0")
 # Keep all five approved source archives for verification and regression tests.
 # Packages ship only Crude, Low and Intermediate; High and Full are optional
@@ -118,7 +118,7 @@ foreach(_archive IN LISTS _shoreline_archives)
   endif()
 endforeach()
 unset(_shoreline_archives)
-set(VERSION_DATE "10/12/2026") # DD/MM/YYYY format
+set(VERSION_DATE "11/12/2026") # DD/MM/YYYY format
 set(OCPN_MIN_VERSION "ov511")
 
 set(OCPN_API_VERSION_MAJOR "1")
@@ -339,22 +339,8 @@ SET(SRCS
             vendor/atlas-routing-engine/src/Engine.cpp
             vendor/original-routing-engine/src/Engine.cpp
             vendor/original-routing-engine/src/Contour.cpp
-            # Pinned Cowboy 1.15.45.9 proposer, revision 64ca7af0655c32ed4005973cee9ae7993c220efd.
-            vendor/cowboy/src/RouteMap.cpp
-            vendor/cowboy/src/IsoRoute.cpp
-            vendor/cowboy/src/Position.cpp
-            vendor/cowboy/src/RoutePoint.cpp
-            vendor/cowboy/src/ConstraintChecker.cpp
-            vendor/cowboy/src/WeatherDataProvider.cpp
-            vendor/cowboy/src/Boat.cpp
-            vendor/cowboy/src/Polar.cpp
-            vendor/cowboy/src/PolygonRegion.cpp
-            vendor/cowboy/src/Utilities.cpp
-            vendor/cowboy/src/GribRecord.cpp
-            vendor/cowboy/src/SunCalculator.cpp
             vendor/weather-routing-engine/src/Validator.cpp
             vendor/weather-routing-engine/src/Ensemble.cpp
-            src/engine/native/Cowboy.cpp
             src/engine/native/OpenCpnAdapter.cpp
 )
 

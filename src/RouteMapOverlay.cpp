@@ -229,12 +229,8 @@ bool RouteMapOverlay::Start(wxString& error) {
     return false;
   }
   const bool native = ModernNativeRouteEnabled(configuration);
-  const auto& engineSettings = configuration.EngineSettings;
-  const bool cowboySelected = engineSettings.engine == weather_routing::RoutingEngine::Cowboy ||
-      (weather_routing::IsCombinedEngine(engineSettings.engine) &&
-       (engineSettings.SelectedEngines() & weather_routing::EngineBit(weather_routing::RoutingEngine::Cowboy)));
-  if (!native && cowboySelected) {
-    error = _("Cowboy requires native routing. Select Most Likely or Average climatology, or use GRIB wind.");
+  if (!native && configuration.EngineSettings.UsesCombination()) {
+    error = _("Combination needs native routing. Select Most Likely or Average climatology, or use GRIB wind.");
     return false;
   }
   if (!native && !cumulativeRoute) {
@@ -646,7 +642,8 @@ weather_routing::RetainedRouteCandidate RouteMapOverlay::PublishCandidate(
   for (const auto& existing : m_LiveCandidates) {
     const auto& a = *existing.result;
     const auto& b = *candidate.result;
-    if (a.engineIdentity == b.engineIdentity && a.legs.size() == b.legs.size() &&
+    if (a.engineIdentity == b.engineIdentity &&
+        a.portfolioEngineIdentity == b.portfolioEngineIdentity && a.legs.size() == b.legs.size() &&
         std::equal(a.legs.begin(), a.legs.end(), b.legs.begin(),
             [](const auto& first, const auto& second) {
               return first.start == second.start && first.end == second.end &&
@@ -883,6 +880,7 @@ void RouteMapOverlay::InstallModernNativeResult(
         ? GetConfiguration().EngineSettings.EngineId() : result.engineIdentity;
     for (const auto& candidate : m_RetainedCandidates)
       if (candidate.result->engineIdentity == engine &&
+          candidate.result->portfolioEngineIdentity == result.portfolioEngineIdentity &&
           candidate.result->legs.front().startTime == result.legs.front().startTime &&
           candidate.result->legs.back().endTime == result.legs.back().endTime &&
           candidate.result->legs.size() == result.legs.size() &&
@@ -1085,6 +1083,26 @@ RouteMapOverlay::RetainedCandidates() {
   return candidates;
 }
 
+bool RouteMapOverlay::InstallRetainedCandidate(
+    const weather_routing::RetainedRouteCandidate& candidate) {
+  if (Running() || !candidate.result || !candidate.result->validation.passed ||
+      candidate.result->legs.empty())
+    return false;
+  auto configuration = GetConfiguration();
+  configuration.StartTime = wxDateTime(static_cast<time_t>(
+      candidate.result->legs.front().startTime.time_since_epoch().count()));
+  configuration.shoreline_dataset = candidate.configuration.shoreline_dataset;
+  configuration.shoreline_description = candidate.configuration.shoreline_description;
+  configuration.routing_generated_states = candidate.result->diagnostics.generatedStates;
+  configuration.routing_retained_states = candidate.result->diagnostics.retainedStates;
+  SetConfigurationPreserveResult(configuration);
+  CaptureSearchSettings(candidate.configuration, true,
+      configuration.EngineSettings.EngineId(), candidate.result->engineIdentity,
+      candidate.result->portfolioEngineIdentity);
+  InstallModernNativeResult(*candidate.result);
+  return true;
+}
+
 bool RouteMapOverlay::SelectRetainedCandidate(const std::string& id) {
   if (Running()) {
     if (CancellationFlag()->load()) return false;
@@ -1099,18 +1117,7 @@ bool RouteMapOverlay::SelectRetainedCandidate(const std::string& id) {
       !GetDiagnosticError().empty()) return false;
   const auto candidates = RetainedCandidates();
   for (const auto& candidate : candidates) {
-    if (candidate.id != id || !candidate.result->validation.passed) continue;
-    auto configuration = GetConfiguration();
-    configuration.StartTime = wxDateTime(static_cast<time_t>(
-        candidate.result->legs.front().startTime.time_since_epoch().count()));
-    configuration.shoreline_dataset = candidate.configuration.shoreline_dataset;
-    configuration.shoreline_description = candidate.configuration.shoreline_description;
-    configuration.routing_generated_states = candidate.result->diagnostics.generatedStates;
-    configuration.routing_retained_states = candidate.result->diagnostics.retainedStates;
-    SetConfigurationPreserveResult(configuration);
-    CaptureSearchSettings(candidate.configuration, true,
-        configuration.EngineSettings.EngineId(), candidate.result->engineIdentity);
-    InstallModernNativeResult(*candidate.result);
+    if (candidate.id != id || !InstallRetainedCandidate(candidate)) continue;
     wxLogMessage("WR_COMFORT_SELECTED id=%s engine=%s passage_s=%lld search_restarted=0",
         wxString::FromUTF8(id.c_str()), wxString::FromUTF8(candidate.result->engineIdentity.c_str()),
         static_cast<long long>(candidate.result->metrics.elapsed.count()));

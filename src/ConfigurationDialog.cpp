@@ -1304,13 +1304,16 @@ void ConfigurationDialog::SetConfigurations(
       firstEngine == weather_routing::RoutingEngine::Auto ? 0 :
       firstEngine == weather_routing::RoutingEngine::All ? 1 : wxNOT_FOUND);
   for (unsigned i = 0; i < m_cbAutoEngines.size(); ++i) {
+    const auto bit = weather_routing::EngineBit(weather_routing::kSequenceEngines[i]);
     for (bool all : {false, true}) {
       auto* check = all ? m_cbAllEngines[i] : m_cbAutoEngines[i];
       const auto mask = all ? it->EngineSettings.allEngines : it->EngineSettings.autoEngines;
-      const bool value = (mask & (1U << i)) != 0;
+      const bool value = (weather_routing::MigrateRetiredEngineMask(mask) & bit) != 0;
       bool same = true;
-      for (const auto& config : configurations)
-        same &= (((all ? config.EngineSettings.allEngines : config.EngineSettings.autoEngines) & (1U << i)) != 0) == value;
+      for (const auto& config : configurations) {
+        const auto otherMask = all ? config.EngineSettings.allEngines : config.EngineSettings.autoEngines;
+        same &= ((weather_routing::MigrateRetiredEngineMask(otherMask) & bit) != 0) == value;
+      }
       check->Set3StateValue(same ? (value ? wxCHK_CHECKED : wxCHK_UNCHECKED) : wxCHK_UNDETERMINED);
     }
   }
@@ -1657,17 +1660,20 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
     if (control == m_sComfortMaximumSeconds)
       config.ComfortMaximumSeconds = std::clamp(m_sComfortMaximumSeconds->GetValue(), 0, 3600);
     for (unsigned i = 0; i < m_cbAutoEngines.size(); ++i) {
+      const auto bit = weather_routing::EngineBit(weather_routing::kSequenceEngines[i]);
       for (bool all : {false, true}) {
         auto* check = all ? m_cbAllEngines[i] : m_cbAutoEngines[i];
         if (control != check || check->Get3StateValue() == wxCHK_UNDETERMINED) continue;
         auto& mask = all ? config.EngineSettings.allEngines : config.EngineSettings.autoEngines;
-        if (check->IsChecked()) mask |= 1U << i;
-        else mask &= ~(1U << i);
+        mask = weather_routing::MigrateRetiredEngineMask(mask);
+        if (check->IsChecked()) mask |= bit;
+        else mask &= ~bit;
       }
     }
     if (control == m_cBasicRoutingMode) {
-      if (m_cBasicRoutingMode->GetSelection() == wxNOT_FOUND) continue;
-      config.EngineSettings.SetEngineId(m_cBasicRoutingMode->GetSelection() == 0 ? "auto" : "all");
+      const auto choice = m_cBasicRoutingMode->GetSelection();
+      if (choice == wxNOT_FOUND) continue;
+      config.EngineSettings.SetEngineId(choice == 0 ? "auto" : "all");
     }
     if (control == m_cRoutingEngine) {
       if (m_cRoutingEngine->GetSelection() == wxNOT_FOUND) continue;
@@ -1754,7 +1760,8 @@ void ConfigurationDialog::OnAdaptiveSettings(wxCommandEvent&) {
 void ConfigurationDialog::UpdateEngineControls() {
   const auto engine = weather_routing::EngineFamily(
       weather_routing::EngineFromSelection(m_cRoutingEngine->GetSelection()));
-  const bool combined = weather_routing::IsCombinedEngine(engine);
+  const bool combined = weather_routing::IsCombinedEngine(engine) &&
+                        engine != weather_routing::RoutingEngine::Combination;
   const int climatology = m_cClimatologyType->GetSelection();
   [[maybe_unused]] const bool warningChanged = m_tCumulativeClimatologyWarning->Show(
       climatology == RouteMapConfiguration::CUMULATIVE_MAP ||
@@ -1767,7 +1774,6 @@ void ConfigurationDialog::UpdateEngineControls() {
   const bool atlas = engine == weather_routing::RoutingEngine::Atlas;
   const bool meridian = engine == weather_routing::RoutingEngine::Meridian;
   const bool corridor = engine == weather_routing::RoutingEngine::Corridor;
-  const bool cowboy = engine == weather_routing::RoutingEngine::Cowboy;
   const bool wayfinder = engine == weather_routing::RoutingEngine::Wayfinder;
   const bool fixedSearchPolicy = meridian || corridor || wayfinder;
   bool nativeSettings = true;
@@ -1781,7 +1787,7 @@ void ConfigurationDialog::UpdateEngineControls() {
       m_cbAutomaticAdaptiveSettings->Get3StateValue() == wxCHK_CHECKED;
   m_pMainEngine->Show(engine == weather_routing::RoutingEngine::Main || combined ||
       engine == weather_routing::RoutingEngine::Quick2 || engine == weather_routing::RoutingEngine::Alternative ||
-      engine == weather_routing::RoutingEngine::Atlas || fixedSearchPolicy || cowboy);
+      engine == weather_routing::RoutingEngine::Atlas || fixedSearchPolicy);
   m_pQuickEngine->Show(engine == weather_routing::RoutingEngine::Original ||
                        engine == weather_routing::RoutingEngine::Quick ||
                        engine == weather_routing::RoutingEngine::Main);
@@ -1796,8 +1802,8 @@ void ConfigurationDialog::UpdateEngineControls() {
       ? _("Standard's nominal offshore step. Routes under 120 NM are capped at one hour; departure and destination search use smaller steps.")
       : _("Quick uses the configured nominal time step and reduces it near departure and destination. Larger steps must be selected explicitly."));
   m_bResetAdvanced->Enable(engine != weather_routing::RoutingEngine::Unsupported);
-  m_cEnginePreset->Enable(engine != weather_routing::RoutingEngine::Unsupported && !atlas && !fixedSearchPolicy && !cowboy);
-  if (atlas || fixedSearchPolicy || cowboy) m_bResetAdvanced->Enable(false);
+  m_cEnginePreset->Enable(engine != weather_routing::RoutingEngine::Unsupported && !atlas && !fixedSearchPolicy);
+  if (atlas || fixedSearchPolicy) m_bResetAdvanced->Enable(false);
   bool running = false;
   for (auto* route : m_WeatherRouting.CurrentRouteMaps(false)) running |= route->Running();
   m_cRoutingEngine->Enable(!running);
@@ -1851,7 +1857,7 @@ void ConfigurationDialog::UpdateEngineControls() {
   const bool managedStep = automatic && nativeSettings && (combined ||
       engine == weather_routing::RoutingEngine::Original ||
       engine == weather_routing::RoutingEngine::Quick2);
-  m_cbAutomaticAdaptiveSettings->Enable(!running && nativeSettings && !fixedSearchPolicy && !cowboy);
+  m_cbAutomaticAdaptiveSettings->Enable(!running && nativeSettings && !fixedSearchPolicy);
   m_cbLimitPassageDuration->Enable(!running);
   m_cbAllowSpatialWindFallback->Enable(!running);
   m_sPassageDurationDays->Enable(!running &&
@@ -1859,12 +1865,13 @@ void ConfigurationDialog::UpdateEngineControls() {
   m_sTimeStepHours->Enable(!running && !atlas && !managedStep);
   m_sTimeStepMinutes->Enable(!running && !atlas && !managedStep);
   m_sMaxSearchAngle->Enable(!running && !atlas && !fixedSearchPolicy);
-  m_cRoutingEffortPercent->Enable(!running && engine != weather_routing::RoutingEngine::Auto &&
+  const bool autoMode = engine == weather_routing::RoutingEngine::Auto;
+  m_cRoutingEffortPercent->Enable(!running && !autoMode &&
                                  engine != weather_routing::RoutingEngine::Quick2 && !atlas && !fixedSearchPolicy);
   m_sByDegrees->Enable(!running && engine != weather_routing::RoutingEngine::Quick2 && !atlas && !fixedSearchPolicy &&
       !managedStep);
-  m_cbUseReverseReachabilityRecovery->Enable(!running && engine != weather_routing::RoutingEngine::Quick2 && !atlas && !fixedSearchPolicy && !cowboy);
-  if (engine == weather_routing::RoutingEngine::Auto)
+  m_cbUseReverseReachabilityRecovery->Enable(!running && engine != weather_routing::RoutingEngine::Quick2 && !atlas && !fixedSearchPolicy);
+  if (autoMode)
     m_cRoutingEffortPercent->SetSelection(RoutingEffortSelection(400));
   m_pQuickEngine->Enable(!running);
   m_sQuickOffshoreStepMinutes->Enable(!running &&
@@ -1876,14 +1883,14 @@ void ConfigurationDialog::UpdateEngineControls() {
       ? _("Auto: finds a validated route using the engines selected in Advanced. Enable alternatives to compare passage time and comfort.")
       : engine == weather_routing::RoutingEngine::All
       ? _("All (slow): compares every engine selected in Advanced and keeps the earliest validated arrival. Enable alternatives to compare passage time and comfort.")
+      : engine == weather_routing::RoutingEngine::Combination
+      ? _("Combination: finds a validated route, then uses a bounded search to improve it.")
       : meridian
       ? _("Meridian: standalone time-dependent best-first search with a full-circle heading fan, finer coastal steps and reserved refinement. Runs after Corridor in Auto and All. Uses the same weather and safety checks.")
       : corridor
-      ? _("Corridor: tries different coastal approaches and can refine an offshore route using the forecast. In Auto and All it runs after Wayfinder when selected.")
+      ? _("Corridor: tries different coastal approaches and can refine an offshore route using the forecast.")
       : wayfinder
       ? _("Wayfinder: searches time layers using connected water and forecast guidance, then validates the complete track.")
-      : cowboy
-      ? _("Cowboy: experimental contour search. Uses the passage motoring settings and independently validates arrival. Requires anchoring to be disabled.")
       : engine == weather_routing::RoutingEngine::Quick2
       ? _("Advanced selection: Quick2 CPU frontier. Bounded search may miss routes or return detours. Auto stops when it supplies the first validated route.")
       : engine == weather_routing::RoutingEngine::Alternative
@@ -1900,7 +1907,8 @@ void ConfigurationDialog::UpdateEngineControls() {
     for (auto* route : m_WeatherRouting.CurrentRouteMaps(false)) {
       unsigned mask = route->GetConfiguration().EngineSettings.SelectedEngines();
       int value = 0;
-      for (unsigned i = 0; i < m_cbAutoEngines.size(); ++i) value += (mask >> i) & 1U;
+      for (auto method : weather_routing::kSequenceEngines)
+        value += (mask & weather_routing::EngineBit(method)) != 0;
       if (count == -1) count = value;
       else if (count != value) { count = -2; break; }
     }
@@ -1942,7 +1950,8 @@ void ConfigurationDialog::RefreshEnginePresetStatus() {
   wxString status;
   const auto engine = weather_routing::EngineFamily(
       weather_routing::EngineFromSelection(m_cRoutingEngine->GetSelection()));
-  const bool combined = weather_routing::IsCombinedEngine(engine);
+  const bool combined = weather_routing::IsCombinedEngine(engine) &&
+                        engine != weather_routing::RoutingEngine::Combination;
   for (auto* route : m_WeatherRouting.CurrentRouteMaps(false)) {
     const auto config = route->GetConfiguration();
     const auto& preset = (engine == weather_routing::RoutingEngine::Original || engine == weather_routing::RoutingEngine::Quick) ? config.EngineSettings.FastSettings().preset
@@ -2039,7 +2048,7 @@ void ConfigurationDialog::OnRestoreRoutingDefaults(wxCommandEvent&) {
           "extra fastest / comfort alternatives off, Optimize Tacking off.\n\n"),
           weather_routing::kDefaultMaxDivertedCourse);
     if (selected != RoutingDefaultsScope::Basic)
-      text += _("Advanced: Automatic adaptive settings on; all engines except Cowboy enabled for Auto and All. "
+      text += _("Advanced: Automatic adaptive settings on. All current engines enabled for Auto and All. "
           "Balanced search (1-hour nominal step, Standard 3-hour offshore step, 10-degree headings, "
           "120-degree Max Search Angle, 100% configured effort, reverse reachability recovery off). "
           "Passage duration limit off (30 days if enabled). "
@@ -2083,12 +2092,13 @@ void ConfigurationDialog::OnRestoreRoutingDefaults(wxCommandEvent&) {
 void ConfigurationDialog::OnResetAdvanced(wxCommandEvent&) {
   const auto engine = weather_routing::EngineFamily(
       weather_routing::EngineFromSelection(m_cRoutingEngine->GetSelection()));
-  const bool combined = weather_routing::IsCombinedEngine(engine);
+  const bool combined = weather_routing::IsCombinedEngine(engine) &&
+                        engine != weather_routing::RoutingEngine::Combination;
   if (m_bBlockUpdate || engine == weather_routing::RoutingEngine::Unsupported ||
       engine == weather_routing::RoutingEngine::Atlas ||
       engine == weather_routing::RoutingEngine::Corridor ||
       engine == weather_routing::RoutingEngine::Wayfinder ||
-      engine == weather_routing::RoutingEngine::Cowboy || m_cEnginePreset->GetSelection() != 0)
+      m_cEnginePreset->GetSelection() != 0)
     return;
   const auto routes = m_WeatherRouting.CurrentRouteMaps(false);
   if (routes.empty() || !m_WeatherRouting.CanEditRouteConfigurations(routes))
@@ -2620,14 +2630,27 @@ bool ConfigurationDialog::RunEngineHostContract() {
   tick(m_cbAutoEngines[2], true);
   tick(m_cbAutoEngines[3], false);
   tick(m_cbAllEngines[3], true);
+  const auto wayfinderIndex = weather_routing::kSequenceEngines.size() - 2;
+  tick(m_cbAutoEngines[wayfinderIndex], true);
+  tick(m_cbAllEngines[wayfinderIndex], false);
+  tick(m_cbAutoEngines.back(), true);
+  tick(m_cbAllEngines.back(), false);
   const auto changed = routes.front()->GetConfiguration();
+  const auto wayfinderBit = weather_routing::EngineBit(weather_routing::RoutingEngine::Wayfinder);
   passed &= (changed.EngineSettings.autoEngines & 6U) == 6U &&
             !(changed.EngineSettings.autoEngines & 8U) &&
-            (changed.EngineSettings.allEngines & 8U);
+            (changed.EngineSettings.allEngines & 8U) &&
+            (changed.EngineSettings.autoEngines & wayfinderBit) &&
+            !(changed.EngineSettings.allEngines & wayfinderBit);
   passed &= changed.StartTime == saved.StartTime && changed.DeltaTime == saved.DeltaTime &&
             changed.SafetyMarginLand == saved.SafetyMarginLand &&
             changed.MinimumDepthMeters == saved.MinimumDepthMeters &&
             changed.ExploreComfortAlternatives == saved.ExploreComfortAlternatives;
+  const auto combinationBit = weather_routing::EngineBit(weather_routing::RoutingEngine::Combination);
+  passed &= changed.EngineSettings.EngineId() == "auto" &&
+            (changed.EngineSettings.SelectedEngines() & combinationBit) &&
+            !(changed.EngineSettings.allEngines & combinationBit) &&
+            m_cbAutomaticAdaptiveSettings->IsEnabled();
   choose(m_cBasicRoutingMode, 1);
   passed &= m_cRoutingEngine->GetSelection() == weather_routing::EngineSelection(weather_routing::RoutingEngine::All);
   choose(m_cRoutingEngine, weather_routing::EngineSelection(weather_routing::RoutingEngine::Quick2));
@@ -2635,7 +2658,9 @@ bool ConfigurationDialog::RunEngineHostContract() {
             m_cBasicRoutingMode->GetSelection() == wxNOT_FOUND;
   SetConfigurations({routes.front()->GetConfiguration()});
   passed &= m_cbAutoEngines[1]->IsChecked() && m_cbAutoEngines[2]->IsChecked() &&
-            !m_cbAutoEngines[3]->IsChecked() && m_cbAllEngines[3]->IsChecked();
+            !m_cbAutoEngines[3]->IsChecked() && m_cbAllEngines[3]->IsChecked() &&
+            m_cbAutoEngines[wayfinderIndex]->IsChecked() && !m_cbAllEngines[wayfinderIndex]->IsChecked() &&
+            m_cbAutoEngines.back()->IsChecked() && !m_cbAllEngines.back()->IsChecked();
   if (auto* config = GetOCPNConfigObject()) {
     passed &= config->ReadLong("/PlugIns/WeatherRouting/LastUsedConfiguration/AutoEngineMask", -1) ==
               changed.EngineSettings.autoEngines;

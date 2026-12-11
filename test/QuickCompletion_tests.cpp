@@ -86,7 +86,9 @@ TEST(QuickCompletion, SequencePreservesRecoveredIdentityAndEarlierAttempts) {
   auto result=weather_routing::native::RunRoutingEngineSequence(
       weather_routing::RoutingEngine::Auto,cancel,[](auto) {
         wr::RoutingResult failed;failed.status=wr::RoutingStatus::SearchIncomplete;return failed;
-      },{},weather_routing::kSelectableEnginesMask,[&]() -> std::optional<wr::RoutingResult> {
+      }, {}, weather_routing::EngineBit(weather_routing::RoutingEngine::Original) |
+             weather_routing::EngineBit(weather_routing::RoutingEngine::Quick2),
+      [&]() -> std::optional<wr::RoutingResult> {
         return weather_routing::CompleteQuickPrefixes(f.request,f.environment,std::span{&pointer,1}).route;
       });
   ASSERT_TRUE(weather_routing::native::AcceptedRoute(result));

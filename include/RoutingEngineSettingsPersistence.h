@@ -15,9 +15,6 @@ template <typename Reader>
 RoutingEngineSettings ReadRoutingEngineSettingsWith(Reader read) {
   RoutingEngineSettings settings;
   wxString value;
-  if (read("RoutingEngine", value)) settings.SetEngineId(value.ToStdString());
-  else if (read("QuickRoute", value) && (value == "1" || value == "true"))
-    settings.engine = RoutingEngine::Quick;
   const auto integer = [&](const char* key, int& destination) {
     long parsed;
     if (read(key, value) && value.ToLong(&parsed))
@@ -57,11 +54,16 @@ RoutingEngineSettings ReadRoutingEngineSettingsWith(Reader read) {
     if (!read(key, value)) return;
     long parsed;
     // Never silently enable unselected engines for corrupt or empty settings.
-    mask = value.ToLong(&parsed) && parsed >= 0 && parsed <= kSelectableEnginesMask
-               ? static_cast<unsigned>(parsed) : 0;
+    constexpr unsigned savedBits = kSelectableEnginesMask | kRetiredCowboyEngineBit;
+    mask = value.ToLong(&parsed) && parsed >= 0 &&
+                   (static_cast<unsigned long>(parsed) & ~static_cast<unsigned long>(savedBits)) == 0
+               ? MigrateRetiredEngineMask(static_cast<unsigned>(parsed)) : 0;
   };
   membership("AutoEngineMask", settings.autoEngines);
   membership("AllEngineMask", settings.allEngines);
+  if (read("RoutingEngine", value)) settings.SetEngineId(value.ToStdString());
+  else if (read("QuickRoute", value) && (value == "1" || value == "true"))
+    settings.engine = RoutingEngine::Quick;
   if (read("OriginalHeadingStepDegrees", value)) {
     double parsed;
     if (value.ToCDouble(&parsed) && std::isfinite(parsed))
@@ -84,8 +86,8 @@ RoutingEngineSettings ReadRoutingEngineSettingsWith(Reader read) {
 template <typename Writer>
 void WriteRoutingEngineSettingsWith(const RoutingEngineSettings& settings, Writer write) {
   write("RoutingEngine", wxString::FromUTF8(settings.EngineId().c_str()));
-  write("AutoEngineMask", wxString::Format("%u", settings.autoEngines));
-  write("AllEngineMask", wxString::Format("%u", settings.allEngines));
+  write("AutoEngineMask", wxString::Format("%u", MigrateRetiredEngineMask(settings.autoEngines)));
+  write("AllEngineMask", wxString::Format("%u", MigrateRetiredEngineMask(settings.allEngines)));
   write("MainSearchPreset", wxString::FromUTF8(settings.mainPreset.id.c_str()));
   write("MainSearchPresetRevision", wxString::Format("%d", settings.mainPreset.revision));
   write("QuickSearchPreset", wxString::FromUTF8(settings.quick.preset.id.c_str()));

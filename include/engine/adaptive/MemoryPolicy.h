@@ -11,8 +11,8 @@ namespace weather_routing::adaptive {
 inline int EstimatedWorkerMiB(const RoutingEngineSettings& settings) {
   int search = 128;
   const auto includes = [&](RoutingEngine e) {
-    return IsCombinedEngine(settings.engine)
-               ? (settings.SelectedEngines() & EngineBit(e)) != 0
+    return IsCombinedEngine(settings.engine) || settings.UsesCombination()
+               ? (settings.PreparedEngines() & EngineBit(e)) != 0
                : EngineFamily(settings.engine) == e;
   };
   if (includes(RoutingEngine::Original))
