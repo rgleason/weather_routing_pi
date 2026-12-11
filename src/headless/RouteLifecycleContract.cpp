@@ -11,7 +11,9 @@
 #include <wx/dataobj.h>
 #include <wx/image.h>
 #include <wx/log.h>
+#include <wx/stopwatch.h>
 #include <wx/utils.h>
+#include <algorithm>
 #include <array>
 
 bool WeatherRouting::RunDepartureChartContract(RouteMapOverlay* route) {
@@ -457,7 +459,6 @@ bool WeatherRouting::RunRouteLifecycleContract(RouteMapOverlay* route) {
   SetRouteVisibility(route, false);
 
   auto otherConfiguration = original;
-  otherConfiguration.EndLon += 0.5;
   wxString pass;
   wxGetEnv("WR_HEADLESS_LIFECYCLE_CONTRACT", &pass);
   otherConfiguration.End = "Lifecycle second route " + pass;
@@ -497,8 +498,143 @@ bool WeatherRouting::RunRouteLifecycleContract(RouteMapOverlay* route) {
             after.DetectLand == original.DetectLand &&
             after.UseGrib == original.UseGrib,
         "route_settings_preserved");
-  DeleteRouteMaps({other});
-  --m_RoutesToRun;
+  if (pass == "1") {
+    if (!AddConfiguration(otherConfiguration)) return false;
+    auto* target = m_WeatherRoutes.back()->routemapoverlay;
+    const auto select = [&](const std::list<RouteMapOverlay*>& selected) {
+      for (long row = 0; row < list->GetItemCount(); ++row) {
+        auto* item = reinterpret_cast<WeatherRoute*>(
+            wxUIntToPtr(list->GetItemData(row)));
+        list->SetItemState(row, std::find(selected.begin(), selected.end(),
+                                         item->routemapoverlay) != selected.end()
+                                   ? wxLIST_STATE_SELECTED : 0,
+                           wxLIST_STATE_SELECTED);
+      }
+      OnWeatherRouteSelected();
+    };
+    Start(target);
+    select({target});
+    wxCommandEvent stop(wxEVT_MENU, m_mStop->GetId());
+    m_mConfiguration->ProcessEvent(stop);
+    check(!RouteMapIsWaitingOrRunning(target) &&
+              RouteMapIsWaitingOrRunning(other),
+          "stop_unschedules_only_selected_route");
+    Start(target);
+    wxListEvent del(wxEVT_LIST_KEY_DOWN, list->GetId());
+    del.m_code = WXK_DELETE;
+    list->GetEventHandler()->ProcessEvent(del);
+    check(!RouteMapIsManaged(target) && RouteMapIsWaitingOrRunning(other),
+          "delete_key_keeps_unselected_route_queued");
+
+#ifndef __OCPN__ANDROID__
+    const auto compute = m_panel->m_bCompute->GetScreenRect();
+    const auto stopButton = m_panel->m_bStopSelected->GetScreenRect();
+    const auto deleteButton = m_panel->m_bDeleteSelected->GetScreenRect();
+    check(compute.GetTop() == stopButton.GetTop() &&
+              stopButton.GetTop() == deleteButton.GetTop() &&
+              compute.GetRight() < stopButton.GetLeft() &&
+              stopButton.GetRight() < deleteButton.GetLeft(),
+          "stop_and_delete_buttons_are_beside_compute");
+    const auto tick = [&] {
+      if (m_tCompute.IsRunning()) m_tCompute.Stop();
+      wxTimerEvent timer(m_tCompute);
+      OnComputationTimer(timer);
+      if (m_tCompute.IsRunning()) m_tCompute.Stop();
+    };
+    const auto untilIdle = [&] {
+      wxStopWatch watch;
+      while ((!m_RunningRouteMaps.empty() || !m_WaitingRouteMaps.empty()) &&
+             watch.Time() < 12000) {
+        tick();
+        wxYield();
+        wxMilliSleep(5);
+      }
+      return m_RunningRouteMaps.empty() && m_WaitingRouteMaps.empty();
+    };
+    const auto add = [&]() -> RouteMapOverlay* {
+      if (!AddConfiguration(otherConfiguration)) return nullptr;
+      return m_WeatherRoutes.back()->routemapoverlay;
+    };
+    const auto click = [](wxButton* button) {
+      wxCommandEvent event(wxEVT_BUTTON, button->GetId());
+      event.SetEventObject(button);
+      button->GetEventHandler()->ProcessEvent(event);
+    };
+    UpdateComputeState();
+    check(untilIdle() && other->ReachedDestination(),
+          "unselected_departure_completes_after_keyboard_delete");
+    auto* unrelated = add();
+    auto* queued = add();
+    if (!unrelated || !queued) return false;
+    Start(unrelated);
+    UpdateComputeState();
+    tick();
+    Start(queued);
+    select({other, queued});
+    check(m_panel->m_bDeleteSelected->IsEnabled() &&
+              RouteMapIsWaitingOrRunning(unrelated),
+          "delete_button_enabled_for_mixed_departures");
+    click(m_panel->m_bDeleteSelected);
+    check(!RouteMapIsManaged(other) && !RouteMapIsManaged(queued) &&
+              RouteMapIsWaitingOrRunning(unrelated) && untilIdle() &&
+              unrelated->ReachedDestination(),
+          "delete_button_removes_only_selected_departures_and_keeps_worker");
+    auto* active = add();
+    if (!active) return false;
+    const auto start = [&] {
+      Start(active);
+      UpdateComputeState();
+      tick();
+    };
+    start();
+    const wxDateTime completedEta = unrelated->EndTime();
+    select({active, unrelated});
+    check(m_panel->m_bStopSelected->IsEnabled(), "stop_button_enabled_for_worker");
+    click(m_panel->m_bStopSelected);
+    check(IsStoppingRoute(active) && RouteMapIsManaged(active) &&
+              untilIdle() && !IsStoppingRoute(active) &&
+              (active->GetDiagnostics().cancelled || active->ReachedDestination()) &&
+              unrelated->ReachedDestination() && unrelated->EndTime() == completedEta,
+          "stop_button_finishes_asynchronously_and_keeps_completed_result");
+    const auto validated = unrelated->RetainedCandidates();
+    check(!validated.empty(), "validated_route_available_for_stop_fixture");
+    if (!validated.empty()) {
+      start();
+      // Use a route which passed the fixture's full validation for these
+      // same inputs. Publish it while the duplicate is still scheduled.
+      const auto& candidate = validated.front();
+      const auto candidateEta = wxDateTime(static_cast<time_t>(
+          candidate.result->legs.back().endTime.time_since_epoch().count()));
+      active->PublishCandidate(candidate);
+      select({active});
+      click(m_panel->m_bStopSelected);
+      check(untilIdle() && active->ReachedDestination() &&
+                active->EndTime() == candidateEta,
+            "stop_keeps_a_validated_result_from_the_active_calculation");
+      check(ClearComputedResults({active}),
+            "clear_retained_result_before_testing_a_new_worker");
+    }
+    start();
+    select({active});
+    click(m_panel->m_bDeleteSelected);
+    check(IsStoppingRoute(active) && RouteMapIsManaged(active) &&
+              untilIdle() && !RouteMapIsManaged(active),
+          "delete_button_waits_for_selected_worker_without_blocking");
+    check(std::any_of(RouteMap::Positions.begin(), RouteMap::Positions.end(),
+                      [&](const auto& position) {
+                        return position.Name == otherConfiguration.End;
+                      }),
+          "deleting_departures_preserves_shared_position");
+    DeleteRouteMaps({unrelated});
+#else
+    DeleteRouteMaps({other});
+    --m_RoutesToRun;
+#endif
+    select({route});
+  } else {
+    DeleteRouteMaps({other});
+    --m_RoutesToRun;
+  }
   if (m_RoutingTablePanel)
     check(m_RoutingTablePanel->GetRouteMap() != route ||
               route->GetPlotData().empty(),

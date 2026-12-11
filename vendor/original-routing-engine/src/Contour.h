@@ -60,6 +60,8 @@ struct Arena {
   Registry<IsoRoute> routes;
   Registry<Trace> traces;
   std::uint64_t operations{};
+  std::uint64_t childOperationsEnd{};
+  std::atomic_bool* childStop{};
   bool cleaning{};
   Arena(const wr::RoutingRequest& r, const Options& o)
       : request(r),

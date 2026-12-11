@@ -1130,11 +1130,13 @@ public:
   }
   void CaptureSearchSettings(const RouteMapConfiguration& configuration, bool native,
                              const std::string& requestedEngine = {},
-                             const std::string& selectedEngine = {}) {
+                             const std::string& selectedEngine = {},
+                             const std::string& portfolioEngine = {}) {
     Lock();
     m_ComputedSearchSettings = weather_routing::RoutingSearchSnapshot::Capture(configuration, native);
     if (!requestedEngine.empty()) m_ComputedSearchSettings.engine = requestedEngine;
     m_ComputedSearchSettings.selectedEngine = selectedEngine;
+    m_ComputedSearchSettings.portfolioEngine = portfolioEngine;
     Unlock();
   }
   void SetConfiguration(const RouteMapConfiguration& o) {

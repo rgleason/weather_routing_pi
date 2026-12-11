@@ -8,6 +8,9 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <fstream>
+#include <span>
+#include <json/json.h>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -34,6 +37,9 @@
 #include "CalculationHelperPolicy.h"
 #include "WeatherDataProvider.h"
 #include "engine/native/ComfortAlternatives.h"
+#include "engine/native/Combination.h"
+#include "engine/native/CombinationCoast.h"
+#include "engine/native/CombinationRefinement.h"
 #include "engine/native/ConstraintTime.h"
 #include "engine/native/CoordinateNormalization.h"
 #include "engine/native/DepartureCoursePreflight.h"
@@ -60,7 +66,6 @@
 #include "engine/native/WeatherCoverage.h"
 #include "engine/native/NearbyWaveHeight.h"
 #include "original_routing/Engine.h"
-#include "engine/native/Cowboy.h"
 #include "supercpn/weather_routing/AlternativeEngine.h"
 #include "supercpn/weather_routing/ArrivalPlanner.h"
 #include "supercpn/weather_routing/Engine.h"
@@ -804,8 +809,7 @@ private:
     bool estimated = false;
     double speed = PolarSpeedForRouting(configuration_.boat.Polars, index,
         twa, tws, &status,
-        configuration_.OptimizeTacking && !configuration_.IsOriginal() &&
-            configuration_.EngineSettings.engine != weather_routing::RoutingEngine::Cowboy,
+        configuration_.OptimizeTacking && !configuration_.IsOriginal(),
         &estimated);
     if (!std::isfinite(speed) || speed <= 0.0) return result;
     if (configuration_.UseMotor && speed < configuration_.MotorSpeedThreshold) {
@@ -1696,7 +1700,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
   if (configuration.DetectLand) {
     if (weather_routing::IsCombinedEngine(configuration.EngineSettings.engine)) {
       for (const auto selected : weather_routing::kRoutingEngineOrder) {
-        if (!(configuration.EngineSettings.SelectedEngines() & weather_routing::EngineBit(selected))) continue;
+        if (selected == weather_routing::RoutingEngine::Combination ||
+            !(configuration.EngineSettings.PreparedEngines() & weather_routing::EngineBit(selected))) continue;
         auto effective = configuration;
         effective.EngineSettings.engine = selected;
         setup.context += "\n" + wxGetTranslation(weather_routing::EngineTitle(selected)) + ": " +
@@ -1746,6 +1751,49 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     overlay.SetFailureReason(error);
     return false;
   }
+  const bool combinationRoute = configuration.EngineSettings.UsesCombination();
+  const bool combinationFirstAuto = combinationRoute &&
+      configuration.EngineSettings.engine == weather_routing::RoutingEngine::Auto;
+  const bool portfolioCombination = combinationRoute &&
+      configuration.EngineSettings.engine != weather_routing::RoutingEngine::Combination;
+  bool runningCombination = false;
+  const bool combinationWorkBoundRecovery = portfolioCombination ||
+      (combinationRoute && wxGetEnv("WR_HEADLESS_ROUTE_TEST", nullptr) &&
+       wxGetEnv("WR_LAB_COMBINATION_WORK_BOUND_RECOVERY", nullptr));
+  const bool combinationQuick2Alternatives = combinationRoute &&
+      wxGetEnv("WR_HEADLESS_ROUTE_TEST", nullptr) &&
+      wxGetEnv("WR_LAB_COMBINATION_QUICK2_ALTERNATIVES", nullptr);
+  const bool quickTrialTrace = wxGetEnv("WR_HEADLESS_ROUTE_TEST", nullptr) &&
+      wxGetEnv("WR_LAB_QUICK_TRACE", nullptr);
+  wxString combinationTrial;
+  if (portfolioCombination && wxGetEnv("WR_HEADLESS_ROUTE_TEST", nullptr))
+    wxGetEnv("WR_LAB_COMBINATION_AUTO_TRIAL", &combinationTrial);
+  const bool coastalComparisonTrial = portfolioCombination &&
+      (combinationTrial.empty() || combinationTrial == "yield-wayfinder-coastal");
+  const auto quickTrialOptions = [&](original_routing::Options& limits) {
+    if (runningCombination && coastalComparisonTrial) limits.prefixBridgeOperations = 500000;
+    if (!quickTrialTrace) return;
+    wxString budget;
+    unsigned long long states{};
+    if (runningCombination && (combinationTrial == "bridge" || combinationTrial == "yield" ||
+         combinationTrial == "yield-wayfinder" || coastalComparisonTrial) &&
+        wxGetEnv("WR_LAB_PREFIX_BRIDGE_OPERATIONS", &budget) &&
+        budget.ToULongLong(&states) && states > 0)
+      limits.prefixBridgeOperations = std::min<std::uint64_t>(states, 2000000);
+    limits.phaseObserver = [](const char* phase, const wr::RoutingResult& r, double seconds) {
+      wxLogMessage("WR_QUICK_LAB_PHASE phase=%s status=%s passage_s=%lld "
+                   "generated=%llu weather=%llu land=%llu wall_s=%.3f message=%s",
+          wxString::FromUTF8(phase), wxString::FromUTF8(wr::toString(r.status).c_str()),
+          static_cast<long long>(r.metrics.elapsed.count()),
+          static_cast<unsigned long long>(r.diagnostics.generatedStates),
+          static_cast<unsigned long long>(r.diagnostics.weatherSamples),
+          static_cast<unsigned long long>(r.diagnostics.landChecks),
+          seconds, wxString::FromUTF8(r.message.c_str()));
+      for (const auto& note : r.diagnostics.stageStopReasons)
+        if (note.starts_with("Quick prefix bridge"))
+          wxLogMessage("WR_QUICK_LAB_PHASE_NOTE %s", wxString::FromUTF8(note.c_str()));
+    };
+  };
   std::uint64_t quickGenerated = 0;
   std::atomic<std::uint64_t> originalGenerated{0};
   std::uint64_t quick2Generated = 0;
@@ -1872,8 +1920,6 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
                          const wr::RoutingEnvironment& solveEnvironment,
                          const RouteMapConfiguration& selectedConfiguration,
                          const wr::RoutingResult* coastalIncumbent = nullptr) {
-    if (selectedConfiguration.EngineSettings.engine == weather_routing::RoutingEngine::Cowboy)
-      return weather_routing::native::RouteCowboy(solveRequest, solveEnvironment, selectedConfiguration);
     if (selectedConfiguration.EngineSettings.engine == weather_routing::RoutingEngine::Wayfinder) {
       auto labeled = solveRequest;
       labeled.progress = [&overlay, generation = overlay.ModernProgressGeneration()](const auto& progress) {
@@ -2253,6 +2299,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       }
       original_routing::Options originalOptions;
       originalOptions.captureVisualization = true;
+      originalOptions.workBoundSearch = runningCombination && combinationWorkBoundRecovery;
       // Match the other engines' bounded harbour access. Search and replay
       // retain full clearance outside the fixed endpoint areas.
       originalOptions.allowCoastalEndpointLeeway = true;
@@ -2369,9 +2416,13 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     }
     adaptive::Options options;
     options.engine = selected;
-    options.objective = configuration.EngineSettings.engine == RoutingEngine::All
+    options.objective = configuration.EngineSettings.engine == RoutingEngine::All && !runningCombination
         ? adaptive::Objective::BestCompleted : adaptive::Objective::FirstAccepted;
     wxString handoffSwitch;
+    options.yieldBeforeOffshoreFine = runningCombination && portfolioCombination &&
+        selected == RoutingEngine::Original &&
+        (coastalComparisonTrial || (quickTrialTrace &&
+         (combinationTrial == "yield" || combinationTrial == "yield-wayfinder")));
     options.handoffAfterRepeatedRepair = selected == RoutingEngine::Original &&
         configuration.EngineSettings.engine == RoutingEngine::Auto &&
         (configuration.EngineSettings.SelectedEngines() &
@@ -2380,6 +2431,10 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         wxGetEnv("WR_QUICK_HANDOFF_PROTOTYPE",&handoffSwitch) && handoffSwitch == "1";
     options.nativeAllowance = selected == RoutingEngine::Quick ? 600000ULL :
         selected == RoutingEngine::Quick2 ? 2000000ULL : solveRequest.limits.maximumGeneratedStates;
+    if (runningCombination) {
+      options.hardWorkCeiling = solveRequest.limits.maximumGeneratedStates;
+      options.nativeAllowance = std::min(options.nativeAllowance, options.hardWorkCeiling);
+    }
     options.standardStep = std::chrono::minutes(selectedConfiguration.EngineSettings.quick.offshoreStepMinutes);
     options.standardHeading = selectedConfiguration.EngineSettings.quick.headingStepDegrees;
     const auto available = weather_routing::AvailablePhysicalMemoryMiB();
@@ -2428,6 +2483,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             limits.optimizeTacking = selectedConfiguration.OptimizeTacking;
             limits.recoverRepeatedPrefix = !legacyQuick;
             limits.rejectLocalCrossings = !legacyQuick;
+            limits.workBoundSearch = runningCombination && combinationWorkBoundRecovery;
+            quickTrialOptions(limits);
             out.route = original_routing::Engine{}.route(bounded, solveEnvironment, limits);
             out.quotaUsed = out.route.diagnostics.generatedStates;
             originalGenerated += *out.quotaUsed;
@@ -2436,6 +2493,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             limits.step = std::clamp(input.options.timeStep, wr::Duration{60}, wr::Duration{21600});
             limits.maximumLayers = 4096;
             limits.maximumProposals = allowance;
+            if (combinationQuick2Alternatives)
+              limits.countLocalCrossings = weather_routing::native::combination::localCrossings;
             if (!schedule.empty()) limits.localStepCap = [&schedule](wr::GeoPoint p) { return schedule.cap(p); };
             auto searched = quick2_adaptive::Engine{}.route(bounded, solveEnvironment, limits);
             out.quotaUsed = searched.frontier.proposals;
@@ -2464,7 +2523,11 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         }, [&](wr::RoutingResult& candidate) {
           return AcceptAdaptiveGeometry(selectedConfiguration, solveRequest, candidate);
         });
-    if (selected == RoutingEngine::Original && !legacyQuick && !arrival &&
+    const bool yielded = options.yieldBeforeOffshoreFine &&
+        planned.stopReason == "Quick yielded its optional finer offshore search";
+    if (yielded)
+      overlay.AppendDiagnosticContext("\nQuick yielded its optional finer offshore search to the next enabled engine");
+    if (selected == RoutingEngine::Original && !legacyQuick && !arrival && !yielded &&
         !weather_routing::native::AcceptedRoute(planned.route) &&
         !solveRequest.cancellation.cancelled() && !planned.attempts.empty()) {
       auto retryRequest = solveRequest;
@@ -2475,6 +2538,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       original_routing::Options recovery;
       recovery.allowCoastalEndpointLeeway = true;
       recovery.optimizeTacking = selectedConfiguration.OptimizeTacking;
+      recovery.workBoundSearch = runningCombination && combinationWorkBoundRecovery;
+      quickTrialOptions(recovery);
       configureQuickRecovery(recovery, retryRequest, solveEnvironment, selectedConfiguration);
       planned.route.diagnostics.generatedStates = std::max<std::uint64_t>(
           planned.route.diagnostics.generatedStates, planned.spent);
@@ -2515,6 +2580,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             id, adaptive::kPolicyRevision, static_cast<long long>(step.count()), heading,
             static_cast<unsigned long>(planned.attempts.size())));
     }
+    if (runningCombination)
+      planned.route.diagnostics.generatedStates = std::max(planned.route.diagnostics.generatedStates, planned.spent);
     weather_routing::UseValidatedSourceReporting(planned.route);
     return std::move(planned.route);
   };
@@ -2536,14 +2603,15 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
   const bool quick3Prototype = configuration.AutomaticAdaptiveSettings &&
       (!wxGetEnv("WR_QUICK3_PROTOTYPE", &completionSwitch) || completionSwitch != "0");
   const bool capturePartials = (configuration.EngineSettings.engine == weather_routing::RoutingEngine::All ||
-      (quick3Prototype && configuration.EngineSettings.engine == weather_routing::RoutingEngine::Auto)) &&
+      (quick3Prototype && (configuration.EngineSettings.engine == weather_routing::RoutingEngine::Auto ||
+                           combinationRoute))) &&
       configuration.TimeMode != RouteMapConfiguration::ROUTE_BY_ARRIVAL_TIME &&
       !configuration.chart_safety_scout_preview;
   // One small payload allowance for the whole All transaction, partitioned
   // between selected engines. Never borrow from a solver's node/work budget.
   const auto partialBytes = static_cast<std::size_t>(std::clamp(
       configuration.EngineSettings.quick.memoryBudgetMiB / 64, 1, 16)) * 1024 * 1024;
-  const auto partialEngineCount = std::max(1, std::popcount(configuration.EngineSettings.SelectedEngines()));
+  const auto partialEngineCount = std::max(1, std::popcount(configuration.EngineSettings.PreparedEngines()));
   auto solveSelected = [&](const wr::RoutingRequest& solveRequest,
                            const wr::RoutingEnvironment& solveEnvironment,
                            const RouteMapConfiguration& settings,
@@ -2571,6 +2639,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       return RefineStandardCoastal(overlay, settings, solveRequest,
                                    solveEnvironment, std::move(regular));
     if (regular.searchVariant == "coastal-professional-incumbent" ||
+        (runningCombination && weather_routing::native::AcceptedRoute(regular)) ||
         !HasCoastalRecovery(selected) || settings.chart_safety_scout_preview ||
         settings.TimeMode == RouteMapConfiguration::ROUTE_BY_ARRIVAL_TIME ||
         !settings.DetectLand || !settings.shoreline_dataset ||
@@ -2583,8 +2652,14 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     const auto coast = std::make_shared<meridian_routing::ShorelineHints>(
         settings.shoreline_dataset);
     auto guidedRequest = solveRequest;
-    guidedRequest.cancellation = solveRequest.cancellation.bounded(
-        std::chrono::steady_clock::now() + std::chrono::seconds{90}, {});
+    if (runningCombination) {
+      auto& allowance = guidedRequest.limits.maximumGeneratedStates;
+      allowance -= std::min(allowance, regular.diagnostics.generatedStates);
+      if (!allowance) return regular;
+    } else {
+      guidedRequest.cancellation = solveRequest.cancellation.bounded(
+          std::chrono::steady_clock::now() + std::chrono::seconds{90}, {});
+    }
     guidedRequest.departureGuide =
         corridor_routing::BuildDepartureGuide(guidedRequest, coast.get());
     if (!guidedRequest.departureGuide &&
@@ -2600,8 +2675,14 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         [&overlay, generation = overlay.ModernProgressGeneration(), title](const auto& progress) {
           overlay.SetModernNativeProgress(progress, generation, title);
         };
-    auto coastal = corridor_routing::CoastalIncumbent(guidedRequest, solveEnvironment, coast);
+    auto coastal = corridor_routing::CoastalIncumbent(
+        guidedRequest, solveEnvironment, coast, runningCombination,
+        runningCombination && combinationWorkBoundRecovery);
     const bool coastalAccepted = AcceptAdaptiveGeometry(settings, guidedRequest, coastal);
+    if (runningCombination)
+      for (const auto& reason : coastal.diagnostics.stageStopReasons)
+        if (reason.starts_with("Corridor wall-clock stop:"))
+          overlay.AppendDiagnosticContext("\n" + wxString::FromUTF8(reason.c_str()));
     auto guided = std::move(coastal);
     if (selected != weather_routing::RoutingEngine::Quick2 &&
         !guidedRequest.cancellation.cancelled()) {
@@ -2639,7 +2720,13 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         wxString::FromUTF8(guided.engineIdentity.c_str()),
         static_cast<unsigned long long>(regular.diagnostics.generatedStates),
         static_cast<unsigned long long>(guided.diagnostics.generatedStates)));
-    if (!improved) return regular;
+    if (!improved) {
+      if (runningCombination)
+        regular.diagnostics.generatedStates += guided.diagnostics.generatedStates;
+      return regular;
+    }
+    if (runningCombination)
+      guided.diagnostics.generatedStates += regular.diagnostics.generatedStates;
     guided.engineIdentity = settings.EngineSettings.EngineId();
     if (guided.searchVariant != "coastal-quick2-incumbent" &&
         guided.searchVariant != "coastal-corridor-incumbent")
@@ -2657,8 +2744,14 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     // snapshot. Independent departure and arrival probes get a fresh family.
     auto methodWeather = SharedWeatherCacheFor(configuration,overlay.AdditionalCalculationHelpersEnabled());
     const auto routeThread = std::this_thread::get_id();
+    std::uint64_t combinationPreviewPhase = 0;
+    using Refinement = combination::Policy::Refinement;
+    auto combinationRefinement = Refinement::Standard;
+    bool hasCombinationArrival = false;
     auto runAttempt = [&](SequenceEngine selectedEngine, const MethodStop& methodStop = {},
-                          const std::function<void()>& onRepair = {}) {
+                          const std::function<void()>& onRepair = {},
+                          std::uint64_t workLimit = 0,
+                          std::span<const wr::RouteLeg> prefix = {}) {
       if (std::this_thread::get_id() != routeThread) {
         ConstraintChecker::ResetSegmentSafetyDiagnostics(useChartSafety, enforceChartSafety);
         ConstraintChecker::SetSegmentSafetyDiagnosticContext(wxString::Format(
@@ -2710,18 +2803,25 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         EnableStepWorkers(overlay, candidateConfiguration, methodStop, candidateEnvironment, candidateWeather->SharedCache());
         auto candidateRequest = BuildRequest(overlay, candidateConfiguration);
         previewPhase = candidateRequest.previewPhase;
+        if (runningCombination) combinationPreviewPhase = previewPhase;
+        if (workLimit) {
+          candidateRequest.limits.maximumGeneratedStates = std::min(
+              candidateRequest.limits.maximumGeneratedStates, workLimit);
+        }
         candidateRequest.departure = solveRequest.departure;
         candidateRequest.passageDurationLimit = solveRequest.passageDurationLimit;
         if (methodStop)
           candidateRequest.cancellation = solveRequest.cancellation.bounded(
               MethodClock::time_point::max(), methodStop);
-        if (capturePartials) {
+        if (capturePartials &&
+            (!runningCombination || (!hasCombinationArrival &&
+             (selectedEngine == SequenceEngine::Original || selectedEngine == SequenceEngine::Quick2)))) {
           try {
           auto archive = std::make_shared<wr::PartialRouteArchive>(candidateRequest.start,
               candidateRequest.destination, candidateRequest.departure,
               candidateRequest.limits.maximumRouteDuration, partialBytes / partialEngineCount,16,
-              configuration.EngineSettings.engine == weather_routing::RoutingEngine::Auto
-                  ? 40.0 : std::numeric_limits<double>::infinity());
+              (configuration.EngineSettings.engine == weather_routing::RoutingEngine::Auto ||
+               runningCombination) ? 40.0 : std::numeric_limits<double>::infinity());
           auto replayRequest = candidateRequest;
           replayRequest.progress = {}; replayRequest.preview = {}; replayRequest.previewWanted = {};
           // Only recovery needs live providers. Failed All partial reporting
@@ -2742,12 +2842,53 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
                 const wr::RoutingProgressUpdate& progress) {
               overlay.SetModernNativeProgress(progress, generation, title);
             };
-        if (alternative)
-          candidateResult = alternativeSearch(candidateRequest, candidateEnvironment,
-                                              candidateConfiguration);
-        else
+        if (runningCombination && workLimit && hasCombinationArrival &&
+            selectedEngine == SequenceEngine::Quick2) {
+          wr::RoutingResult guided;
+          guided.status = wr::RoutingStatus::SearchIncomplete;
+          guided.message = "No connected-water departure guide available";
+          if (candidateConfiguration.DetectLand && candidateConfiguration.shoreline_dataset &&
+              !candidateRequest.cancellation.cancelled()) {
+            const auto coast = std::make_shared<meridian_routing::ShorelineHints>(
+                candidateConfiguration.shoreline_dataset);
+            candidateRequest.departureGuide =
+                corridor_routing::BuildDepartureGuide(candidateRequest, coast.get());
+            if (candidateRequest.departureGuide)
+              guided = corridor_routing::CoastalIncumbent(
+                  candidateRequest, candidateEnvironment, coast, true, true);
+          }
+          candidateResult = std::move(guided);
+        } else if (workLimit && hasCombinationArrival &&
+            combinationRefinement == Refinement::FinerQuick) {
+          candidateResult = combination::RefineQuick(
+              candidateRequest, candidateEnvironment, candidateConfiguration.OptimizeTacking,
+              combinationWorkBoundRecovery);
+        } else if (workLimit && hasCombinationArrival &&
+                   combinationRefinement == Refinement::AlternativeOffshore) {
+          candidateResult = combination::RefineAlternative(candidateRequest, candidateEnvironment);
+        } else if (workLimit && selectedEngine == SequenceEngine::Corridor) {
+          auto options = corridorOptions(candidateConfiguration, false);
+          options.recoverPassage = true;
+          options.workBoundRecovery = true;
+          candidateResult = corridor_routing::search(candidateRequest, candidateEnvironment, options).route;
+        } else if (workLimit && selectedEngine == SequenceEngine::Quick) {
+          wr::QuickRoutingOptions options;
+          options.memoryBudgetMiB = std::min(128, candidateConfiguration.EngineSettings.quick.memoryBudgetMiB);
+          options.headingStepDegrees = 10.;
+          options.offshoreStep = std::chrono::hours{
+              wr::distanceNm(candidateRequest.start, candidateRequest.destination) >= 300. ? 3 : 1};
+          options.maximumGeneratedStates = candidateRequest.limits.maximumGeneratedStates;
+          options.refinementPrefix = prefix;
+          candidateResult = wr::QuickRoutingEngine{}.route(candidateRequest, candidateEnvironment, options).route;
+        } else if (workLimit && selectedEngine != SequenceEngine::Quick2) {
+          candidateResult = solveAdaptive(candidateRequest, candidateEnvironment,
+                                          candidateConfiguration, methodStop, onRepair);
+        } else if (alternative) {
+          candidateResult = alternativeSearch(candidateRequest, candidateEnvironment, candidateConfiguration);
+        } else {
           candidateResult = solveSelected(candidateRequest, candidateEnvironment,
                                           candidateConfiguration, methodStop, onRepair);
+        }
         weather_routing::UseValidatedSourceReporting(candidateResult);
         {
         std::lock_guard<std::mutex> lock(sequenceMetadata);
@@ -2770,7 +2911,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         candidateResult.status = wr::RoutingStatus::InternalError;
         candidateResult.message = exception.what();
       }
-      if (showEngineResults) {
+        if (showEngineResults && !runningCombination) {
         candidateResult.engineIdentity = SequenceEngineId(selectedEngine);
         if (!solveRequest.cancellation.cancelled() && AcceptedRoute(candidateResult))
           overlay.PublishCandidate(
@@ -2791,14 +2932,227 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
           static_cast<long long>(candidateResult.metrics.elapsed.count()));
       return candidateResult;
     };
+    const auto recoverQuick3 = [&]() -> std::optional<wr::RoutingResult> {
+      if (!quick3Prototype) return {};
+      std::vector<PartialContext> recoveryContexts;
+      {
+        std::lock_guard<std::mutex> lock(sequenceMetadata);
+        for (const auto& saved : partialContexts)
+          if (saved.configuration.IsOriginal() ||
+              saved.configuration.EngineSettings.engine == weather_routing::RoutingEngine::Quick2)
+            recoveryContexts.push_back(saved);
+      }
+      std::stable_sort(recoveryContexts.begin(), recoveryContexts.end(),
+          [](const auto& a, const auto& b) {
+            return a.configuration.IsOriginal() && !b.configuration.IsOriginal();
+          });
+      std::vector<const wr::PartialRouteArchive::Entry*> traces;
+      const PartialContext* context = nullptr;
+      for (const auto& saved : recoveryContexts) {
+        context = &saved;
+        for (const auto& entry : saved.archive->entries())
+          if (entry.seed.remainingNm <= 40) traces.push_back(&entry);
+      }
+      if (!context || traces.empty()) return {};
+      recoveryConfiguration = context->configuration;
+      auto options = weather_routing::QuickCompletionOptions{};
+      const auto c = context->configuration;
+      options.deliveredLegAllowed = [c](const wr::RouteLeg& leg) {
+        if (!c.DetectLand) return true;
+        auto segment = c; segment.time = ToWx(leg.startTime);
+        wxString reason;
+        return ConstraintChecker::CheckFinalRouteLandConstraint(segment,
+            leg.start.latitude,leg.start.longitude,leg.end.latitude,leg.end.longitude,
+            wr::initialBearingDegrees(leg.start,leg.end),&reason,
+            leg.coastalDepartureEgress,
+            wr::distanceNm(leg.end,{c.EndLat,c.EndLon}) <= 1e-6);
+      };
+      auto recoveryRequest = context->request;
+      const auto generation = overlay.ModernProgressGeneration();
+      recoveryRequest.progress = [&overlay,generation](const wr::RoutingProgressUpdate& update) {
+        overlay.SetModernNativeProgress(update,generation,_("Quick3 recovery"));
+      };
+      recoveryRequest.progress({wr::RoutingProgressStage::ReverseRecovery,0,
+          static_cast<unsigned>(options.maximumSeeds),0,0,0,traces.front()->seed.remainingNm,100});
+      auto recovered = weather_routing::CompleteQuickPrefixes(
+          recoveryRequest,context->environment,traces,options);
+      if (runningCombination)
+        AcceptAdaptiveGeometry(context->configuration, recoveryRequest, recovered.route);
+      if (showEngineResults && !runningCombination)
+        overlay.RecordEngineOutcome(_("Quick3 recovery"), recovered.route,
+                                    0, progressGeneration);
+      wxLogMessage("WR_QUICK3_SUMMARY traces=%u rejected_prefixes=%u seeds=%u motion_calls=%llu replayed=%u allowance_reached=%d elapsed_ms=%.3f accepted=%d",
+          recovered.tracesExamined,recovered.prefixesRejected,recovered.seedsTried,
+          (unsigned long long)recovered.motionCalls,recovered.candidatesReplayed,
+          recovered.allowanceReached?1:0,recovered.milliseconds,
+          weather_routing::native::AcceptedRoute(recovered.route)?1:0);
+      return std::move(recovered.route);
+    };
+    const auto runCombination = [&]() {
+      combination::Policy policy;
+      std::ofstream trace;
+      if (portfolioCombination) {
+        policy.enabled = weather_routing::kCombinationEngines;
+        policy.remainingEngines = configuration.EngineSettings.SelectedEngines();
+        policy.continueAuto = combinationFirstAuto;
+        policy.allowIndependentFallbacks = combinationFirstAuto;
+        policy.refineDifficultOnly = true;
+        policy.recovery = combination::Policy::Recovery::Coastal;
+        policy.coastalAllowance = combination::Policy::CoastalAllowance::ShareStandard;
+        if (capturePartials) policy.recoverFast = recoverQuick3;
+        if (coastalComparisonTrial) {
+          policy.dedicatedWayfinderHandoff = true;
+          policy.quick2AllowanceAfterQuickExhaustion = 2000000;
+          policy.compareCoastalDeparture =
+              configuration.TimeMode != RouteMapConfiguration::ROUTE_BY_ARRIVAL_TIME;
+          if (policy.compareCoastalDeparture)
+            policy.preferGuidedDeparture = corridor_routing::PreferGuidedDeparture;
+        }
+      }
+      if (wxGetEnv("WR_HEADLESS_ROUTE_TEST", nullptr)) {
+        wxString value;
+        if (wxGetEnv("WR_LAB_COMBINATION_REFINEMENT", &value)) {
+          policy.wayfinderRefinesQuick = value == "wayfinder";
+          policy.retryExhaustedQuick = value == "quick-capacity";
+          if (value == "quick-fine") policy.refinement = Refinement::FinerQuick;
+          if (value == "alternative-offshore") policy.refinement = Refinement::AlternativeOffshore;
+        }
+        if (combinationFirstAuto && wxGetEnv("WR_LAB_COMBINATION_AUTO_TRIAL", &value)) {
+          if (value == "yield-wayfinder") policy.dedicatedWayfinderHandoff = true;
+          if (value == "coast-first") policy.prioritizeCoastalCorridor = true;
+          if (value == "guided" || value == "guided-reserve")
+            policy.preferGuidedDeparture = corridor_routing::PreferGuidedDeparture;
+          if (value == "guided-reserve") policy.useStandardForGuidedDeparture = true;
+          if (value == "standard-refine" || value == "fine" || value == "alternative")
+            policy.refineDifficultOnly = false;
+          if (value == "fine") policy.refinement = Refinement::FinerQuick;
+          if (value == "alternative") policy.refinement = Refinement::AlternativeOffshore;
+        }
+        if (wxGetEnv("WR_LAB_COMBINATION_COASTAL_RECOVERY", &value)) {
+          if (value == "crossings") policy.recovery = combination::Policy::Recovery::Crossings;
+          if (value == "coastal" || value == "shared" || value == "extra" ||
+              value == "reallocated" || value == "expanded")
+            policy.recovery = combination::Policy::Recovery::Coastal;
+          if (value == "shared")
+            policy.coastalAllowance = combination::Policy::CoastalAllowance::ShareStandard;
+          if (value == "extra")
+            policy.coastalAllowance = combination::Policy::CoastalAllowance::AddWork;
+          if (value == "reallocated")
+            policy.coastalAllowance = combination::Policy::CoastalAllowance::ReallocateRecovery;
+          if (value == "expanded")
+            policy.coastalAllowance = combination::Policy::CoastalAllowance::ExpandRecovery;
+        }
+        policy.offshoreWayfinderFirst = wxGetEnv("WR_LAB_COMBINATION_OFFSHORE_FIRST", &value) && value == "1";
+        unsigned long long refinementWork{};
+        if (wxGetEnv("WR_LAB_COMBINATION_REFINEMENT_WORK", &value) &&
+            value.ToULongLong(&refinementWork))
+          policy.refinementWorkOverride = refinementWork;
+        if (wxGetEnv("WR_LAB_COMBINATION_EVENTS", &value))
+          trace.open(value.ToStdString(), std::ios::app);
+      }
+      const auto offshore = [&] {
+        return wr::distanceNm(solveRequest.start, solveRequest.destination) > 450. &&
+            (!solveEnvironment.landAndBoundaries || !solveEnvironment.landAndBoundaries->segmentForbidden(
+              solveRequest.start, solveRequest.destination, solveRequest.constraints.landSafetyMarginNm));
+      };
+      policy.obstructedCoast = [&] {
+        if (!configuration.DetectLand || !configuration.shoreline_dataset) return false;
+        // The host validation provider reports a margin predicate, not
+        // geographic clearance. Use the shoreline snapshot for dispatch.
+        const meridian_routing::ShorelineHints shoreline(configuration.shoreline_dataset);
+        return combination::ObstructedCoast(solveRequest, &shoreline);
+      };
+      struct StopRefinementIndicator {
+        RouteMapOverlay& overlay;
+        bool& active;
+        ~StopRefinementIndicator() {
+          overlay.SetExploringMethods(false);
+          active = false;
+        }
+      } indicator{overlay, runningCombination};
+      runningCombination = true;
+      combinationRefinement = policy.refinement;
+      return combination::Search(solveRequest, policy, offshore,
+          [&](SequenceEngine method, std::uint64_t allowance, std::span<const wr::RouteLeg> prefix) {
+            combinationPreviewPhase = 0;
+            return runAttempt(method, hasCombinationArrival ? overlay.ComfortStopFlag() : MethodStop{},
+                              {}, allowance, prefix);
+          }, [&](SequenceEngine method, const char* stage, const wr::RoutingResult& candidate,
+                 std::uint64_t allowance, std::size_t prefixLegs, unsigned crossings, bool better,
+                 const std::string& auditLine) {
+            const bool recovered = candidate.engineIdentity == "quick3";
+            const auto title = recovered ? _("Quick3 recovery") :
+                wxGetTranslation(wxString::FromUTF8(SequenceEngineTitle(method)));
+            hasCombinationArrival |= better;
+            if (showEngineResults) {
+              overlay.RecordEngineOutcome(title, candidate, combinationPreviewPhase, progressGeneration);
+              if (better) {
+                auto settings = recovered && recoveryConfiguration ? *recoveryConfiguration :
+                    ConfigurationForSequenceEngine(configuration, method);
+                settings.StartTime = ToWx(solveRequest.departure);
+                if (settings.DetectLand) {
+                  const auto resolution = settings.EffectiveShorelineResolution();
+                  settings.shoreline_dataset = configuration.engine_shorelines.at(resolution);
+                  settings.shoreline_description = configuration.engine_shoreline_descriptions.at(resolution);
+                }
+                retainedCandidates.push_back(overlay.PublishCandidate(
+                    weather_routing::RetainRouteCandidate(candidate, settings)));
+                overlay.SetExploringMethods(true);
+              }
+            }
+            overlay.AppendDiagnosticContext(wxString::Format("\nCombination %s (%s): %s. %s",
+                wxString::FromUTF8(stage), title, wxString::FromUTF8(candidate.message.c_str()),
+                wxString::FromUTF8(auditLine.c_str())));
+            if (!trace.is_open() || !trace) return;
+            Json::Value item;
+            item["stage"] = stage;
+            item["method"] = recovered ? "Quick3 recovery" : SequenceEngineTitle(method);
+            item["status"] = wr::toString(candidate.status);
+            item["accepted"] = AcceptedRoute(candidate);
+            item["published"] = better && showEngineResults;
+            item["message"] = candidate.message;
+            item["generated"] = Json::UInt64(candidate.diagnostics.generatedStates);
+            item["work_limit"] = Json::UInt64(allowance);
+            item["prefix_legs"] = Json::UInt64(prefixLegs);
+            item["local_crossings"] = Json::UInt64(crossings);
+            for (const auto& reason : candidate.diagnostics.stageStopReasons) {
+              if (reason.starts_with("Corridor wall-clock stop:"))
+                item["corridor_clock_stops"].append(reason);
+              if (reason.starts_with("Quick2 rejected candidate with "))
+                item["quick2_crossing_rejections"].append(reason);
+            }
+            item["timestamp_unix_s"] = std::chrono::duration<double>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            if (AcceptedRoute(candidate)) {
+              item["passage_s"] = Json::Int64((candidate.legs.back().endTime - solveRequest.departure).count());
+              const auto append = [&](wr::GeoPoint point) {
+                Json::Value row;
+                row.append(point.latitude);
+                row.append(point.longitude);
+                item["track"].append(std::move(row));
+              };
+              append(candidate.legs.front().start);
+              for (const auto& leg : candidate.legs) append(leg.end);
+            }
+            if (std::isfinite(candidate.diagnostics.closestApproachNm))
+              item["closest_nm"] = candidate.diagnostics.closestApproachNm;
+            trace << Json::FastWriter{}.write(item);
+            trace.flush();
+          });
+    };
+    const auto mode = configuration.EngineSettings.engine;
+    if (combinationRoute && mode != RoutingEngine::All &&
+        !configuration.chart_safety_scout_preview)
+      return runCombination();
     // A prewarm scout is only a geometry probe, not the All comparison itself.
     if (configuration.chart_safety_scout_preview) {
       for (const auto engine : kMethodOrder) {
         if (!(configuration.EngineSettings.SelectedEngines() &
               weather_routing::EngineBit(weather_routing::native::SequenceRoutingEngine(engine))))
           continue;
-        auto candidate = runAttempt(engine);
-        candidate.engineIdentity = weather_routing::native::SequenceEngineId(engine);
+        const auto scout = engine == SequenceEngine::Combination ? SequenceEngine::Original : engine;
+        auto candidate = runAttempt(scout);
+        candidate.engineIdentity = weather_routing::native::SequenceEngineId(scout);
         return candidate;
       }
       wr::RoutingResult empty;
@@ -2807,12 +3161,11 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       return empty;
     }
     const unsigned selectedMethods = configuration.EngineSettings.SelectedEngines();
-    const auto mode = configuration.EngineSettings.engine;
     const unsigned methodLimit = configuration.TimeMode == RouteMapConfiguration::ROUTE_BY_DEPARTURE_TIME
         ? overlay.ParallelMethodLimit() : 0;
     AutoFastResults fast;
     std::optional<ParallelAllMethods> comparison;
-    if (methodLimit >= 2 && mode == weather_routing::RoutingEngine::All) {
+    if (methodLimit >= 2 && mode == RoutingEngine::All && !combinationRoute) {
       comparison.emplace(selectedMethods, methodLimit, runAttempt,
           [&] { return overlay.TryAdmitMethodWorker(); },
           [&] { overlay.NotifyDataWaiters(); }, solveRequest.cancellation);
@@ -2821,7 +3174,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     const unsigned fastPair = EngineBit(RoutingEngine::Original) |
                                   EngineBit(RoutingEngine::Quick2);
     if (methodLimit >= 2 && mode == RoutingEngine::Auto &&
-        (selectedMethods & fastPair) == fastPair) {
+        (selectedMethods & fastPair) == fastPair &&
+        !(selectedMethods & EngineBit(RoutingEngine::Wayfinder))) {
       if (auto slot = overlay.TryAdmitMethodWorker()) {
         struct StopComparing {
           RouteMapOverlay& overlay;
@@ -2838,6 +3192,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       }
     }
     auto takeAttempt = [&](SequenceEngine engine) {
+      if (engine == SequenceEngine::Combination) return runCombination();
       if (comparison) return comparison->Take(engine);
       if (engine == SequenceEngine::Original && fast.quick) return std::move(*fast.quick);
       if (engine == SequenceEngine::Quick2 && fast.quick2) return std::move(*fast.quick2);
@@ -2850,10 +3205,13 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
           // of interchangeable deadline-valid results. Retain its winner only.
           if (configuration.TimeMode == RouteMapConfiguration::ROUTE_BY_ARRIVAL_TIME)
             return;
+          if (engine == SequenceEngine::Combination && showEngineResults) return;
           auto candidateConfiguration =
               accepted.engineIdentity == "quick3" && recoveryConfiguration
                   ? *recoveryConfiguration
                   : weather_routing::native::ConfigurationForSequenceEngine(configuration, engine);
+          if (engine == SequenceEngine::Combination && accepted.engineIdentity != "quick3")
+            candidateConfiguration.EngineSettings.SetEngineId(accepted.engineIdentity);
           candidateConfiguration.StartTime = ToWx(solveRequest.departure);
           if (candidateConfiguration.DetectLand) {
             const int resolution = candidateConfiguration.EffectiveShorelineResolution();
@@ -2863,60 +3221,9 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
           auto retained = weather_routing::RetainRouteCandidate(accepted, candidateConfiguration);
           retainedCandidates.push_back(showEngineResults
               ? overlay.PublishCandidate(std::move(retained)) : std::move(retained));
-        }, configuration.EngineSettings.SelectedEngines(), [&]() -> std::optional<wr::RoutingResult> {
-          if (!quick3Prototype) return {};
-          std::vector<PartialContext> recoveryContexts;
-          {
-            std::lock_guard<std::mutex> lock(sequenceMetadata);
-            for (const auto& saved : partialContexts)
-              if (saved.configuration.IsOriginal() ||
-                  saved.configuration.EngineSettings.engine == weather_routing::RoutingEngine::Quick2)
-                recoveryContexts.push_back(saved);
-          }
-          std::stable_sort(recoveryContexts.begin(), recoveryContexts.end(),
-              [](const auto& a, const auto& b) {
-                return a.configuration.IsOriginal() && !b.configuration.IsOriginal();
-              });
-          std::vector<const wr::PartialRouteArchive::Entry*> traces;
-          const PartialContext* context = nullptr;
-          for (const auto& saved : recoveryContexts) {
-            context = &saved;
-            for (const auto& entry : saved.archive->entries())
-              if (entry.seed.remainingNm <= 40) traces.push_back(&entry);
-          }
-          if (!context || traces.empty()) return {};
-          recoveryConfiguration = context->configuration;
-          auto options = weather_routing::QuickCompletionOptions{};
-          const auto c = context->configuration;
-          options.deliveredLegAllowed = [c](const wr::RouteLeg& leg) {
-            if (!c.DetectLand) return true;
-            auto segment = c; segment.time = ToWx(leg.startTime);
-            wxString reason;
-            return ConstraintChecker::CheckFinalRouteLandConstraint(segment,
-                leg.start.latitude,leg.start.longitude,leg.end.latitude,leg.end.longitude,
-                wr::initialBearingDegrees(leg.start,leg.end),&reason,
-                leg.coastalDepartureEgress,
-                wr::distanceNm(leg.end,{c.EndLat,c.EndLon}) <= 1e-6);
-          };
-          auto recoveryRequest = context->request;
-          const auto generation = overlay.ModernProgressGeneration();
-          recoveryRequest.progress = [&overlay,generation](const wr::RoutingProgressUpdate& update) {
-            overlay.SetModernNativeProgress(update,generation,_("Quick3 recovery"));
-          };
-          recoveryRequest.progress({wr::RoutingProgressStage::ReverseRecovery,0,
-              static_cast<unsigned>(options.maximumSeeds),0,0,0,traces.front()->seed.remainingNm,100});
-          auto recovered = weather_routing::CompleteQuickPrefixes(
-              recoveryRequest,context->environment,traces,options);
-          if (showEngineResults)
-            overlay.RecordEngineOutcome(_("Quick3 recovery"), recovered.route,
-                                        0, progressGeneration);
-          wxLogMessage("WR_QUICK3_SUMMARY traces=%u rejected_prefixes=%u seeds=%u motion_calls=%llu replayed=%u allowance_reached=%d elapsed_ms=%.3f accepted=%d",
-              recovered.tracesExamined,recovered.prefixesRejected,recovered.seedsTried,
-              (unsigned long long)recovered.motionCalls,recovered.candidatesReplayed,
-              recovered.allowanceReached?1:0,recovered.milliseconds,
-              weather_routing::native::AcceptedRoute(recovered.route)?1:0);
-          return std::move(recovered.route);
-        }, fast.competed(), [&](SequenceEngine engine) -> std::optional<double> {
+        }, selectedMethods, combinationRoute
+            ? std::function<std::optional<wr::RoutingResult>()>{} : recoverQuick3,
+        fast.competed(), [&](SequenceEngine engine) -> std::optional<double> {
           if (comparison) return comparison->Seconds(engine);
           if (engine == SequenceEngine::Original && fast.quick) return fast.seconds[0];
           if (engine == SequenceEngine::Quick2 && fast.quick2) return fast.seconds[1];
@@ -3160,7 +3467,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
           ? *recoveryConfiguration : configuration;
       if (!result.engineIdentity.empty() && result.engineIdentity != "quick3")
         selectedConfiguration.EngineSettings.SetEngineId(result.engineIdentity);
-      if (configuration.EngineSettings.engine == weather_routing::RoutingEngine::Auto &&
+      if ((configuration.EngineSettings.engine == weather_routing::RoutingEngine::Auto ||
+           combinationFirstAuto) &&
           result.engineIdentity == "main")
         selectedConfiguration.RoutingEffortPercent = 400;
       if (weather_routing::IsCombinedEngine(configuration.EngineSettings.engine)) {
@@ -3312,6 +3620,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             weather_routing::UseValidatedSourceReporting(candidate);
             candidate.engineIdentity = base.result->engineIdentity == "quick3"
                 ? c.EngineSettings.EngineId() : base.result->engineIdentity;
+            candidate.portfolioEngineIdentity = base.result->portfolioEngineIdentity;
             candidate.searchVariant = options.windOnly ? "comfort-wind" : "comfort-waves";
             const auto fingerprint = RouteFingerprint(candidate.legs);
             if (std::any_of(retainedCandidates.begin(), retainedCandidates.end(),
@@ -3424,8 +3733,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       reportingConfiguration = *recoveryConfiguration;
     else
       reportingConfiguration.EngineSettings.SetEngineId(result.engineIdentity);
-    if (configuration.EngineSettings.engine ==
-            weather_routing::RoutingEngine::Auto &&
+    if ((configuration.EngineSettings.engine == weather_routing::RoutingEngine::Auto ||
+         combinationFirstAuto) &&
         result.engineIdentity == "main")
       reportingConfiguration.RoutingEffortPercent = 400;
     reportingRequest = BuildRequest(overlay, reportingConfiguration);
@@ -3590,13 +3899,16 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
   if (!result.engineIdentity.empty() && Complete(result.status)) {
     overlay.CaptureSearchSettings(reportingConfiguration, true,
                                   configuration.EngineSettings.EngineId(),
-                                  result.engineIdentity);
+                                  result.engineIdentity,
+                                  result.portfolioEngineIdentity);
     wxLogMessage(
-        "WR_ENGINE_SELECTED mode=%s engine=%s passage_s=%lld validated=%d",
+        "WR_ENGINE_SELECTED mode=%s engine=%s passage_s=%lld validated=%d portfolio=%s",
         wxString::FromUTF8(configuration.EngineSettings.EngineId().c_str()),
         wxString::FromUTF8(result.engineIdentity.c_str()),
         static_cast<long long>(result.metrics.elapsed.count()),
-        result.validation.passed ? 1 : 0);
+        result.validation.passed ? 1 : 0,
+        result.portfolioEngineIdentity.empty() ? wxString("-") :
+            wxString::FromUTF8(result.portfolioEngineIdentity.c_str()));
   }
   if (!Complete(result.status) || configuration.chart_safety_scout_preview)
     retainedCandidates.clear();

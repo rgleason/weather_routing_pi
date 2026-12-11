@@ -41,6 +41,7 @@ inline RetainedRouteCandidate RetainRouteCandidate(
   compact->engineIdentity = result.engineIdentity.empty()
                                ? configuration.EngineSettings.EngineId()
                                : result.engineIdentity;
+  compact->portfolioEngineIdentity = result.portfolioEngineIdentity;
   compact->message = result.message;
   compact->searchVariant = result.searchVariant;
   compact->diagnostics = result.diagnostics;

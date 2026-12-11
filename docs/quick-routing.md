@@ -14,12 +14,13 @@ possible route or safe navigation independently of its data, polar and constrain
 ## Installation, upgrades and saved settings
 
 A first installation with **no saved last-used configuration** defaults to Auto.
-Both Auto and All enable Quick, Quick2, Atlas, Meridian, Standard, Corridor,
-Alternative, Professional and Cowboy. Auto stops at the first validated complete
+Both Auto and All enable Quick, Quick2, Wayfinder, Corridor, Meridian, Atlas,
+Standard, Alternative and Professional. Auto stops at the first validated complete
 route. All (slow) compares the validated arrivals. Each mode saves its engine
 selection independently.
-Existing routes and last-used defaults retain their algorithm and numerical values:
-old Main becomes Professional, and old Quick becomes Standard. Legacy XML without
+Existing routes and last-used defaults retain their numerical values.
+Old Main becomes Professional, old Quick becomes Standard, and retired Cowboy
+becomes Auto. Legacy XML without
 an engine field remains Professional. New routes copy the selected route, or use
 last-used defaults when no route is selected.
 

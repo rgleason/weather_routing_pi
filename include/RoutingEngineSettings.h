@@ -20,39 +20,57 @@ constexpr int kDefaultMaxDivertedCourse = 120;
 
 // Serialized IDs remain stable: historical "quick" is Standard, while
 // "main" selects the current Professional implementation.
-enum class RoutingEngine { Main, Quick, Unsupported, Original, Auto, All, Quick2, Alternative, Atlas, Meridian, Corridor, ProfessionalOld, Quick2Old, AtlasOld, Cowboy, Wayfinder, QuickOld };
+enum class RoutingEngine { Main, Quick, Unsupported, Original, Auto, All, Quick2, Alternative, Atlas, Meridian, Corridor, ProfessionalOld, Quick2Old, AtlasOld, Wayfinder, QuickOld, Combination };
 
 inline constexpr std::array kSequenceEngines{
     RoutingEngine::Original, RoutingEngine::Quick2, RoutingEngine::Quick,
     RoutingEngine::Alternative, RoutingEngine::Main, RoutingEngine::Atlas,
-    RoutingEngine::Meridian, RoutingEngine::Corridor, RoutingEngine::Cowboy,
-    RoutingEngine::Wayfinder};
+    RoutingEngine::Meridian, RoutingEngine::Corridor, RoutingEngine::Wayfinder,
+    RoutingEngine::Combination};
 // Execution/display order is independent of the historical saved bit positions.
 inline constexpr std::array kRoutingEngineOrder{
-    RoutingEngine::Original, RoutingEngine::Quick2, RoutingEngine::Wayfinder,
+    RoutingEngine::Combination, RoutingEngine::Wayfinder, RoutingEngine::Original, RoutingEngine::Quick2,
     RoutingEngine::Corridor, RoutingEngine::Meridian, RoutingEngine::Atlas,
-    RoutingEngine::Quick, RoutingEngine::Alternative, RoutingEngine::Main,
-    RoutingEngine::Cowboy};
+    RoutingEngine::Quick, RoutingEngine::Alternative, RoutingEngine::Main};
 inline constexpr std::array kEngineChoices{
     RoutingEngine::Auto, RoutingEngine::All,
-    RoutingEngine::Original, RoutingEngine::Quick2, RoutingEngine::Wayfinder,
+    RoutingEngine::Combination, RoutingEngine::Wayfinder, RoutingEngine::Original, RoutingEngine::Quick2,
     RoutingEngine::Corridor, RoutingEngine::Meridian, RoutingEngine::Atlas,
     RoutingEngine::Quick, RoutingEngine::Alternative, RoutingEngine::Main,
-    RoutingEngine::Cowboy, RoutingEngine::Quick2Old,
+    RoutingEngine::Quick2Old,
     RoutingEngine::ProfessionalOld, RoutingEngine::AtlasOld};
 // Saved membership bits are append-only. Keep the historical fallback masks
 // for older profiles and routes whose engine membership was never serialized.
 inline constexpr unsigned kAllEnginesMask = 31;
 inline constexpr unsigned kAutoEnginesMask = 23;
-inline constexpr unsigned kSelectableEnginesMask = (1U << kSequenceEngines.size()) - 1;
+inline constexpr unsigned kRetiredCowboyEngineBit = 1U << 8;
 inline constexpr unsigned EngineBit(RoutingEngine engine) {
-  for (unsigned i = 0; i < kSequenceEngines.size(); ++i)
-    if (kSequenceEngines[i] == engine) return 1U << i;
+  unsigned bit = 1;
+  for (auto selectable : kSequenceEngines) {
+    // Wayfinder and later engines keep their saved positions past Cowboy.
+    if (bit == kRetiredCowboyEngineBit) bit <<= 1;
+    if (selectable == engine) return bit;
+    bit <<= 1;
+  }
   return 0;
 }
+inline constexpr unsigned kSelectableEnginesMask = [] {
+  unsigned mask = 0;
+  for (auto engine : kSequenceEngines) mask |= EngineBit(engine);
+  return mask;
+}();
+inline constexpr unsigned kFirstInstallEnginesMask = kSelectableEnginesMask;
+inline constexpr unsigned kCombinationEngines =
+    EngineBit(RoutingEngine::Original) | EngineBit(RoutingEngine::Quick2) |
+    EngineBit(RoutingEngine::Quick) | EngineBit(RoutingEngine::Corridor) |
+    EngineBit(RoutingEngine::Wayfinder);
 
-inline constexpr unsigned kFirstInstallEnginesMask =
-    kSelectableEnginesMask & ~EngineBit(RoutingEngine::Cowboy);
+inline constexpr unsigned MigrateRetiredEngineMask(unsigned mask) {
+  // An old Cowboy-only selection still needs a usable set. An explicitly
+  // empty selection remains empty.
+  if (mask == kRetiredCowboyEngineBit) return kFirstInstallEnginesMask;
+  return mask & ~kRetiredCowboyEngineBit;
+}
 
 inline int EngineSelection(RoutingEngine engine) {
   const auto found = std::find(kEngineChoices.begin(), kEngineChoices.end(), engine);
@@ -63,7 +81,8 @@ inline RoutingEngine EngineFromSelection(int selection) {
       ? kEngineChoices[selection] : RoutingEngine::Unsupported;
 }
 inline bool IsCombinedEngine(RoutingEngine engine) {
-  return engine == RoutingEngine::Auto || engine == RoutingEngine::All;
+  return engine == RoutingEngine::Auto || engine == RoutingEngine::All ||
+         engine == RoutingEngine::Combination;
 }
 // Saved IDs and Auto/All masks continue to name the current engines.
 // The old engines are available as standalone comparison choices.
@@ -90,8 +109,8 @@ inline const char* EngineTitle(RoutingEngine engine) {
     case RoutingEngine::Atlas: return "Atlas";
     case RoutingEngine::Meridian: return "Meridian";
     case RoutingEngine::Corridor: return "Corridor";
-    case RoutingEngine::Cowboy: return "Cowboy";
     case RoutingEngine::Wayfinder: return "Wayfinder";
+    case RoutingEngine::Combination: return "Combination";
     case RoutingEngine::QuickOld: return "Quick_old";
     case RoutingEngine::ProfessionalOld: return "Professional_old";
     case RoutingEngine::Quick2Old: return "Quick2_old";
@@ -142,7 +161,17 @@ struct RoutingEngineSettings {
   unsigned autoEngines{kAutoEnginesMask};
   unsigned allEngines{kAllEnginesMask};
   unsigned SelectedEngines() const {
-    return engine == RoutingEngine::Auto ? autoEngines : allEngines;
+    if (engine == RoutingEngine::Combination)
+      return kCombinationEngines;
+    return MigrateRetiredEngineMask(engine == RoutingEngine::Auto ? autoEngines : allEngines);
+  }
+  bool UsesCombination() const {
+    return engine == RoutingEngine::Combination ||
+        ((engine == RoutingEngine::Auto || engine == RoutingEngine::All) &&
+         (SelectedEngines() & EngineBit(RoutingEngine::Combination)));
+  }
+  unsigned PreparedEngines() const {
+    return SelectedEngines() | (UsesCombination() ? kCombinationEngines : 0U);
   }
 
   QuickSearchSettings& FastSettings() {
@@ -168,8 +197,8 @@ struct RoutingEngineSettings {
       case RoutingEngine::Atlas: return "atlas";
       case RoutingEngine::Meridian: return "meridian";
       case RoutingEngine::Corridor: return "corridor";
-      case RoutingEngine::Cowboy: return "cowboy";
       case RoutingEngine::Wayfinder: return "wayfinder";
+      case RoutingEngine::Combination: return "combination";
       case RoutingEngine::QuickOld: return "quick_old";
       case RoutingEngine::ProfessionalOld: return "professional_old";
       case RoutingEngine::Quick2Old: return "quick2_old";
@@ -182,15 +211,19 @@ struct RoutingEngineSettings {
     if (id == "main" || id == "professional2" || id == "vprofessional") engine = RoutingEngine::Main;
     else if (id == "quick") engine = RoutingEngine::Quick;
     else if (id == "original") engine = RoutingEngine::Original;
-    else if (id == "auto") engine = RoutingEngine::Auto;
+    else if (id == "auto" || id == "cowboy") engine = RoutingEngine::Auto;
     else if (id == "all") engine = RoutingEngine::All;
     else if (id == "quick2" || id == "vquick2") engine = RoutingEngine::Quick2;
     else if (id == "alternative") engine = RoutingEngine::Alternative;
     else if (id == "atlas" || id == "vatlas") engine = RoutingEngine::Atlas;
     else if (id == "meridian") engine = RoutingEngine::Meridian;
     else if (id == "corridor") engine = RoutingEngine::Corridor;
-    else if (id == "cowboy") engine = RoutingEngine::Cowboy;
     else if (id == "wayfinder") engine = RoutingEngine::Wayfinder;
+    else if (id == "combination") engine = RoutingEngine::Combination;
+    else if (id == "auto-combination") {
+      engine = RoutingEngine::Auto;
+      autoEngines |= EngineBit(RoutingEngine::Combination);
+    }
     else if (id == "quick_old") engine = RoutingEngine::QuickOld;
     else if (id == "professional_old") engine = RoutingEngine::ProfessionalOld;
     else if (id == "quick2_old") engine = RoutingEngine::Quick2Old;
@@ -238,6 +271,12 @@ struct RoutingSearchSnapshot {
   std::string selectedEngine;
   double configuredTimeStepSeconds{0};
   bool timeStepManaged{false};
+  std::string portfolioEngine;
+
+  const std::string& DisplayEngine() const {
+    if (!portfolioEngine.empty()) return portfolioEngine;
+    return selectedEngine.empty() ? engine : selectedEngine;
+  }
 
   template <typename Configuration>
   static RoutingSearchSnapshot Capture(const Configuration& c, bool native) {

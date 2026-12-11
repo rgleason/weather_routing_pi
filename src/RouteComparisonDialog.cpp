@@ -540,6 +540,8 @@ void RouteComparisonDialog::Collect() {
       entry.fullComfort = candidate.comfort;
       entry.windComfort = candidate.windOnlyComfort;
       entry.engine = EngineTitle(candidate.result->engineIdentity);
+      if (candidate.result->portfolioEngineIdentity == "combination")
+        entry.engine = wxString::Format(_("Combination (%s)"), entry.engine);
       if (candidate.result->searchVariant == "comfort-wind") entry.engine += _(" (comfort: wind)");
       if (candidate.result->searchVariant == "comfort-waves") entry.engine += _(" (comfort: wind + waves)");
       entry.departure = WxTime(candidate.result->legs.front().startTime);

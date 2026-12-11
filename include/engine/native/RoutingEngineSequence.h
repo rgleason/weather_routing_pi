@@ -12,7 +12,7 @@
 #include "supercpn/weather_routing/Engine.h"
 
 namespace weather_routing::native {
-enum class SequenceEngine { Original, Quick2, Quick, Alternative, Main, Atlas, Meridian, Corridor, Cowboy, Wayfinder };
+enum class SequenceEngine { Original, Quick2, Quick, Alternative, Main, Atlas, Meridian, Corridor, Wayfinder, Combination };
 inline constexpr RoutingEngine SequenceRoutingEngine(SequenceEngine engine) {
   switch (engine) {
     case SequenceEngine::Original: return RoutingEngine::Original;
@@ -23,8 +23,8 @@ inline constexpr RoutingEngine SequenceRoutingEngine(SequenceEngine engine) {
     case SequenceEngine::Atlas: return RoutingEngine::Atlas;
     case SequenceEngine::Meridian: return RoutingEngine::Meridian;
     case SequenceEngine::Corridor: return RoutingEngine::Corridor;
-    case SequenceEngine::Cowboy: return RoutingEngine::Cowboy;
     case SequenceEngine::Wayfinder: return RoutingEngine::Wayfinder;
+    case SequenceEngine::Combination: return RoutingEngine::Combination;
   }
   return RoutingEngine::Unsupported;
 }
@@ -46,10 +46,10 @@ inline const char* SequenceEngineId(SequenceEngine engine) {
       return "meridian";
     case SequenceEngine::Corridor:
       return "corridor";
-    case SequenceEngine::Cowboy:
-      return "cowboy";
     case SequenceEngine::Wayfinder:
       return "wayfinder";
+    case SequenceEngine::Combination:
+      return "combination";
   }
   return "";
 }
@@ -71,10 +71,10 @@ inline const char* SequenceEngineTitle(SequenceEngine engine) {
       return "Meridian";
     case SequenceEngine::Corridor:
       return "Corridor";
-    case SequenceEngine::Cowboy:
-      return "Cowboy";
     case SequenceEngine::Wayfinder:
       return "Wayfinder";
+    case SequenceEngine::Combination:
+      return "Combination";
   }
   return "";
 }
@@ -83,8 +83,7 @@ Configuration ConfigurationForSequenceEngine(const Configuration& base,
                                              SequenceEngine engine) {
   auto candidate = base;
   candidate.EngineSettings.SetEngineId(SequenceEngineId(engine));
-  if (base.EngineSettings.engine == RoutingEngine::Auto &&
-      engine == SequenceEngine::Main)
+  if (base.EngineSettings.engine == RoutingEngine::Auto && engine == SequenceEngine::Main)
     candidate.RoutingEffortPercent = 400;
   return candidate;
 }
@@ -104,8 +103,8 @@ inline constexpr auto kMethodOrder = [] {
   constexpr std::array methods{
       SequenceEngine::Original, SequenceEngine::Quick2, SequenceEngine::Quick,
       SequenceEngine::Alternative, SequenceEngine::Main, SequenceEngine::Atlas,
-      SequenceEngine::Meridian, SequenceEngine::Corridor, SequenceEngine::Cowboy,
-      SequenceEngine::Wayfinder};
+      SequenceEngine::Meridian, SequenceEngine::Corridor, SequenceEngine::Wayfinder,
+      SequenceEngine::Combination};
   std::array<SequenceEngine, kRoutingEngineOrder.size()> ordered{};
   for (std::size_t i = 0; i < ordered.size(); ++i) {
     const auto method = std::find_if(methods.begin(), methods.end(), [i](auto candidate) {
@@ -142,6 +141,7 @@ supercpn::weather_routing::RoutingResult RunRoutingEngineSequence(
   };
   if (enabled == 0xffffffffU)
     enabled = mode == RoutingEngine::Auto ? kAutoEnginesMask : kAllEnginesMask;
+  enabled = MigrateRetiredEngineMask(enabled);
   if (!enabled || (enabled & ~kSelectableEnginesMask)) {
     last.status = wr::RoutingStatus::InvalidVesselConfiguration;
     last.message = "Select at least one routing engine in Advanced";
@@ -163,7 +163,12 @@ supercpn::weather_routing::RoutingResult RunRoutingEngineSequence(
         std::chrono::steady_clock::now() - attemptStarted).count();
     if (measuredSeconds) seconds = measuredSeconds(engine).value_or(seconds);
     const auto work = audit.Record(last.diagnostics, seconds);
-    last.engineIdentity = SequenceEngineId(engine);
+    if (engine == SequenceEngine::Combination) {
+      history.insert(history.end(), last.engineAttempts.begin(), last.engineAttempts.end());
+      attempts.insert(attempts.end(), last.attemptFailures.begin(), last.attemptFailures.end());
+    }
+    if (engine != SequenceEngine::Combination || last.engineIdentity.empty())
+      last.engineIdentity = SequenceEngineId(engine);
     // Cancellation cancels the complete operation, including any earlier
     // winner.
     const bool competingFast = competingFastPair &&

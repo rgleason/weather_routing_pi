@@ -9,6 +9,7 @@
 #include <json/json.h>
 
 #include "headless/RoutingScenarioJson.h"
+#include "RoutingEngineSettings.h"
 
 TEST(RoutingScenarioJson, LoadsStabilityCorridorOptions) {
   weather_routing_engine::RoutingScenario scenario;
@@ -479,4 +480,24 @@ TEST(RoutingScenarioJson, MeridianIsSelectableInAutoAndAllMembership) {
   EXPECT_TRUE(scenario.route.hasAutoEngineMask);EXPECT_TRUE(scenario.route.hasAllEngineMask);
   EXPECT_EQ(scenario.route.autoEngineMask,96U);EXPECT_EQ(scenario.route.allEngineMask,64U);
   std::remove(path.mb_str());
+}
+
+TEST(RoutingScenarioJson, ReadsLegacyCowboyMembership) {
+  const auto path = wxFileName::CreateTempFileName("wr-legacy-engine-membership-");
+  {
+    std::ofstream out(path.mb_str());
+    out << R"({"schemaVersion":1,"start":{"lat":36,"lon":-5.6},
+      "end":{"lat":35.5,"lon":24.2},"route":{"routingEngine":"cowboy",
+      "autoEngines":["cowboy","wayfinder"],"allEngines":["cowboy"]}})";
+  }
+  weather_routing_engine::RoutingScenario scenario;
+  wxString error;
+  const bool loaded = weather_routing_headless::LoadRoutingScenarioJson(path, scenario, error);
+  std::remove(path.mb_str());
+  ASSERT_TRUE(loaded) << error;
+  EXPECT_TRUE(scenario.route.hasRoutingEngine);
+  EXPECT_TRUE(scenario.route.hasAutoEngineMask);
+  EXPECT_TRUE(scenario.route.hasAllEngineMask);
+  EXPECT_EQ(scenario.route.autoEngineMask, 512U);
+  EXPECT_EQ(scenario.route.allEngineMask, weather_routing::kFirstInstallEnginesMask);
 }

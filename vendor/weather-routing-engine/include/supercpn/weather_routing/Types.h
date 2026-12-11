@@ -756,6 +756,8 @@ struct RoutingResult {
   std::string searchVariant;
   std::vector<RoutingAttemptFailure> attemptFailures;
   std::vector<RoutingAttempt> engineAttempts;
+  // Selectable engine that ran the solver, when the route came from a portfolio.
+  std::string portfolioEngineIdentity;
 };
 
 }  // namespace supercpn::weather_routing

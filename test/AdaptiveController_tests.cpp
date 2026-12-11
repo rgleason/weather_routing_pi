@@ -73,6 +73,38 @@ TEST(AdaptiveController, OptionalPortfolioHandoffPreservesCompletedAndAllPolicie
     }
   }
 }
+TEST(AdaptiveController, TrialDefersOptionalFineSearchAfterUnproductiveOffshoreAttempts) {
+  auto fixture = quick2_fixtures::make("short");
+  fixture.request.options.timeStep = std::chrono::hours{6};
+  fixture.request.options.headingStepDegrees = 10;
+  a::Features features;
+  features.offshore = features.windAtStart = features.sketchResolved = true;
+  features.directNm = 1000;
+  features.hours = 100;
+  a::Options options;
+  options.nativeAllowance = 1000000;
+  options.hardWorkCeiling = 1000000;
+  for (const bool handoff : {false, true}) {
+    options.yieldBeforeOffshoreFine = handoff;
+    const auto result = a::Run(options, fixture.request, features,
+        [&](const auto& request, const auto& recipe, auto, auto, const auto&) {
+          if (recipe.role == a::Role::OffshoreFine)
+            return a::AttemptResult{Good(request, 1000), 300000};
+          wr::RoutingResult failed;
+          failed.status = wr::RoutingStatus::NoFeasibleRoute;
+          failed.diagnostics.closestApproachNm = features.directNm;
+          return a::AttemptResult{std::move(failed), 100};
+        });
+    EXPECT_EQ(result.allowance, 1000000U);
+    EXPECT_EQ(weather_routing::native::AcceptedRoute(result.route), !handoff);
+    EXPECT_EQ(result.attempts.back().recipe.role == a::Role::OffshoreFine, !handoff);
+    if (handoff) {
+      EXPECT_EQ(result.spent, 300U);
+      EXPECT_FALSE(result.stopReason.empty());
+    }
+  }
+}
+
 TEST(AdaptiveController, HandoffFeedbackDoesNotChangeDefaultRepairClassification) {
   wr::RoutingResult failed;
   failed.status=wr::RoutingStatus::NoFeasibleRoute;

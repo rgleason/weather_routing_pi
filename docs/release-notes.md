@@ -1,5 +1,24 @@
 # Weather Routing release notes
 
+1.51.0 adds **Combination** as a selectable engine and places it first in
+the **Auto** and **All (slow)** engine lists. Auto accepts the first validated
+route, with a bounded Combination follow-up that can replace it with an
+earlier arrival after full validation. If Combination finds no validated
+route, Auto continues with the enabled engines starting with Wayfinder.
+All compares the routes from every checked engine. The Auto and All checkboxes
+control separate engine runs. Combination keeps its own search stages and
+supports **Automatic adaptive settings**. Results identify Combination when
+one of its stages produces the winning route. Diagnostics name the solver
+used for that stage.
+
+1.50.10 adds **Stop selected** and **Delete selected** beside **Compute** on the
+desktop. Unrelated departures continue to compute, and Stop keeps any validated
+result. Cowboy is retired. Saved standalone Cowboy routes open in Auto, and
+saved Auto and All selections keep their other enabled engines. Selections
+containing only Cowboy use the current defaults.
+Route diagnostics warn when the configured shore margin appears to close the
+approach to a destination on the selected GSHHG shoreline.
+
 1.50.8 opens the desktop Departure Time Optimisation Results when the first
 candidate begins computing. The chart, route list and progress controls stay usable
 while the results are open.

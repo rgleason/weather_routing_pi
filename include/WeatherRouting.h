@@ -302,6 +302,7 @@ public:
   RouteMapOverlay* SelectedDepartureOnChart(RouteMapOverlay* route) const;
   bool CanClearComputedResults(const std::list<RouteMapOverlay*>& routes);
   bool ClearComputedResults(const std::list<RouteMapOverlay*>& routes);
+  bool IsStoppingRoute(RouteMapOverlay* route) const;
   bool RouteComputationActive(RouteMapOverlay* route);
   bool CanEditRouteConfigurations(const std::list<RouteMapOverlay*>& routes);
   bool AllowSharedRouteEdit();
@@ -741,6 +742,17 @@ private:
   bool RetryRouteAfterMissingChartSafetyTiles(RouteMapOverlay* routemapoverlay);
   /* Stop the computation of the specified route. */
   void Stop(RouteMapOverlay* routemapoverlay);
+  struct RouteStopRequest {
+    bool remove{false};
+    std::optional<weather_routing::RetainedRouteCandidate> validated;
+  };
+  std::map<RouteMapOverlay*, RouteStopRequest> m_PendingRouteStops;
+  bool CanStopSelectedRoutes(const std::list<RouteMapOverlay*>& routes) const;
+  void ApplyRouteListAction(const std::list<RouteMapOverlay*>& routes,
+                            bool remove);
+  void FinishStoppedRoute(RouteMapOverlay* route,
+                          const RouteStopRequest& request);
+  void DeleteRouteListRows(const std::list<RouteMapOverlay*>& routes);
   /* Stop the computation of all routes. */
   void StopAll();
 
@@ -774,7 +786,8 @@ private:
   void ScheduleDeferredRoutingStart(int mode, const wxString& groupId);
   void CancelDeferredRoutingStart();
   void OnDeferredRoutingStart(wxTimerEvent&);
-  void CancelMultiLegDepartureOptimization(bool cleanupCandidates = true);
+  void CancelMultiLegDepartureOptimization(bool cleanupCandidates = true,
+                                           bool stopWorkers = true);
   bool StartNextMultiLegOptimizationCandidate();
   bool StartMultiLegOptimizationLeg(RouteMapOverlay* routemapoverlay);
   void AdvanceMultiLegDepartureOptimization(RouteMapOverlay* completedRoute);

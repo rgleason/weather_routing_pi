@@ -18,6 +18,7 @@ struct Options {
   bool exploreWeatherCorridors{};
   bool recoverCoastal{};
   bool recoverPassage{};
+  bool workBoundRecovery{};
   // The host can offer a longer search horizon on a failed ocean passage.
   // It applies only to a separate recovery request.
   unsigned additionalMotions{1024};

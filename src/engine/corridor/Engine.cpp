@@ -604,6 +604,14 @@ void chargeWork(wr::RoutingRequest& request, const SearchResult& result) {
       std::min(work.validationSamples, request.limits.maximumValidationSamples);
 }
 
+// Keep the stage expiry distinct from a user cancellation and a work limit.
+void noteRecoveryDeadline(SearchResult& result, const wr::RoutingRequest& parent,
+                          const wr::RoutingRequest& trial, const char* stage) {
+  if (!parent.cancellation.cancelled() && trial.cancellation.cancelled())
+    result.route.diagnostics.stageStopReasons.emplace_back(
+        std::string{"Corridor wall-clock stop: "} + stage);
+}
+
 bool recoverArrival(const wr::RoutingRequest& request,
                     const wr::RoutingEnvironment& environment,
                     const Options& options, Clock::time_point started,
@@ -631,7 +639,8 @@ bool recoverArrival(const wr::RoutingRequest& request,
   // The guided pass starts from departure. On longer passages, a short wall
   // limit can stop it before it reaches the coast, even on the same inputs.
   const auto timeLimit = std::chrono::seconds{distance >= 180. ? 20 : 4};
-  retry.cancellation = request.cancellation.bounded(Clock::now() + timeLimit, {});
+  if (!options.workBoundRecovery)
+    retry.cancellation = request.cancellation.bounded(Clock::now() + timeLimit, {});
   const ArrivalGuide guide(retry, *land, wider ? 4. : 1.5);
 
   if (guide.available() && !retry.cancellation.cancelled()) {
@@ -659,6 +668,7 @@ bool recoverArrival(const wr::RoutingRequest& request,
     baseline.route.status = wr::RoutingStatus::Cancelled;
     baseline.route.message = "Search cancelled";
   } else if (retry.cancellation.cancelled()) {
+    noteRecoveryDeadline(baseline, request, retry, "coastal arrival");
     baseline.route.diagnostics.stageStopReasons.emplace_back(
         "Coastal arrival recovery reached its time limit");
   }
@@ -694,9 +704,11 @@ std::optional<CheckedPrefix> findDepartureExit(wr::RoutingRequest& retry,
     local.limits.maximumGeneratedStates = std::min<std::uint64_t>(30000, retry.limits.maximumGeneratedStates);
     local.limits.maximumRetainedStates = std::min<std::uint64_t>(1024, retry.limits.maximumRetainedStates);
     local.limits.maximumValidationSamples = std::min<std::uint64_t>(4096, retry.limits.maximumValidationSamples / 4);
-    local.cancellation = retry.cancellation.bounded(Clock::now() + std::chrono::seconds{4}, {});
+    if (!options.workBoundRecovery)
+      local.cancellation = retry.cancellation.bounded(Clock::now() + std::chrono::seconds{4}, {});
     in::MotionState arrival;
     auto result = searchPass(local, environment, exitOptions, nullptr, nullptr, nullptr, nullptr, &arrival);
+    noteRecoveryDeadline(baseline, retry, local, "local departure exit");
     chargeWork(retry, result);
     if (result.route.validation.passed && (!best || arrival.time < best->arrival.time) &&
         result.route.legs.size() + 1 < retry.limits.maximumRetainedStates)
@@ -731,8 +743,9 @@ void recoverConnectedWater(const wr::RoutingRequest& request,
   chargeWork(retry, baseline);
   retry.limits.maximumGeneratedStates =
       std::min<std::uint64_t>(retry.limits.maximumGeneratedStates, 1800000);
-  retry.cancellation = request.cancellation.bounded(
-      Clock::now() + std::chrono::seconds{35}, {});
+  if (!options.workBoundRecovery)
+    retry.cancellation = request.cancellation.bounded(
+        Clock::now() + std::chrono::seconds{35}, {});
   const auto bearing = wr::initialBearingDegrees(retry.start, retry.destination);
   const bool departureBlocked = land->segmentForbidden(retry.start,
       wr::destinationPoint(retry.start, bearing, 20.), retry.constraints.landSafetyMarginNm);
@@ -750,6 +763,7 @@ void recoverConnectedWater(const wr::RoutingRequest& request,
   if (prefix) guidance.start = prefix->arrival.position;
   const ConnectedWaterGuide guide(guidance, *land);
   if (!guide.available() || retry.cancellation.cancelled()) {
+    noteRecoveryDeadline(baseline, request, retry, "connected-water setup");
     baseline.guideQueries += guide.queries();
     if (request.cancellation.cancelled()) {
       baseline.route.status = wr::RoutingStatus::Cancelled;
@@ -776,6 +790,7 @@ void recoverConnectedWater(const wr::RoutingRequest& request,
   } else {
     combineWork(baseline, recovered);
   }
+  noteRecoveryDeadline(baseline, request, retry, "connected-water passage");
   if (request.cancellation.cancelled()) {
     baseline.route.status = wr::RoutingStatus::Cancelled;
     baseline.route.message = "Search cancelled";
@@ -795,15 +810,20 @@ SearchResult recoverCoastal(const wr::RoutingRequest& request,
     recoveryOptions.refineCoastalGeography = fine;
     auto retry = request;
     chargeWork(retry, result);
-    if (fine)
-      retry.cancellation = request.cancellation.bounded(
-          Clock::now() + std::chrono::milliseconds{900}, {});
+    if (fine) {
+      if (options.workBoundRecovery)
+        retry.limits.maximumGeneratedStates = (retry.limits.maximumGeneratedStates + 1) / 2;
+      else
+        retry.cancellation = request.cancellation.bounded(
+            Clock::now() + std::chrono::milliseconds{900}, {});
+    }
     const auto offset = std::chrono::duration<double>(Clock::now() - started).count();
     auto next = searchPass(retry, environment, recoveryOptions);
     if (next.firstValidSeconds) *next.firstValidSeconds += offset;
     next.coastalRecoveryPasses = result.coastalRecoveryPasses + 1;
     next.coastalRecoveryValidated = next.route.validation.passed;
     combineWork(next, result);
+    noteRecoveryDeadline(next, request, retry, "fine geographic recovery");
     next.route.diagnostics.stageStopReasons.emplace_back(
         fine ? "Coastal recovery used fine geographic guidance" :
                "Coastal recovery used coarse geographic guidance");
@@ -834,13 +854,17 @@ SearchResult searchBase(const wr::RoutingRequest& request,
 
   const auto started = Clock::now();
   auto pilotRequest = request;
-  pilotRequest.cancellation = request.cancellation.bounded(
-      started + std::chrono::milliseconds{350}, {});
+  if (options.workBoundRecovery)
+    pilotRequest.limits.maximumGeneratedStates = (pilotRequest.limits.maximumGeneratedStates + 3) / 4;
+  else
+    pilotRequest.cancellation = request.cancellation.bounded(
+        started + std::chrono::milliseconds{350}, {});
   auto pilotOptions = options;
   pilotOptions.refineCoastalGeography = false;
   pilotOptions.paceCoastalArrivals = false;
   pilotOptions.additionalMotions = 0;
   auto pilot = searchPass(pilotRequest, environment, pilotOptions);
+  noteRecoveryDeadline(pilot, request, pilotRequest, "coarse coastal pilot");
   pilot.pilotValidated = pilot.route.validation.passed;
   if ((pilot.pilotValidated && !options.additionalMotions) ||
       request.cancellation.cancelled() ||
@@ -852,14 +876,18 @@ SearchResult searchBase(const wr::RoutingRequest& request,
   auto followupOptions = options;
   const bool recovery = options.recoverCoastal && !pilot.pilotValidated;
   if (pilot.pilotValidated) {
-    followup.cancellation = request.cancellation.bounded(
-        Clock::now() + std::chrono::milliseconds{700}, {});
+    if (!options.workBoundRecovery)
+      followup.cancellation = request.cancellation.bounded(
+          Clock::now() + std::chrono::milliseconds{700}, {});
     // The pilot has already explored the coarse view. Give refinement
     // time to test a different approach while the validated route is kept.
     followupOptions.useBothGuides = false;
   } else if (recovery) {
-    followup.cancellation = request.cancellation.bounded(
-        started + std::chrono::milliseconds{1900}, {});
+    if (options.workBoundRecovery)
+      followup.limits.maximumGeneratedStates = (followup.limits.maximumGeneratedStates + 1) / 2;
+    else
+      followup.cancellation = request.cancellation.bounded(
+          started + std::chrono::milliseconds{1900}, {});
   }
   const auto offset = std::chrono::duration<double>(Clock::now() - started).count();
   auto alternative = searchPass(followup, environment, followupOptions);
@@ -869,6 +897,7 @@ SearchResult searchBase(const wr::RoutingRequest& request,
   const auto& other = usePilot ? alternative : pilot;
   selected.pilotValidated = pilot.pilotValidated;
   combineWork(selected, other);
+  noteRecoveryDeadline(selected, request, followup, "coastal pilot follow-up");
   if (pilot.pilotValidated) {
     selected.firstValidSeconds = pilot.firstValidSeconds;
     selected.firstPassage = pilot.firstPassage;
@@ -895,7 +924,10 @@ SearchResult refineWeather(const wr::RoutingRequest& request,
   followup.limits.maximumGeneratedStates -= spent.generatedStates;
   followup.limits.maximumValidationSamples -= spent.validationSamples;
   followup.limits.maximumRouteDuration = passage - wr::Duration{1};
-  followup.cancellation = request.cancellation.bounded(Clock::now() + timeBudget, {});
+  if (options.workBoundRecovery)
+    followup.limits.maximumGeneratedStates = (followup.limits.maximumGeneratedStates + 2) / 3;
+  else
+    followup.cancellation = request.cancellation.bounded(Clock::now() + timeBudget, {});
   const auto* hints = options.geography ? options.geography.get() : environment.landAndBoundaries.get();
   WeatherGuide guide(followup, environment, incumbent.route, hints, side);
   incumbent.weatherGuideSamples += guide.samples();
@@ -913,6 +945,7 @@ SearchResult refineWeather(const wr::RoutingRequest& request,
   combineWork(selected, other);
   selected.firstValidSeconds = incumbent.firstValidSeconds;
   selected.firstPassage = incumbent.firstPassage;
+  noteRecoveryDeadline(selected, request, followup, "forecast-guided refinement");
   selected.incumbentPassage = passage;
   selected.weatherGuideSamples = incumbent.weatherGuideSamples;
   selected.weatherGuideAvailable = true;

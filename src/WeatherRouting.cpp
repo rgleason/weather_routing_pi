@@ -1699,6 +1699,11 @@ WeatherRouting::WeatherRouting(wxWindow* parent, weather_routing_pi& plugin)
   m_panel->m_bCompute->Connect(wxEVT_COMMAND_BUTTON_CLICKED,
                                wxCommandEventHandler(WeatherRouting::OnCompute),
                                NULL, this);
+#ifndef __OCPN__ANDROID__
+  m_panel->m_bStopSelected->Bind(wxEVT_BUTTON, &WeatherRouting::OnStop, this);
+  m_panel->m_bDeleteSelected->Bind(wxEVT_BUTTON, &WeatherRouting::OnDelete,
+                                  this);
+#endif
   m_panel->m_bSaveAsTrack->Connect(
       wxEVT_COMMAND_BUTTON_CLICKED,
       wxCommandEventHandler(WeatherRouting::OnSaveAsTrack), NULL, this);
@@ -3454,6 +3459,25 @@ bool WeatherRouting::ValidateRoutingEndpoints(
       route->AddDiagnostic({isStart ? "setup.start_margin" : "setup.destination_margin",
           weather_routing::DiagnosticSeverity::Warning, title, detail,
           _("Review the endpoint. Existing coastal entry/exit handling and final route checks still apply."), {}, true});
+      if (!isStart && shoreline) {
+        try {
+          const bool ingressBlocked = weather_routing::DestinationIngressRingBlocked(
+              {endpoints.StartLat, endpoints.StartLon}, {latitude, longitude},
+              endpoints.SafetyMarginLand, [&](auto point, double margin) {
+                return shoreline->WithinLandMargin(point.latitude, point.longitude,
+                                                   point.latitude, point.longitude, margin);
+              });
+          if (ingressBlocked) {
+            route->AddDiagnostic({"setup.destination_margin_no_entry",
+                weather_routing::DiagnosticSeverity::Warning,
+                _("The configured shore margin appears to close the destination approach"),
+                detail + "\n" + _("The selected shoreline shows no full-clearance water at the outer edge of local destination access."),
+                _("Review the destination and shore margin against the chart before planning the approach."), {}, true});
+          }
+        } catch (const std::exception&) {
+          // The ordinary endpoint and route checks report shoreline read errors.
+        }
+      }
     }
     wxLogMessage("WR_ENDPOINT_PREFLIGHT endpoint=%s name=\"%s\" lat=%.6f lon=%.6f "
                  "point=%d blocked=%d margin_warning=%d source=\"%s\"",
@@ -4092,7 +4116,7 @@ void WeatherRouting::AdvanceMultiLegSequence(RouteMapOverlay* completedRoute) {
 }
 
 void WeatherRouting::CancelMultiLegDepartureOptimization(
-    bool cleanupCandidates) {
+    bool cleanupCandidates, bool stopWorkers) {
   if (m_DeferredRoutingStartPending &&
       m_DeferredRoutingStartMode == DEFERRED_ROUTING_MULTILEG_OPTIMIZATION)
     CancelDeferredRoutingStart();
@@ -4103,11 +4127,11 @@ void WeatherRouting::CancelMultiLegDepartureOptimization(
         "id=%s",
         m_ActiveMultiLegOptimizationId);
 
-  for (auto& candidate : m_MultiLegOptimizationCandidates) {
-    for (auto route : candidate.routes) {
-      if (route && RouteMapIsWaitingOrRunning(route)) Stop(route);
-    }
-  }
+  if (stopWorkers)
+    for (auto& candidate : m_MultiLegOptimizationCandidates)
+      for (auto* route : candidate.routes)
+        if (RouteMapIsManaged(route) && RouteMapIsWaitingOrRunning(route))
+          Stop(route);
 
   if (cleanupCandidates) {
     std::list<RouteMapOverlay*> routesToDelete;
@@ -4931,7 +4955,7 @@ void WeatherRouting::OnHeadlessRouteTestTimer(wxTimerEvent& event) {
 
   if (EnvString("WR_HEADLESS_COMFORT_STOP") == "1" && !EnvString("WR_HEADLESS_SCENARIO").empty()) {
     for (auto* route : m_WeatherRoutes)
-      if (route->routemapoverlay->ExploringComfort()) {
+      if (route->routemapoverlay->ExploringComfort() || route->routemapoverlay->ExploringMethods()) {
         if (!m_StopComfortButton) ShowRoutingProgress(_("Comfort stop contract"));
         RefreshRoutingProgressTiming();
         wxCommandEvent event(wxEVT_BUTTON, m_StopComfortButton->GetId());
@@ -5571,10 +5595,10 @@ void WeatherRouting::RunHeadlessRouteTestFromEnv() {
           }
           if (scenario.route.hasQuickRoute) configuration.EngineSettings.engine = scenario.route.quickRoute
               ? weather_routing::RoutingEngine::Quick : weather_routing::RoutingEngine::Main;
-          if (scenario.route.hasRoutingEngine)
-            configuration.EngineSettings.SetEngineId(scenario.route.routingEngine.ToStdString());
           if (scenario.route.hasAutoEngineMask) configuration.EngineSettings.autoEngines = scenario.route.autoEngineMask;
           if (scenario.route.hasAllEngineMask) configuration.EngineSettings.allEngines = scenario.route.allEngineMask;
+          if (scenario.route.hasRoutingEngine)
+            configuration.EngineSettings.SetEngineId(scenario.route.routingEngine.ToStdString());
           if (scenario.route.hasAutomaticAdaptiveSettings)
             configuration.AutomaticAdaptiveSettings = scenario.route.automaticAdaptiveSettings;
           if (scenario.route.hasLimitPassageDuration)
@@ -6566,41 +6590,17 @@ void WeatherRouting::OnGoTo(wxCommandEvent& event) {
 }
 
 void WeatherRouting::OnDelete(wxCommandEvent& event) {
-  //  Stop all computations to avoid thread corruption.
-  //  Probably could do better to stop only the computation of selected
-  //  configuration But stopping all is safer. Sess:
-  //  https://github.com/rgleason/weather_routing_pi/issues/103
-  StopAll();
-
-  long index = m_panel->m_lWeatherRoutes->GetNextItem(-1, wxLIST_NEXT_ALL,
-                                                      wxLIST_STATE_SELECTED);
-  if (index < 0) return;
-
-  DeleteRouteMaps(CurrentRouteMaps());
-
-  /* select map just after the first one selected */
-  int cnt = m_panel->m_lWeatherRoutes->GetItemCount();
-  m_panel->m_lWeatherRoutes->SetItemState(index == cnt ? index - 1 : index,
-                                          wxLIST_STATE_SELECTED,
-                                          wxLIST_STATE_SELECTED);
-  GetParent()->Refresh();
-
-  m_tAutoSaveXML.Start(5000, true);  // Schedule auto-save in 5 seconds
+  ApplyRouteListAction(CurrentRouteMaps(), true);
 }
 
 void WeatherRouting::OnDeleteAll(wxCommandEvent& event) {
   std::list<RouteMapOverlay*> allroutemapoverlays;
-  for (int i = 0; i < m_panel->m_lWeatherRoutes->GetItemCount(); i++) {
-    WeatherRoute* weatherroute = reinterpret_cast<WeatherRoute*>(
-        wxUIntToPtr(m_panel->m_lWeatherRoutes->GetItemData(i)));
-    allroutemapoverlays.push_back(weatherroute->routemapoverlay);
+  for (long row = 0; row < m_panel->m_lWeatherRoutes->GetItemCount(); ++row) {
+    auto* item = reinterpret_cast<WeatherRoute*>(
+        wxUIntToPtr(m_panel->m_lWeatherRoutes->GetItemData(row)));
+    if (item) allroutemapoverlays.push_back(item->routemapoverlay);
   }
-
-  DeleteRouteMaps(allroutemapoverlays);
-
-  GetParent()->Refresh();
-
-  m_tAutoSaveXML.Start(5000, true);  // Schedule auto-save in 5 seconds
+  ApplyRouteListAction(allroutemapoverlays, true);
 }
 
 void WeatherRouting::OnWeatherRouteSort(wxListEvent& event) {
@@ -6711,7 +6711,7 @@ void WeatherRouting::OnWeatherRoutesListLeftDown(wxMouseEvent& event) {
 
 void WeatherRouting::UpdateComputeState() {
   m_panel->m_gProgress->SetRange(m_RoutesToRun);
-  m_ConfigurationDialog.RefreshEditAvailability();
+  SetEnableConfigurationMenu();
 
   if (m_bRunning) return;
 
@@ -8629,14 +8629,149 @@ void WeatherRouting::OnComputeAll(wxCommandEvent& event) {
 }
 
 void WeatherRouting::OnStop(wxCommandEvent& event) {
-  m_ChartSafetyPreparationCancelled.store(true, std::memory_order_relaxed);
-  CancelDeferredRoutingStart();
-  CancelMultiLegSequence();
-  CancelMultiLegDepartureOptimization(true);
-  std::list<RouteMapOverlay*> currentroutemaps = CurrentRouteMaps();
-  for (auto it = currentroutemaps.begin(); it != currentroutemaps.end(); it++)
-    Stop(*it);
-  UpdateComputeState();
+  ApplyRouteListAction(CurrentRouteMaps(), false);
+}
+
+bool WeatherRouting::IsStoppingRoute(RouteMapOverlay* route) const {
+  return m_PendingRouteStops.count(route) != 0;
+}
+
+bool WeatherRouting::CanStopSelectedRoutes(
+    const std::list<RouteMapOverlay*>& routes) const {
+  if (m_RoutePreparationDepth > 0 || m_DeferredRoutingStartPending) return false;
+  return std::any_of(routes.begin(), routes.end(), [this](auto* route) {
+    if (IsStoppingRoute(route)) return false;
+    if (RouteMapIsWaitingOrRunning(route)) return true;
+    if (!m_ActiveMultiLegSequence && !m_ActiveMultiLegDepartureOptimization)
+      return false;
+    const auto config = route->GetConfiguration();
+    return (m_ActiveMultiLegSequence &&
+            config.MultiLegGroupId == m_ActiveMultiLegGroupId) ||
+           (m_ActiveMultiLegDepartureOptimization &&
+            (config.MultiLegGroupId == m_MultiLegOptimizationBaseGroupId ||
+             config.DepartureTimeOptimizationGroupId ==
+                 m_ActiveMultiLegOptimizationId));
+  });
+}
+
+void WeatherRouting::ApplyRouteListAction(
+    const std::list<RouteMapOverlay*>& routes, bool remove) {
+  if (routes.empty() || m_RoutePreparationDepth > 0 ||
+      m_DeferredRoutingStartPending)
+    return;
+
+  // A linked passage has one scheduler. Stop it only if a selected row
+  // belongs to that passage, including a leg which has yet to be queued.
+  const auto inSequence = [this](RouteMapOverlay* route) {
+    return route->GetConfiguration().MultiLegGroupId == m_ActiveMultiLegGroupId;
+  };
+  const auto inOptimization = [this](RouteMapOverlay* route) {
+    const auto config = route->GetConfiguration();
+    return config.MultiLegGroupId == m_MultiLegOptimizationBaseGroupId ||
+           config.DepartureTimeOptimizationGroupId == m_ActiveMultiLegOptimizationId;
+  };
+  const bool stopSequence = m_ActiveMultiLegSequence &&
+      std::any_of(routes.begin(), routes.end(), inSequence);
+  const bool stopOptimization = m_ActiveMultiLegDepartureOptimization &&
+      std::any_of(routes.begin(), routes.end(), inOptimization);
+  std::list<RouteMapOverlay*> affected = routes;
+  if (stopSequence || stopOptimization) {
+    for (auto* item : m_WeatherRoutes) {
+      auto* route = item->routemapoverlay;
+      if (((stopSequence && inSequence(route)) ||
+           (stopOptimization && inOptimization(route))) &&
+          RouteMapIsWaitingOrRunning(route) &&
+          std::find(routes.begin(), routes.end(), route) == routes.end())
+        affected.push_back(route);
+    }
+    if (stopSequence) CancelMultiLegSequence();
+    if (stopOptimization) CancelMultiLegDepartureOptimization(false, false);
+  }
+
+  std::list<RouteMapOverlay*> removeNow;
+  for (auto* route : affected) {
+    const bool deleteRow = remove &&
+        std::find(routes.begin(), routes.end(), route) != routes.end();
+    if (std::find(m_RunningRouteMaps.begin(), m_RunningRouteMaps.end(),
+                  route) != m_RunningRouteMaps.end()) {
+      auto pending = m_PendingRouteStops.try_emplace(route);
+      auto& request = pending.first->second;
+      request.remove |= deleteRow;
+      if (request.remove) request.validated.reset();
+      else if (pending.second) {
+        const auto candidates = route->ComparisonCandidates();
+        for (const auto& candidate : candidates) {
+          if (!candidate.result || !candidate.result->validation.passed ||
+              candidate.result->legs.empty())
+            continue;
+          if (!request.validated || candidate.result->legs.back().endTime <
+                  request.validated->result->legs.back().endTime)
+            request.validated = candidate;
+        }
+      }
+      if (pending.second) {
+        // Both workers and their data waits observe this flag. Leave the
+        // worker-owned result state alone until scheduler completion.
+        route->CancellationFlag()->store(true, std::memory_order_relaxed);
+        route->NotifyDataWaiters();
+      }
+      UpdateRouteMap(route);
+      continue;
+    }
+
+    const auto waiting = std::find(m_WaitingRouteMaps.begin(),
+                                   m_WaitingRouteMaps.end(), route);
+    if (waiting != m_WaitingRouteMaps.end()) {
+      m_WaitingRouteMaps.erase(waiting);
+      if (!deleteRow) FinishStoppedRoute(route, {});
+    }
+    if (deleteRow) removeNow.push_back(route);
+  }
+  if (!removeNow.empty()) DeleteRouteListRows(removeNow);
+  else {
+    SetEnableConfigurationMenu();
+    UpdateDialogs();
+    RequestRefresh(GetParent());
+  }
+}
+
+void WeatherRouting::FinishStoppedRoute(RouteMapOverlay* route,
+                                         const RouteStopRequest& request) {
+  if (!route->ReachedDestination() && request.validated) {
+    const auto& candidate = *request.validated;
+    route->SetRetainedCandidates({candidate});
+    route->InstallRetainedCandidate(candidate);
+  }
+  if (route->ReachedDestination()) {
+    ValidateCompletedRouteForDisplay(route);
+  } else {
+    m_positionOnRoute = nullptr;
+    auto diagnostics = route->GetDiagnostics();
+    diagnostics.cancelled = true;
+    route->Reset();
+    route->SetDiagnostics(std::move(diagnostics));
+  }
+  route->ReleaseGribTimelineFrameReference();
+  UpdateRouteMap(route);
+  m_ReportDialog.m_bReportStale = true;
+#ifndef __OCPN__ANDROID__
+  RefreshDepartureOptimizationResults({route});
+#endif
+}
+
+void WeatherRouting::DeleteRouteListRows(
+    const std::list<RouteMapOverlay*>& routes) {
+  auto* list = m_panel->m_lWeatherRoutes;
+  const long selectedRow =
+      list->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
+  DeleteRouteMaps(routes);
+  if (selectedRow >= 0 && list->GetItemCount() &&
+      list->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED) < 0) {
+    list->SetItemState(std::min(selectedRow, list->GetItemCount() - 1L),
+                       wxLIST_STATE_SELECTED, wxLIST_STATE_SELECTED);
+  }
+  RequestRefresh(GetParent());
+  ScheduleAutoSave();
 }
 
 #define FAIL(X)  \
@@ -10033,10 +10168,15 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
   long startWaitingMs = 0;
   long refreshDialogsMs = 0;
   std::vector<RouteMapOverlay*> completedRouteMaps;
+  std::list<RouteMapOverlay*> cancelledRowsToDelete;
   for (std::list<RouteMapOverlay*>::iterator it = m_RunningRouteMaps.begin();
        it != m_RunningRouteMaps.end();) {
     RouteMapOverlay* routemapoverlay = *it;
     if (!routemapoverlay->Running()) {
+      if (m_RoutePreparationDepth > 0 && IsStoppingRoute(routemapoverlay)) {
+        ++it;
+        continue;
+      }
       if (completedProcessed >= UI_TIMING_COMPLETED_ROUTES_PER_TICK) {
         completedBatchLimitHit = true;
         break;
@@ -10045,6 +10185,17 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
       wxStopWatch sectionTimer;
       routemapoverlay->DeleteThread();
       deleteThreadMs += sectionTimer.Time();
+
+      auto pending = m_PendingRouteStops.find(routemapoverlay);
+      if (pending != m_PendingRouteStops.end()) {
+        const auto request = std::move(pending->second);
+        m_PendingRouteStops.erase(pending);
+        it = m_RunningRouteMaps.erase(it);
+        if (request.remove) cancelledRowsToDelete.push_back(routemapoverlay);
+        else FinishStoppedRoute(routemapoverlay, request);
+        // A stopped leg cannot launch a recovery search or a continuation.
+        continue;
+      }
 
       RouteMapConfiguration postThreadConfiguration =
           routemapoverlay->GetConfiguration();
@@ -10188,6 +10339,8 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
     } else
       it++;
 
+    if (IsStoppingRoute(routemapoverlay)) continue;
+
     routemapoverlay->RequestModernPreview(livePreviewVisible && routemapoverlay->m_bEndRouteVisible &&
         (m_SettingsDialog.m_sIsoChronThickness->GetValue() > 0 ||
          m_SettingsDialog.m_sRouteThickness->GetValue() > 0));
@@ -10251,8 +10404,13 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
     AdvanceMultiLegSequence(routemapoverlay);
     AdvanceMultiLegDepartureOptimization(routemapoverlay);
   }
+  if (!cancelledRowsToDelete.empty())
+    DeleteRouteListRows(cancelledRowsToDelete);
+  if (completedProcessed > 0)
+    m_panel->m_gProgress->SetValue(m_RoutesToRun - m_WaitingRouteMaps.size() -
+                                   m_RunningRouteMaps.size());
   FinishChartSafetyComputeProgressIfDone();
-  if (!completedRouteMaps.empty()) SetEnableConfigurationMenu();
+  if (completedProcessed > 0) SetEnableConfigurationMenu();
   advanceMs += sectionTimer.Time();
 
   bool departure_candidates_active = false;
@@ -11001,8 +11159,13 @@ void WeatherRouting::SaveXML(wxString filename) {
 
 void WeatherRouting::SetEnableConfigurationMenu() {
   m_ConfigurationDialog.RefreshEditAvailability();
-  bool current = FirstCurrentRouteMap() != NULL;
-  const bool clearSelected = CanClearComputedResults(CurrentRouteMaps());
+  const auto selected = CurrentRouteMaps();
+  const bool current = !selected.empty();
+  const bool routeActionsAvailable =
+      m_RoutePreparationDepth == 0 && !m_DeferredRoutingStartPending;
+  const bool canDelete = routeActionsAvailable && current;
+  const bool canStop = CanStopSelectedRoutes(selected);
+  const bool clearSelected = CanClearComputedResults(selected);
   m_mClearResults->Enable(clearSelected);
   m_mClearResults1->Enable(clearSelected);
   std::list<RouteMapOverlay*> allRoutes;
@@ -11018,8 +11181,8 @@ void WeatherRouting::SetEnableConfigurationMenu() {
   m_mShowRoutingStatus1->Enable(current);
   m_mGoTo->Enable(current);
   m_mGoTo1->Enable(current);
-  m_mDelete->Enable(current);
-  m_mDelete1->Enable(current);
+  m_mDelete->Enable(canDelete);
+  m_mDelete1->Enable(canDelete);
   m_mCompute->Enable(current);
   m_mCompute1->Enable(current);
   m_mComputeMultiLegSequence1->Enable(current);
@@ -11032,11 +11195,15 @@ void WeatherRouting::SetEnableConfigurationMenu() {
   m_panel->m_bSimplifyRoute->Enable(current);
   m_panel->m_bSaveAsRoute->Enable(current);
 
-  m_mStop->Enable(m_WaitingRouteMaps.size() + m_RunningRouteMaps.size() > 0);
-  m_mStop1->Enable(m_WaitingRouteMaps.size() + m_RunningRouteMaps.size() > 0);
+  m_mStop->Enable(canStop);
+  m_mStop1->Enable(canStop);
+#ifndef __OCPN__ANDROID__
+  m_panel->m_bStopSelected->Enable(canStop);
+  m_panel->m_bDeleteSelected->Enable(canDelete);
+#endif
 
   bool cnt = m_panel->m_lWeatherRoutes->GetItemCount() > 0;
-  m_mDeleteAll->Enable(cnt);
+  m_mDeleteAll->Enable(routeActionsAvailable && cnt);
   m_mComputeAll->Enable(cnt);
   m_mComputeAll1->Enable(cnt);
   m_mSaveAllAsTracks->Enable(cnt);
@@ -11459,7 +11626,9 @@ void WeatherRoute::Update(WeatherRouting* wr, bool stateonly) {
                                    WeatherSource, WeatherSourceDetail);
   }
 
-  if (wr->IsPreparingChartSafety(routemapoverlay)) {
+  if (wr->IsStoppingRoute(routemapoverlay)) {
+    State = _("Stopping...");
+  } else if (wr->IsPreparingChartSafety(routemapoverlay)) {
     State = _("Preparing chart safety grid");
   } else if (!routemapoverlay->Valid()) {
     State = _("Cannot compute");
@@ -11480,12 +11649,13 @@ void WeatherRoute::Update(WeatherRouting* wr, bool stateonly) {
     if (routemapoverlay->Finished()) {
       if (routemapoverlay->ReachedDestination()) {
         const auto computed = routemapoverlay->GetComputedSearchSettings();
-        const auto& engine = computed.selectedEngine.empty() ? computed.engine : computed.selectedEngine;
+        const auto& engine = computed.DisplayEngine();
         weather_routing::RoutingEngineSettings winner;
         winner.SetEngineId(engine);
         const wxString title = engine == "quick3" ? _("Quick3 recovery") :
             winner.engine != weather_routing::RoutingEngine::Unsupported &&
-                    !weather_routing::IsCombinedEngine(winner.engine)
+                    winner.engine != weather_routing::RoutingEngine::Auto &&
+                    winner.engine != weather_routing::RoutingEngine::All
                 ? wxGetTranslation(weather_routing::EngineTitle(winner.engine))
                 : wxString();
         const wxString mode = computed.engine == "auto" ? _("Auto")
@@ -14220,7 +14390,8 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
           // Load each selected engine's immutable snapshot on the main thread.
           // An unavailable optional dataset rejects that engine, not the sequence.
           for (const auto engine : weather_routing::kSequenceEngines) {
-            if (!(configuration.EngineSettings.SelectedEngines() & weather_routing::EngineBit(engine)))
+            if (engine == weather_routing::RoutingEngine::Combination ||
+                !(configuration.EngineSettings.PreparedEngines() & weather_routing::EngineBit(engine)))
               continue;
             auto candidate = configuration;
             candidate.EngineSettings.engine = engine;
@@ -14627,7 +14798,7 @@ void WeatherRouting::StopAll() {
     // Wait for threads to finish
     while ((*it)->Running()) wxThread::Sleep(100);
 
-    (*it)->ResetFinished();
+    if (!IsStoppingRoute(*it)) (*it)->ResetFinished();
     (*it)->DeleteThread();
 
     if (progressdialog) progressdialog->Update(c++);
@@ -14646,6 +14817,14 @@ void WeatherRouting::StopAll() {
 
   m_RunningRouteMaps.clear();
   m_WaitingRouteMaps.clear();
+  auto pending = std::move(m_PendingRouteStops);
+  m_PendingRouteStops.clear();
+  std::list<RouteMapOverlay*> removeRows;
+  for (const auto& entry : pending) {
+    if (entry.second.remove) removeRows.push_back(entry.first);
+    else FinishStoppedRoute(entry.first, entry.second);
+  }
+  if (!removeRows.empty()) DeleteRouteListRows(removeRows);
   for (auto& group : m_DepartureChartGroups)
     group.second.showResultsWhenStarted = false;
   ReleaseGribTimelineCacheBatch();
@@ -14713,6 +14892,19 @@ void WeatherRouting::DeleteRouteMaps(
   bool current = false;
   for (std::list<RouteMapOverlay*>::iterator it = routemapoverlays.begin();
        it != routemapoverlays.end(); it++) {
+    m_PendingRouteStops.erase(*it);
+    m_SimplifiedRoutes.erase(*it);
+    if (std::find(m_SimplifiedRouteGroup.routes.begin(),
+                  m_SimplifiedRouteGroup.routes.end(), *it) !=
+        m_SimplifiedRouteGroup.routes.end())
+      m_SimplifiedRouteGroup = SimplifiedRouteGroupState();
+    for (auto& candidate : m_MultiLegOptimizationCandidates) {
+      auto leg = std::find(candidate.routes.begin(), candidate.routes.end(), *it);
+      if (leg == candidate.routes.end()) continue;
+      candidate.routes.erase(leg);
+      candidate.complete = false;
+      candidate.best = false;
+    }
     // Deleting a wxListCtrl row can synchronously change the selection and
     // bind the table to another member of this deletion batch. Check every
     // route as well as detaching the initially displayed route above.
@@ -14725,6 +14917,7 @@ void WeatherRouting::DeleteRouteMaps(
          cit != currentroutemaps.end(); cit++)
       if (*it == *cit) {
         current = true;
+        m_positionOnRoute = nullptr;
         break;
       }
 

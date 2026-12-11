@@ -294,6 +294,10 @@ public:
    */
   wxListCtrl* m_lWeatherRoutes;
   wxButton* m_bCompute;
+#ifndef __OCPN__ANDROID__
+  wxButton* m_bStopSelected;
+  wxButton* m_bDeleteSelected;
+#endif
   wxButton* m_bSaveAsTrack;
   wxButton* m_bSimplifyRoute;
   wxButton* m_bSaveAsRoute;

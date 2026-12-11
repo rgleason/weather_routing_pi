@@ -108,7 +108,8 @@ inline bool ConfinedDeparture(const wr::RoutingRequest& request,
 
 inline wr::RoutingResult CoastalIncumbent(
     const wr::RoutingRequest& request, const wr::RoutingEnvironment& environment,
-    std::shared_ptr<const wr::LandAndBoundaryProvider> geography) {
+    std::shared_ptr<const wr::LandAndBoundaryProvider> geography,
+    bool shareWorkAllowance = false, bool workBoundRecovery = false) {
   using weather_routing::native::AcceptedRoute;
   wr::RoutingResult result;
   result.status = wr::RoutingStatus::SearchIncomplete;
@@ -119,7 +120,13 @@ inline wr::RoutingResult CoastalIncumbent(
     options.step = trial.options.timeStep;
     options.maximumLayers = 4096;
     options.maximumProposals = std::min<std::uint64_t>(1000000, trial.limits.maximumGeneratedStates);
-    result = quick2_routing::Engine{}.routeCoastal(trial, environment, options).route;
+    auto attempt = quick2_routing::Engine{}.routeCoastal(trial, environment, options);
+    result = std::move(attempt.route);
+    if (shareWorkAllowance) {
+      const auto spent = std::max(result.diagnostics.generatedStates, attempt.frontier.proposals);
+      trial.limits.maximumGeneratedStates -= std::min(trial.limits.maximumGeneratedStates, spent);
+      result.diagnostics.generatedStates = spent;
+    }
     if (AcceptedRoute(result)) {
       result.searchVariant = "coastal-quick2-incumbent";
       result.engineIdentity = "quick2";
@@ -128,14 +135,25 @@ inline wr::RoutingResult CoastalIncumbent(
       if (!ConfinedDeparture(trial, result)) return result;
     }
   }
-  if (trial.cancellation.cancelled()) return result;
+  if (trial.cancellation.cancelled() || (shareWorkAllowance && !trial.limits.maximumGeneratedStates))
+    return result;
 
   Options options;
   options.geography = std::move(geography);
   options.recoverCoastal = true;
   options.recoverPassage = true;
+  options.workBoundRecovery = workBoundRecovery;
   auto fallback = search(trial, environment, options).route;
-  if (!PreferGuidedDeparture(fallback, result)) return result;
+  if (!PreferGuidedDeparture(fallback, result)) {
+    if (shareWorkAllowance) {
+      result.diagnostics.generatedStates += fallback.diagnostics.generatedStates;
+      for (const auto& reason : fallback.diagnostics.stageStopReasons)
+        if (reason.starts_with("Corridor wall-clock stop:"))
+          result.diagnostics.stageStopReasons.push_back(reason);
+    }
+    return result;
+  }
+  if (shareWorkAllowance) fallback.diagnostics.generatedStates += result.diagnostics.generatedStates;
   fallback.searchVariant = "coastal-corridor-incumbent";
   fallback.diagnostics.stageStopReasons.emplace_back(
       "Coastal departure stalled. Incumbent sailed with Corridor.");

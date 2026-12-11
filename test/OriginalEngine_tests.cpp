@@ -165,6 +165,29 @@ TEST(OriginalEngine, MissingRequestedDataAndCancellationCannotComplete) {
   EXPECT_EQ(cancelled.status, wr::RoutingStatus::Cancelled);
   EXPECT_TRUE(cancelled.legs.empty());
 }
+
+TEST(OriginalEngine, WorkBoundSearchKeepsGeometryLimitsAndCancellation) {
+  auto r = request();
+  original_routing::Options options;
+  options.maximumRuntime = std::chrono::milliseconds{1};
+  options.workBoundSearch = true;
+  options.optimizeTacking = true;
+  const auto complete = original_routing::Engine{}.route(r, environment(), options);
+  ASSERT_TRUE(complete.validation.passed) << complete.message;
+  EXPECT_LT(wr::distanceNm(complete.legs.back().end, r.destination), .003);
+
+  options.maximumGeometryOperations = 1;
+  const auto limited = original_routing::Engine{}.route(r, environment(), options);
+  EXPECT_EQ(limited.status, wr::RoutingStatus::ResourceLimitReached);
+  EXPECT_TRUE(limited.legs.empty());
+
+  options.maximumGeometryOperations = 200000000;
+  r.cancellation.cancel();
+  const auto cancelled = original_routing::Engine{}.route(r, environment(), options);
+  EXPECT_EQ(cancelled.status, wr::RoutingStatus::Cancelled);
+  EXPECT_TRUE(cancelled.legs.empty());
+}
+
 TEST(OriginalEngine, ConcurrentRequestsKeepBoatProvidersIndependent) {
   auto fast = std::async(std::launch::async, [] {
     return original_routing::Engine{}.route(request(), environment(8));

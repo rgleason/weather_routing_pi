@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <functional>
+#include <span>
 #include "supercpn/weather_routing/Engine.h"
 
 namespace quick2_adaptive {
@@ -22,6 +23,8 @@ struct Options {
   std::uint64_t maximumProposals{2000000};
   std::uint64_t maximumLineageNodes{50000};
   unsigned maximumValidatedCandidates{8};
+  // Applied to a candidate's own track after chronological validation.
+  std::function<unsigned(std::span<const wr::RouteLeg>)> countLocalCrossings;
 };
 struct Diagnostics {
   std::uint64_t proposals{}, exactMotions{}, preparedMotions{}, duplicateCells{},
@@ -29,6 +32,7 @@ struct Diagnostics {
   std::uint64_t lineageNodes{}, searchArrayBytes{};
   unsigned layers{}, peakFrontier{}, validatedCandidates{};
   double proposalMs{}, materializeMs{}, validationMs{};
+  unsigned crossingRejectedCandidates{};
 };
 struct Result {
   wr::RoutingResult route;

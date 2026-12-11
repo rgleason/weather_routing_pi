@@ -351,6 +351,13 @@ Result Engine::route(const wr::RoutingRequest& request,
             request, environment, performance, legs, nullptr);
         r.diagnostics.validationSamples += validation.samples;
         if (validation.passed) {
+          const auto crossings = options.countLocalCrossings ? options.countLocalCrossings(legs) : 0;
+          if (crossings) {
+            ++d.crossingRejectedCandidates;
+            r.diagnostics.stageStopReasons.push_back(
+                "Quick2 rejected candidate with " + std::to_string(crossings) + " local crossings");
+            continue;
+          }
           r.legs = std::move(legs);
           r.validation = std::move(validation);
           r.status = wr::RoutingStatus::Complete;
@@ -380,6 +387,12 @@ Result Engine::route(const wr::RoutingRequest& request,
         }
       }
       d.validationMs += ms(validationStart);
+      if (d.crossingRejectedCandidates &&
+          d.validatedCandidates >= options.maximumValidatedCandidates) {
+        r.status = wr::RoutingStatus::ValidationFailure;
+        r.message = "Quick2 exhausted arrival candidates after rejecting crossing tracks";
+        return completeOutput();
+      }
       proposals.clear();
       next.clear();
       const auto proposalStart = Clock::now();
