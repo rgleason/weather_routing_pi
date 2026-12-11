@@ -9,7 +9,6 @@ import re
 import time
 from urllib.error import HTTPError
 from urllib.parse import quote, urlparse
-from urllib.request import urlopen
 
 spec = importlib.util.spec_from_file_location(
     "publication", Path(__file__).with_name("prepare-alpha-artifacts.py"))
@@ -30,7 +29,7 @@ EXPECTED_JOBS = set(TARGETS) | {name + "-api122" for name in TARGETS} | SUPPLEME
 
 
 def fetch_json(path):
-    with urlopen("https://circleci.com" + path, timeout=30) as response:
+    with publication.circleci_open("https://circleci.com" + path, timeout=30) as response:
         return json.load(response)
 
 def check_source(workflow, pipeline, jobs, channel):
@@ -70,7 +69,8 @@ def download(artifact, destination):
     try:
         for attempt in range(3):
             try:
-                with urlopen(artifact["url"], timeout=45) as response, temporary.open("wb") as stream:
+                with publication.circleci_open(artifact["url"], timeout=45) as response, \
+                        temporary.open("wb") as stream:
                     while block := response.read(1024 * 1024):
                         stream.write(block)
                 temporary.replace(destination)

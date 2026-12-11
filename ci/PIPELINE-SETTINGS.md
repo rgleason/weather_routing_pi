@@ -138,5 +138,12 @@ restricted to this project and to `pipeline.git.branch == "master"`.
 | `CATALOGUE_GITHUB_TOKEN` | Scenarios 2B and 3 (upstream PR) | Classic, only `public_repo`, created by rgleason |
 | `CATALOGUE_FORK_TOKEN` | Scenario 4 only (fork test) | Fine-grained, only rgleason/plugins, Contents and Pull requests read/write. Not kept normally. |
 
+Optional, as a **project** environment variable (Project Settings → Environment
+Variables), not in the context:
+
+| Variable | Used by | Token |
+|---|---|---|
+| `CIRCLECI_READ_TOKEN` | Reusing an earlier workflow (`release_workflow_id`) and the catalogue PR jobs | CircleCI project API token, scope Read Only. Only needed if downloading an earlier workflow's artifacts fails with 404 or 401; without it the requests are anonymous. |
+
 The names are spelled with "-UE", exactly as above. If a token ever appears in a log or a
 message, revoke it on GitHub immediately and make a new one.

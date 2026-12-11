@@ -101,6 +101,11 @@ command line, never prints git commands, and pushes over HTTPS rather than
 through CircleCI's read-only SSH deploy key. If a token ever appears in a log,
 revoke it on GitHub immediately.
 
+Optional: `CIRCLECI_READ_TOKEN` (project environment variable, CircleCI API token with
+Read Only scope). `catalogue-pr-review` and `catalogue-pr-push` read the deploy workflow's
+artifacts anonymously; add the token only if that fails with 404 or 401. See
+[`../RELEASE-PIPELINE.md`](../RELEASE-PIPELINE.md#one-time-setup).
+
 ## Triggering the PR
 
 Use the workflow ID of the deploy workflow, the one that ran `publish-reviewed`:
