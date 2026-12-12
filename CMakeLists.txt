@@ -220,6 +220,13 @@ if(MSVC)
   add_compile_options(/Zc:__cplusplus)
 endif()
 
+if(APPLE)
+  # Xcode 16.4 libc++ includes <format> from <ostream> in C++20 mode, triggering
+  # availability guards for floating-point std::to_chars (requires macOS 13.3+).
+  # Disabling the guards lets us keep the macOS 11.0 deployment target.
+  add_compile_definitions(_LIBCPP_DISABLE_AVAILABILITY)
+endif()
+
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 ##========================================================
