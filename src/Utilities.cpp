@@ -90,6 +90,10 @@ wxString calculateTimeDelta(wxDateTime startTime, wxDateTime endTime) {
   wxString timeStr;
   if (startTime.IsValid() && endTime.IsValid()) {
     wxTimeSpan span = endTime - startTime;
+    // Round before splitting into days and hours so 59m30s carries over.
+    // Shorter trips display seconds and need no rounding.
+    if (span.GetHours() != 0)
+      span += wxTimeSpan::Seconds(span.IsNegative() ? -30 : 30);
     int days = span.GetDays();
     span -= wxTimeSpan::Days(days);
     int hours = span.GetHours();
@@ -101,7 +105,7 @@ wxString calculateTimeDelta(wxDateTime startTime, wxDateTime endTime) {
     timeStr =
         (days ? wxString::Format(_T("%dd "), days) : wxString()) +
         (hours || days
-             ? wxString::Format(_T("%02d:%02d"), hours, (int)round(minutes))
+             ? wxString::Format(_T("%02d:%02d"), hours, (int)minutes)
              : wxString::Format(_T("%02d %02d"), (int)floor(minutes), seconds));
   } else {
     timeStr = _("N/A");
