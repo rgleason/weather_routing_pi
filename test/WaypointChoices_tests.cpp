@@ -13,14 +13,14 @@ TEST(WaypointChoices, EmptyHostDoesNotAccessRouteManager) {
 TEST(WaypointChoices, SharedPointsDuplicateNamesAndMarksKeepHostOrder) {
   wxArrayString ids;
   for (auto id : {"mark", "b", "a", "gone"}) ids.Add(id);
-  std::vector<wxString> singles;
+  wxArrayString singles;
   auto rows = CollectWaypointChoices(ids, [](auto add) {
     add({"a", "Weather Route Point 2", 51, 1, 0});
     add({"b", "Weather Route Point 2", 52, 2, 0});
     add({"a", "Weather Route Point 2", 51, 1, 0});
     add({"unlisted", "Other", 53, 3, 0});
   }, [&](const wxString& id, RouteWaypointInfo& out) {
-    singles.push_back(id);
+    singles.Add(id);
     out = {id, "", 0, 0, 0};
     return id == "mark";
   });
@@ -31,7 +31,11 @@ TEST(WaypointChoices, SharedPointsDuplicateNamesAndMarksKeepHostOrder) {
   EXPECT_EQ(rows[1].lat, 52);
   EXPECT_EQ(rows[2].guid, "a");
   EXPECT_EQ(rows[1].name, rows[2].name);
-  EXPECT_EQ(singles, (std::vector<wxString>{"mark", "gone"}));
+  // wxWidgets 3.3 on MSVC imports the wxString vector specialization.
+  // Avoid linking its private unchecked iterators via vector equality.
+  ASSERT_EQ(singles.size(), 2u);
+  EXPECT_EQ(singles[0], "mark");
+  EXPECT_EQ(singles[1], "gone");
 }
 
 TEST(WaypointChoices, LargeRouteSetOnlyLooksUpStandaloneMarksIndividually) {
