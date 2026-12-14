@@ -36,6 +36,7 @@ bool Available();
 std::string Status();
 /** Confirm and return the post-provider-load global semantic ABI identity. */
 std::string ConfirmedIdentity();
+unsigned long long DependencyRevision();
 bool FlushCache();
 bool SetPersistentCacheEnabled(bool enabled);
 bool SavePersistentCache();
@@ -64,7 +65,8 @@ std::vector<std::pair<long, long>> AtlasCoverageTiles(
 void SetPrewarmCancellationFlag(const std::atomic_bool* flag);
 /** Install the independent cancellation flag used by interactive routing. */
 void SetInteractivePrewarmCancellationFlag(const std::atomic_bool* flag);
-bool PrewarmCancellationRequested();
+enum class PrewarmOwner { Route, IdleAtlas };
+bool PrewarmCancellationRequested(PrewarmOwner owner = PrewarmOwner::Route);
 // A zero time point disables the cooperative preparation deadline.
 void SetPrewarmDeadline(std::chrono::steady_clock::time_point deadline);
 

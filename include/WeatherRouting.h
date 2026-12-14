@@ -650,7 +650,9 @@ private:
    * @param routemapoverlay Pointer to the RouteMapOverlay to update
    */
   void UpdateRouteMap(RouteMapOverlay* routemapoverlay);
-  bool ValidateCompletedRouteForDisplay(RouteMapOverlay* routemapoverlay);
+  bool ValidateCompletedRouteForDisplay(
+      RouteMapOverlay* routemapoverlay,
+      const std::chrono::steady_clock::time_point* deadline = nullptr);
   /**
    * Updates a specific item in the weather routes list.
    *

@@ -288,11 +288,21 @@ bool WeatherRouting::RunRouteLifecycleContract(RouteMapOverlay* route) {
   OnWeatherTable(tableEvent);
   wxYield();
   auto* grid = m_RoutingTablePanel->m_gridWeatherTable;
-  check(pane.frame->GetSize().y > userSize.y &&
-            pane.frame->GetSize().x == userSize.x &&
-            pane.frame->GetPosition() == floatingPosition &&
-            grid->GetNumberRows() > 0 &&
-            grid->GetGridWindow()->GetClientSize().y >= grid->GetRowSize(0),
+  // GTK can deliver the frame resize and grid layout in separate turns.
+  // Wait only in this opt-in contract, retaining every geometry check.
+  const auto restored = [&] {
+    return pane.frame && pane.frame->GetSize().y > userSize.y &&
+           pane.frame->GetSize().x == userSize.x &&
+           pane.frame->GetPosition() == floatingPosition &&
+           grid->GetNumberRows() > 0 &&
+           grid->GetGridWindow()->GetClientSize().y >= grid->GetRowSize(0);
+  };
+  wxStopWatch layoutTimer;
+  while (!restored() && layoutTimer.Time() < 500) {
+    wxMilliSleep(5);
+    wxYield();
+  }
+  check(restored(),
         "weather_table_restores_collapsed_floating_height");
 
   pane.Hide();

@@ -146,24 +146,14 @@ public:
   static void IdentityCallback(void* context, const char* identity);
 
 private:
-  struct TileData {
-    int group_index{0};
-    long lat_tile{0};
-    long lon_tile{0};
-    double resolution{0.0};
-    int rows{0};
-    int cols{0};
-    int chart_db_index{-1};
-    int chart_scale{-1};
-    int source{PI_SEGMENT_SAFETY_SOURCE_NONE};
-    std::uint32_t hazard_summary_flags{0};
-    bool depth_complete{false};
-    std::string chart_path;
+  struct TileData : ChartHazardTile {
     std::string dependency_identity;
-    std::vector<unsigned short> hazard_flags;
-    std::vector<unsigned char> has_depth;
-    std::vector<float> min_depth_m;
   };
+
+  // The returned tile belongs to ram_ or scratch and must be consumed
+  // before releasing mutex_.
+  const TileData* LookupLocked(long lat_tile, long lon_tile,
+                               bool require_depth, TileData& scratch);
 
   struct RamEntry {
     TileData tile;

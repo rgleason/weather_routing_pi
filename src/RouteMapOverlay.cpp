@@ -35,6 +35,7 @@
 #include "Utilities.h"
 #include "Boat.h"
 #include "ConstraintChecker.h"
+#include "ChartSafetyHost.h"
 #include "OffshoreHazards.h"
 #include "weather_routing_pi.h"
 #include "WeatherDataProvider.h"
@@ -1085,7 +1086,8 @@ RouteMapOverlay::RetainedCandidates() {
 
 bool RouteMapOverlay::InstallRetainedCandidate(
     const weather_routing::RetainedRouteCandidate& candidate) {
-  if (Running() || !candidate.result || !candidate.result->validation.passed ||
+  if (Running() || DisplayValidationPending() || !candidate.result ||
+      !candidate.result->validation.passed ||
       candidate.result->legs.empty())
     return false;
   auto configuration = GetConfiguration();
@@ -1472,7 +1474,7 @@ static double GetPlatformScaleFactor() {
 void RouteMapOverlay::Render(wxDateTime time, SettingsDialog& settingsdialog,
                              piDC& dc, PlugIn_ViewPort& vp, bool justendroute,
                              RoutePoint* positionOnRoute) {
-  if (!m_bEndRouteVisible) return;
+  if (!m_bEndRouteVisible || DisplayValidationPending()) return;
   if (justendroute && !Running() && HasSelectedPartial()) {
     RenderPartialRoute(dc, vp);
     return;
@@ -2919,6 +2921,7 @@ bool RouteMapOverlay::HasComputedResults() {
 }
 
 void RouteMapOverlay::Clear() {
+  m_DisplayValidation.reset();
   RequestModernPreview(false);
   m_LivePreview.Begin();
   m_LivePreviewFrames.clear();
@@ -3130,9 +3133,15 @@ bool RouteMapOverlay::ValidateDestinationRouteLand(
 }
 
 bool RouteMapOverlay::ValidatePlottedDestinationRouteLand(
-    RouteMapConfiguration& configuration) {
-  if (!configuration.DetectLand) return true;
-  if (!Finished() || !ReachedDestination()) return true;
+    RouteMapConfiguration& configuration,
+    const std::chrono::steady_clock::time_point* deadline) {
+  using Validation = weather_routing::PlottedRouteValidation;
+  if (DisplayValidationPending() && !deadline) return false;
+  const bool resume = DisplayValidationPending();
+  if (!resume && (!configuration.DetectLand || !Finished() ||
+                  !ReachedDestination())) return true;
+  auto progress = std::move(m_DisplayValidation);
+  if (!progress) progress = std::make_unique<Validation>();
   wxStopWatch timer;
   RouteMapConfiguration validationConfiguration = configuration;
   const auto computed = GetComputedSearchSettings();
@@ -3169,129 +3178,83 @@ bool RouteMapOverlay::ValidatePlottedDestinationRouteLand(
   }
 
   std::list<PlotData>& plotdata = GetPlotData(false);
-  if (plotdata.empty()) return true;
+  if (plotdata.empty() && !deadline) return true;
+  Validation::Input input{};
+  input.margin = configuration.SafetyMarginLand;
+  input.depth = configuration.MinimumDepthMeters;
+  input.startReach = configuration.chart_safety_start_endpoint_reach_nm;
+  input.endReach = configuration.chart_safety_end_endpoint_reach_nm;
+  input.hazards = configuration.offshoreHazards;
+  using weather_routing::chart_safety_host::ConfirmedIdentity;
+  using weather_routing::chart_safety_host::DependencyRevision;
+  if (deadline) progress->Begin(input, ConfirmedIdentity, DependencyRevision);
+  const bool canYield = deadline && !input.identity.empty();
+  input.points.reserve(plotdata.size() + 2);
+  input.points.push_back({configuration.StartLat, configuration.StartLon, false});
+  for (const auto& point : plotdata)
+    input.points.push_back({point.lat, point.lon, point.coastalDepartureEgress});
+  input.points.push_back({configuration.EndLat, configuration.EndLon, false});
 
-  int checked_segments = 0;
-  double prev_lat = configuration.StartLat;
-  double prev_lon = configuration.StartLon;
-  bool have_prev = true;
-  bool previous_leg_coastal_egress = false;
-
-  for (std::list<PlotData>::const_iterator it = plotdata.begin();
-       it != plotdata.end(); ++it) {
-    if (have_prev) {
-      double bearing = 0.0;
-      double dist_nm = 0.0;
-      ll_gc_ll_reverse(prev_lat, prev_lon, it->lat, it->lon, &bearing,
-                       &dist_nm);
-      if (dist_nm < 1e-5) {
-        prev_lat = it->lat;
-        prev_lon = it->lon;
-        previous_leg_coastal_egress = it->coastalDepartureEgress;
-        continue;
-      }
-      wxString failure_reason;
-      RouteMapConfiguration segment_configuration = validationConfiguration;
-      if (!ConstraintChecker::CheckFinalRouteLandConstraint(
-              segment_configuration, prev_lat, prev_lon, it->lat, it->lon,
-              bearing, &failure_reason,
-              m_UsesModernNativeResult && previous_leg_coastal_egress,
-              m_UsesModernNativeResult &&
-                  std::abs(it->lat - configuration.EndLat) < 1e-8 &&
-                  std::abs(std::remainder(it->lon - configuration.EndLon,
-                                          360.0)) < 1e-8)) {
-        configuration.land_crossing = true;
-        if (failure_reason.IsEmpty())
-          failure_reason = _("Chart land crossing in final route");
-        SetFailureReason(failure_reason);
-        m_EndTime = wxDateTime();
-        SetFinished(false);
-        clear_destination_plotdata = true;
-        wxLogMessage(
-            "FINAL_ROUTE_SAFETY plotted_pass=0 route=\"%s -> %s\" "
-            "segment_index=%d start=(%.8f,%.8f) end=(%.8f,%.8f) "
-            "reason=\"%s\"",
-            configuration.Start, configuration.End, checked_segments + 1,
-            prev_lat, prev_lon, it->lat, it->lon, failure_reason);
-        wxLogMessage(
-            "WR_UI_TIMING ValidatePlottedDestinationRouteLand total_ms=%ld "
-            "route=\"%s -> %s\" segments=%d plot_points=%lu ui_thread=%d "
-            "pass=0",
-            timer.Time(), configuration.Start, configuration.End,
-            checked_segments + 1, static_cast<unsigned long>(plotdata.size()),
-            wxThread::IsMain() ? 1 : 0);
-        return false;
-      }
-      ++checked_segments;
-    }
-    prev_lat = it->lat;
-    prev_lon = it->lon;
-    previous_leg_coastal_egress = it->coastalDepartureEgress;
-    have_prev = true;
+  wxString reason;
+  const auto check = [&](const Validation::Point& from,
+                         const Validation::Point& to, bool last) {
+    double bearing = 0.0, distance = 0.0;
+    ll_gc_ll_reverse(from.lat, from.lon, to.lat, to.lon, &bearing, &distance);
+    if (distance < 1e-5) return true;
+    RouteMapConfiguration segment = validationConfiguration;
+    const bool arrival = last ||
+        (std::abs(to.lat - configuration.EndLat) < 1e-8 &&
+         std::abs(std::remainder(to.lon - configuration.EndLon, 360.0)) < 1e-8);
+    ++progress->checked;
+    return ConstraintChecker::CheckFinalRouteLandConstraint(
+        segment, from.lat, from.lon, to.lat, to.lon, bearing, &reason,
+        m_UsesModernNativeResult && from.egress,
+        m_UsesModernNativeResult && arrival);
+  };
+  auto result = Validation::Result::Rejected;
+  if (deadline && input.identity.empty()) {
+    reason = _("Chart safety data unavailable in final route");
+  } else if (plotdata.empty() || !configuration.DetectLand) {
+    reason = _("Route changed during chart validation. Recompute this passage.");
+  } else {
+    result = progress->Run(std::move(input), check, [&] {
+      return canYield && Validation::Clock::now() >= *deadline;
+    });
+    if (deadline)
+      result = progress->Finish(result, resume, ConfirmedIdentity, DependencyRevision);
   }
-
-  if (have_prev) {
-    double bearing = 0.0;
-    double dist_nm = 0.0;
-    ll_gc_ll_reverse(prev_lat, prev_lon, configuration.EndLat,
-                     configuration.EndLon, &bearing, &dist_nm);
-    if (dist_nm < 1e-5) {
-      wxLogMessage(
-          "FINAL_ROUTE_SAFETY display_validation route=\"%s -> %s\" "
-          "segments=%d plot_points=%lu pass=1",
-          configuration.Start, configuration.End, checked_segments,
-          static_cast<unsigned long>(plotdata.size()));
-      wxLogMessage(
-          "WR_UI_TIMING ValidatePlottedDestinationRouteLand total_ms=%ld "
-          "route=\"%s -> %s\" segments=%d plot_points=%lu ui_thread=%d "
-          "pass=1",
-          timer.Time(), configuration.Start, configuration.End,
-          checked_segments, static_cast<unsigned long>(plotdata.size()),
-          wxThread::IsMain() ? 1 : 0);
-      return true;
-    }
-    wxString failure_reason;
-    RouteMapConfiguration segment_configuration = validationConfiguration;
-    if (!ConstraintChecker::CheckFinalRouteLandConstraint(
-            segment_configuration, prev_lat, prev_lon, configuration.EndLat,
-            configuration.EndLon, bearing, &failure_reason,
-            m_UsesModernNativeResult && previous_leg_coastal_egress,
-            m_UsesModernNativeResult)) {
-      configuration.land_crossing = true;
-      if (failure_reason.IsEmpty())
-        failure_reason = _("Chart land crossing in final route");
-      SetFailureReason(failure_reason);
-      m_EndTime = wxDateTime();
-      SetFinished(false);
-      clear_destination_plotdata = true;
-      wxLogMessage(
-          "FINAL_ROUTE_SAFETY plotted_pass=0 route=\"%s -> %s\" "
-          "segment_index=%d start=(%.8f,%.8f) end=(%.8f,%.8f) "
-          "reason=\"%s\"",
-          configuration.Start, configuration.End, checked_segments + 1,
-          prev_lat, prev_lon, configuration.EndLat, configuration.EndLon,
-          failure_reason);
-      wxLogMessage(
-          "WR_UI_TIMING ValidatePlottedDestinationRouteLand total_ms=%ld "
-          "route=\"%s -> %s\" segments=%d plot_points=%lu ui_thread=%d "
-          "pass=0",
-          timer.Time(), configuration.Start, configuration.End,
-          checked_segments + 1, static_cast<unsigned long>(plotdata.size()),
-          wxThread::IsMain() ? 1 : 0);
-      return false;
-    }
-    ++checked_segments;
+  if (result == Validation::Result::Pending) {
+    progress->elapsedMs += timer.Time();
+    m_DisplayValidation = std::move(progress);
+    AwaitDisplayValidation();
+    wxLogMessage("WR_UI_TIMING plotted_validation_slice elapsed_ms=%ld "
+                 "checked=%d pending=1", timer.Time(), m_DisplayValidation->checked);
+    return false;
   }
-
-  wxLogMessage(
-      "FINAL_ROUTE_SAFETY plotted_pass=1 route=\"%s -> %s\" segments=%d",
-      configuration.Start, configuration.End, checked_segments);
+  const bool passed = result == Validation::Result::Passed;
+  if (!passed) {
+    configuration.land_crossing = true;
+    if (reason.empty()) reason = _("Chart land crossing in final route");
+    SetFailureReason(reason);
+    m_EndTime = wxDateTime();
+    SetFinished(false);
+    clear_destination_plotdata = true;
+    wxLogMessage("FINAL_ROUTE_SAFETY plotted_pass=0 route=\"%s -> %s\" "
+                 "segment_index=%d reason=\"%s\"", configuration.Start,
+                 configuration.End, progress->checked, reason);
+  } else {
+    if (resume) SetFinished(true);
+    wxLogMessage("FINAL_ROUTE_SAFETY plotted_pass=1 route=\"%s -> %s\" segments=%d",
+                 configuration.Start, configuration.End, progress->checked);
+  }
   wxLogMessage(
       "WR_UI_TIMING ValidatePlottedDestinationRouteLand total_ms=%ld "
-      "route=\"%s -> %s\" segments=%d plot_points=%lu ui_thread=%d pass=1",
-      timer.Time(), configuration.Start, configuration.End, checked_segments,
-      static_cast<unsigned long>(plotdata.size()), wxThread::IsMain() ? 1 : 0);
-  return true;
+      "route=\"%s -> %s\" segments=%d plot_points=%lu ui_thread=%d pass=%d",
+      progress->elapsedMs + timer.Time(), configuration.Start, configuration.End,
+      progress->checked,
+      static_cast<unsigned long>(plotdata.size()), wxThread::IsMain() ? 1 : 0,
+      passed ? 1 : 0);
+  return passed;
 }
 
 namespace {

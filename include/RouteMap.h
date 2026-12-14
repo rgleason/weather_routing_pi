@@ -1342,6 +1342,13 @@ protected:
     Unlock();
   }
 
+  // The worker has exited, but the plotted route has not passed its gate.
+  void AwaitDisplayValidation() {
+    Lock();
+    m_bReachedDestination = m_bFinished = false;
+    Unlock();
+  }
+
   void SetFinished(bool destination) {
     m_bReachedDestination = destination;
     m_bFinished = true;
