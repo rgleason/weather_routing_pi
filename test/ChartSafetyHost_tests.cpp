@@ -80,3 +80,21 @@ TEST(ChartSafetyHost,
   SetPrewarmCancellationFlag(nullptr);
   SetInteractivePrewarmCancellationFlag(nullptr);
 }
+
+TEST(ChartSafetyHost, IdleAtlasDoesNotInheritCompletedRouteCancellation) {
+  using namespace weather_routing::chart_safety_host;
+  std::atomic_bool stopped{true}, external{false};
+  SetInteractivePrewarmCancellationFlag(&stopped);
+  SetPrewarmCancellationFlag(&external);
+  EXPECT_TRUE(PrewarmCancellationRequested());
+  EXPECT_FALSE(PrewarmCancellationRequested(PrewarmOwner::IdleAtlas));
+  EXPECT_TRUE(PrewarmCancellationRequested());  // route flag was not cleared
+  external = true;
+  EXPECT_TRUE(PrewarmCancellationRequested(PrewarmOwner::IdleAtlas));
+  external = false;
+  SetPrewarmDeadline(std::chrono::steady_clock::now() - std::chrono::seconds(1));
+  EXPECT_TRUE(PrewarmCancellationRequested(PrewarmOwner::IdleAtlas));
+  SetPrewarmDeadline({});
+  SetPrewarmCancellationFlag(nullptr);
+  SetInteractivePrewarmCancellationFlag(nullptr);
+}

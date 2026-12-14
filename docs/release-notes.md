@@ -4,7 +4,8 @@
 responsive while validating a completed route. On chart-aware hosts, the
 final check of a native route can pause between plotted points. The route
 remains unavailable for output until validation finishes. If the plotted
-path or chart evidence changes, validation starts again.
+path or chart evidence changes, validation starts again. Background chart
+atlas preparation can resume after a route finishes.
 
 1.51.0 adds **Combination** as a selectable engine and places it first in
 the **Auto** and **All (slow)** engine lists. Auto accepts the first validated

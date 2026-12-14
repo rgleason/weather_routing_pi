@@ -251,12 +251,15 @@ double NormalizeLongitude(double longitude) {
   return longitude - 180.0;
 }
 
+using weather_routing::chart_safety_host::PrewarmOwner;
+
 bool RequestRawTiles(const std::set<std::pair<long, long>>& raw_tiles,
                      const PlugInSegmentSafetyOptions* options,
                      PlugInSegmentSafetyResult* result,
                      const weather_routing::chart_safety_host::
                          PrewarmProgressCallback& progress,
-                     bool allow_open_water = false) {
+                     bool allow_open_water = false,
+                     PrewarmOwner owner = PrewarmOwner::Route) {
   if (raw_tiles.empty() || !options || !ConfirmHostIdentity()) return false;
 
   std::vector<long> lat_tiles;
@@ -292,7 +295,7 @@ bool RequestRawTiles(const std::set<std::pair<long, long>>& raw_tiles,
   std::vector<signed char> open_water_state(lat_tiles.size(), -1);
   for (std::size_t offset = 0; offset < lat_tiles.size();
        offset += kExternalPrewarmBatchTiles) {
-    if (weather_routing::chart_safety_host::PrewarmCancellationRequested())
+    if (weather_routing::chart_safety_host::PrewarmCancellationRequested(owner))
       return false;
     const std::size_t count =
         std::min(kExternalPrewarmBatchTiles, lat_tiles.size() - offset);
@@ -300,7 +303,7 @@ bool RequestRawTiles(const std::set<std::pair<long, long>>& raw_tiles,
       std::vector<long> upcoming_lat, upcoming_lon;
       const auto last = std::min(lat_tiles.size(), offset+32);
       for (auto next=offset; next<last; ++next) {
-        if (weather_routing::chart_safety_host::PrewarmCancellationRequested()) return false;
+        if (weather_routing::chart_safety_host::PrewarmCancellationRequested(owner)) return false;
         if (open_water_state[next] < 0) {
           open_water_state[next] = try_open_water &&
               g_host.open_water(lat_tiles[next],lon_tiles[next],options) ? 1 : 0;
@@ -323,11 +326,11 @@ bool RequestRawTiles(const std::set<std::pair<long, long>>& raw_tiles,
     // confirmation and extraction while the worker is still busy. A declined
     // or failed helper naturally reaches the ordinary one-tile host path.
     while (helpers && g_host.helper_pending(lat_tiles[offset],lon_tiles[offset])) {
-      if (weather_routing::chart_safety_host::PrewarmCancellationRequested()) return false;
+      if (weather_routing::chart_safety_host::PrewarmCancellationRequested(owner)) return false;
       if (progress) progress(cached_tiles+offset,requested_tiles);
       wxYieldIfNeeded(); wxMilliSleep(2);
     }
-    if (weather_routing::chart_safety_host::PrewarmCancellationRequested()) return false;
+    if (weather_routing::chart_safety_host::PrewarmCancellationRequested(owner)) return false;
     batch_result = {}; batch_result.struct_size = sizeof(batch_result);
     if (!g_host.raw_tiles(lat_tiles.data()+offset,lon_tiles.data()+offset,
         static_cast<int>(count), options->check_depth != 0 ? 1 : 0, &batch_result)) return false;
@@ -370,7 +373,7 @@ bool RequestRawTiles(const std::set<std::pair<long, long>>& raw_tiles,
   if (geometry_tiles)
     wxLogMessage("WR_OPEN_WATER_PREWARM fine_tiles_avoided=%zu requested=%zu",
                  geometry_tiles, requested_tiles);
-  return !weather_routing::chart_safety_host::PrewarmCancellationRequested();
+  return !weather_routing::chart_safety_host::PrewarmCancellationRequested(owner);
 }
 
 bool PrewarmRawTiles(
@@ -814,7 +817,7 @@ void SetPrewarmDeadline(std::chrono::steady_clock::time_point deadline) {
       std::memory_order_release);
 }
 
-bool PrewarmCancellationRequested() {
+bool PrewarmCancellationRequested(PrewarmOwner owner) {
   const auto* flag =
       g_prewarm_cancellation.load(std::memory_order_acquire);
   const auto* interactive_flag =
@@ -822,8 +825,10 @@ bool PrewarmCancellationRequested() {
   const auto deadline = g_prewarm_deadline_ms.load(std::memory_order_acquire);
   const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
+  // StopAll also runs after normal completion. Its flag must remain set
+  // while nested preparation unwinds, but does not belong to the idle atlas.
   return (flag && flag->load(std::memory_order_relaxed)) ||
-         (interactive_flag &&
+         (owner == PrewarmOwner::Route && interactive_flag &&
           interactive_flag->load(std::memory_order_relaxed)) ||
          (deadline != 0 && now >= deadline);
 }
@@ -998,7 +1003,7 @@ bool PrewarmAtlasTiles(
   if (tiles.empty()) return true;
   return RequestRawTiles(
       std::set<std::pair<long, long>>(tiles.begin(), tiles.end()), options,
-      result, progress);
+      result, progress, false, PrewarmOwner::IdleAtlas);
 }
 
 bool PrewarmRouteMaskForPolylinesWithTileHalo(
