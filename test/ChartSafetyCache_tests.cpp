@@ -60,6 +60,29 @@ protected:
   PlugInSegmentSafetyTile tile_{};
 };
 
+TEST_F(ChartSafetyCacheTest, SnapshotsOwnOnlyActualCellsAndSurviveReplacement) {
+  weather_routing::ChartSafetyCache cache;
+  cache.Configure(path_.string(), 256, true);
+  cache.SetIdentity("chart-set-a");
+  hazards_[5] = 1;
+  StoreTile(&cache, 100, -20);
+  std::shared_ptr<const weather_routing::ChartHazardTile> snapshot;
+  ASSERT_TRUE(cache.LookupSnapshot(100, -20, true, &snapshot));
+  EXPECT_EQ(snapshot->hazard_flags, hazards_);
+  EXPECT_EQ(snapshot->has_depth, has_depth_);
+  EXPECT_EQ(snapshot->min_depth_m, depths_);
+  EXPECT_LT(snapshot->hazard_flags.capacity(), 256u * 256u);
+  EXPECT_LT(snapshot->has_depth.capacity(), 256u * 256u);
+  EXPECT_LT(snapshot->min_depth_m.capacity(), 256u * 256u);
+  hazards_[5] = 0;
+  StoreTile(&cache, 100, -20);
+  StoreTile(&cache, 101, -20, false);
+  EXPECT_FALSE(cache.LookupSnapshot(101, -20, true, &snapshot));
+  cache.SetIdentity("chart-set-b");
+  EXPECT_FALSE(cache.LookupSnapshot(100, -20, false, &snapshot));
+  EXPECT_EQ(snapshot->hazard_flags.at(5), 1);
+}
+
 TEST_F(ChartSafetyCacheTest, WarmRamLookupReturnsExactAuthoritativePayload) {
   weather_routing::ChartSafetyCache cache;
   cache.Configure(path_.string(), 256, true);
