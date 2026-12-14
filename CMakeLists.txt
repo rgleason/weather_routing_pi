@@ -96,7 +96,7 @@ set(LONG_DESCRIPTION
 
 set(VERSION_MAJOR "1")
 set(VERSION_MINOR "51")
-set(VERSION_PATCH "1")
+set(VERSION_PATCH "2")
 set(VERSION_TWEAK "0")
 # Keep all five approved source archives for verification and regression tests.
 # Packages ship only Crude, Low and Intermediate; High and Full are optional
@@ -302,6 +302,7 @@ SET(SRCS
             src/Boat.cpp
             src/RouteMap.cpp
             src/RouteMapOverlay.cpp
+            src/WaypointChoices.cpp
             src/RouteWaypointExtractor.cpp
             src/RouteWaypointValidation.cpp
             src/MultiLegRouteOutput.cpp
@@ -411,6 +412,7 @@ SET (HDRS
             include/DepartureScheduler.h
             include/RoutingQualityPolicy.h
             include/RoutingFootprint.h
+            include/WaypointChoices.h
             include/RouteWaypointExtractor.h
             include/RouteWaypointValidation.h
             include/RoutingTablePanel.h

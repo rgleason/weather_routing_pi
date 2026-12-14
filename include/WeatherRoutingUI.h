@@ -37,6 +37,13 @@
 #include <wx/checklst.h>
 #include <wx/dialog.h>
 #include <wx/combobox.h>
+// The desktop popup uses a virtual list. Keep wxQt's native Android picker.
+#if wxUSE_ODCOMBOBOX && !defined(__OCPN__ANDROID__)
+#include <wx/odcombo.h>
+using RoutingEndpointChoice = wxOwnerDrawnComboBox;
+#else
+using RoutingEndpointChoice = wxComboBox;
+#endif
 #include <wx/datectrl.h>
 #include <wx/dateevt.h>
 #include <wx/timectrl.h>
@@ -399,7 +406,7 @@ protected:
   wxRadioButton* m_rbStartPositionSelection;
   wxRadioButton* m_rbStartWaypointSelection;
   /** The starting point of the route. */
-  wxComboBox* m_cStart;
+  RoutingEndpointChoice* m_cStart;
   wxRadioButton* m_rbRouteByDepartureTime;
   wxRadioButton* m_rbRouteByArrivalTime;
   wxStaticText* m_staticTextPlannedTime;
@@ -466,7 +473,7 @@ protected:
   wxRadioButton* m_rbEndPositionSelection;
   wxRadioButton* m_rbEndWaypointSelection;
   /** The end point of the route. */
-  wxComboBox* m_cEnd;
+  RoutingEndpointChoice* m_cEnd;
   wxChoice* m_cRoutingEngine;
   wxChoice* m_cBasicRoutingMode;
   wxBoxSizer* m_sizerPassageDuration;

@@ -47,6 +47,8 @@
 #include "RoutingResourcePolicy.h"
 #include "RoutingDefaults.h"
 #include "RouteWaypointValidation.h"
+#include "WaypointChoices.h"
+#include <wx/wupdlock.h>
 #include "ReadOnlyGribForecastSettings.h"
 #include "ConfigurationDialog.h"
 #include "ChartSafetyDefaults.h"
@@ -224,30 +226,14 @@ bool GetWaypointByGuid(const wxString& guid, PlugIn_Waypoint* waypoint) {
   return !guid.IsEmpty() && GetSingleWaypoint(guid, waypoint);
 }
 
-bool FindWaypointByName(const wxString& name, PlugIn_Waypoint* waypoint,
-                        wxString* guid = nullptr) {
-  wxArrayString waypoint_guids = GetWaypointGUIDArray();
-  for (size_t i = 0; i < waypoint_guids.GetCount(); ++i) {
-    const wxString& waypoint_guid = waypoint_guids[i];
-    PlugIn_Waypoint candidate;
-    if (!GetSingleWaypoint(waypoint_guid, &candidate)) continue;
-    if (candidate.m_MarkName != name) continue;
-
-    if (waypoint) *waypoint = candidate;
-    if (guid) *guid = waypoint_guid;
-    return true;
-  }
-  return false;
-}
-
 wxString WaypointNameForGuid(const wxString& guid) {
   PlugIn_Waypoint waypoint;
   if (GetWaypointByGuid(guid, &waypoint)) return waypoint.m_MarkName;
   return wxEmptyString;
 }
 
-wxString GetWaypointGuidForSelection(wxComboBox* combo) {
-  if (!combo) return wxEmptyString;
+wxString GetWaypointGuidForSelection(RoutingEndpointChoice* combo) {
+  if (!combo || !combo->HasClientObjectData()) return wxEmptyString;
 
   int selection = combo->GetSelection();
   if (selection >= 0) {
@@ -255,13 +241,14 @@ wxString GetWaypointGuidForSelection(wxComboBox* combo) {
     if (data) return data->GetData();
   }
 
-  wxString guid;
-  FindWaypointByName(combo->GetValue(), nullptr, &guid);
-  return guid;
+  // Both controls are read-only. An empty selection has no identity.
+  // Never substitute the first of several identically named route points.
+  return wxEmptyString;
 }
 
-void SelectWaypointByGuid(wxComboBox* combo, const wxString& guid) {
+void SelectWaypointByGuid(RoutingEndpointChoice* combo, const wxString& guid) {
   if (guid.IsEmpty()) return;
+  combo->SetSelection(wxNOT_FOUND);
   for (unsigned i = 0; i < combo->GetCount(); ++i) {
     auto* data = dynamic_cast<wxStringClientData*>(combo->GetClientObject(i));
     if (data && data->GetData() == guid) {
@@ -1170,7 +1157,8 @@ void ConfigurationDialog::OnBoatFilename(wxCommandEvent& event) {
 #define SET_CONTROL(FIELD, CONTROL, SETTER, TYPE, NULLVALUE) \
   SET_CONTROL_VALUE((*it).FIELD, CONTROL, SETTER, TYPE, NULLVALUE)
 
-static void SetConfigurationChoiceValue(wxComboBox* combo,
+template <typename Choice>
+static void SetConfigurationChoiceValue(Choice* combo,
                                         const wxString& value) {
   combo->SetSelection(value.empty() ? wxNOT_FOUND
                                    : combo->FindString(value, true));
@@ -1536,23 +1524,33 @@ void ConfigurationDialog::ClearSources() {
 }
 
 void ConfigurationDialog::AddWaypoints(const bool toStart) {
-  wxComboBox* combo = toStart ? m_cStart : m_cEnd;
+  RoutingEndpointChoice* combo = toStart ? m_cStart : m_cEnd;
   wxString value = combo->GetValue();
+  const auto previous = GetWaypointGuidForSelection(combo);
+  const auto choices = weather_routing::ReadWaypointChoices();
+  wxWindowUpdateLocker lock(combo);
   combo->Clear();
-
-  wxArrayString waypoint_guids = GetWaypointGUIDArray();
-  for (size_t i = 0; i < waypoint_guids.GetCount(); ++i) {
-    const wxString& guid = waypoint_guids[i];
-    PlugIn_Waypoint waypoint;
-    if (GetSingleWaypoint(guid, &waypoint)) {
-      wxString label = weather_routing::HasPositionName(waypoint.m_MarkName)
-          ? waypoint.m_MarkName : _("Unnamed waypoint");
+  wxArrayString labels;
+  labels.Alloc(choices.size());
+  for (const auto& point : choices) {
+    wxString label = weather_routing::HasPositionName(point.name)
+        ? point.name : _("Unnamed waypoint");
 #ifdef __OCPN__ANDROID__
-      label = wxString::Format("%s  (%+.4f, %+.4f)",
-          label, waypoint.m_lat, waypoint.m_lon);
+    label = wxString::Format("%s  (%+.4f, %+.4f)", label, point.lat, point.lon);
 #endif
-      combo->Append(label, new wxStringClientData(guid));
-    }
+    labels.Add(label);
+  }
+  if (!labels.empty()) combo->Append(labels);
+  if (combo->GetCount() != choices.size()) {
+    combo->Clear();
+    return;
+  }
+  for (size_t i = 0; i < choices.size(); ++i)
+    combo->SetClientObject(i, new wxStringClientData(choices[i].guid));
+
+  if (!previous.empty()) {
+    SelectWaypointByGuid(combo, previous);
+    return;
   }
 
 #ifdef __OCPN__ANDROID__
@@ -1561,12 +1559,13 @@ void ConfigurationDialog::AddWaypoints(const bool toStart) {
     combo->SetSelection(selected >= 0 ? selected : 0);
   }
 #else
-  if (!value.IsEmpty()) combo->SetValue(value);
+  combo->SetSelection(value.empty() ? wxNOT_FOUND
+                                    : combo->FindString(value, true));
 #endif
 }
 
 void ConfigurationDialog::AddPositions(const bool toStart) {
-  wxComboBox* combo = toStart ? m_cStart : m_cEnd;
+  RoutingEndpointChoice* combo = toStart ? m_cStart : m_cEnd;
   wxString value = combo->GetValue();
   combo->Clear();
 
@@ -1580,7 +1579,8 @@ void ConfigurationDialog::AddPositions(const bool toStart) {
     combo->SetSelection(selected >= 0 ? selected : 0);
   }
 #else
-  if (!value.IsEmpty()) combo->SetValue(value);
+  combo->SetSelection(value.empty() ? wxNOT_FOUND
+                                    : combo->FindString(value, true));
 #endif
 }
 

@@ -1,5 +1,10 @@
 # Weather Routing release notes
 
+1.51.2 speeds up the Start and End waypoint lists when OpenCPN contains
+large saved routes. The lists still include standalone marks and route
+points. Calculating a passage and saving it as an OpenCPN route are
+separate operations. There is no need to delete saved routes to use this fix.
+
 1.51.1 reduces memory use during chart checks and keeps the interface
 responsive while validating a completed route. On chart-aware hosts, the
 final check of a native route can pause between plotted points. The route

@@ -1300,7 +1300,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   fgSizer60->Add(startSelectionSizer, 0, wxEXPAND, 5);
 
   m_cStart =
-      new wxComboBox(sbStart->GetStaticBox(), wxID_ANY, wxEmptyString,
+      new RoutingEndpointChoice(sbStart->GetStaticBox(), wxID_ANY, wxEmptyString,
                      wxDefaultPosition, wxDefaultSize, 0, NULL, wxCB_READONLY);
   m_cStart->SetToolTip(
       _("Choose the starting position from the list of available positions"));
@@ -1716,7 +1716,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   sbEnd->Add(endSelectionSizer, 0, wxEXPAND, 5);
 
   m_cEnd =
-      new wxComboBox(sbEnd->GetStaticBox(), wxID_ANY, wxEmptyString,
+      new RoutingEndpointChoice(sbEnd->GetStaticBox(), wxID_ANY, wxEmptyString,
                      wxDefaultPosition, wxDefaultSize, 0, NULL, wxCB_READONLY);
   m_cEnd->SetToolTip(_(
       "Choose the destination position from the list of available positions"));
