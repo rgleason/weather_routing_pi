@@ -27,6 +27,7 @@
 #include <map>
 
 #include "RoutingWorkerBudget.h"
+#include "PlottedRouteValidation.h"
 #include "RouteMap.h"
 #include "RoutingFootprint.h"
 #include "RoutingProgressState.h"
@@ -321,7 +322,9 @@ public:
    * than walking only the raw destination parent chain.
    */
   bool ValidatePlottedDestinationRouteLand(
-      RouteMapConfiguration& configuration);
+      RouteMapConfiguration& configuration,
+      const std::chrono::steady_clock::time_point* deadline = nullptr);
+  bool DisplayValidationPending() const { return !!m_DisplayValidation; }
 
   /**
    * Gets the end time of the route.
@@ -565,6 +568,7 @@ private:
   /** Pointer to the calculation thread. */
   RouteMapOverlayThread* m_Thread;
 
+  std::unique_ptr<weather_routing::PlottedRouteValidation> m_DisplayValidation;
   bool m_UsesModernNativeResult{false};
   bool m_ModernNativeCoastalEndpointLeeway{false};
   bool m_ModernNativeEstimatedPolar{false};

@@ -445,8 +445,9 @@ bool RunTileWorker(const wxString& directory) {
 
 
 namespace {
+std::atomic<unsigned long long> dependency_revision{0};
 void DependenciesChangedCallback(void*) {
-  if (g_evaluator) g_evaluator->ClearDerivedMasks();
+  InvalidateDerivedMasks();
 }
 }  // namespace
 
@@ -788,7 +789,10 @@ bool RemoveOpenWaterLayer() {
   return HasOpenWaterLayerImport() && g_host.remove_open_water_layer();
 }
 
+unsigned long long DependencyRevision() { return dependency_revision.load(); }
+
 void InvalidateDerivedMasks() {
+  ++dependency_revision;
   if (g_evaluator) g_evaluator->ClearDerivedMasks();
 }
 

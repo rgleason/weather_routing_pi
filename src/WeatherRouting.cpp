@@ -8737,6 +8737,7 @@ void WeatherRouting::ApplyRouteListAction(
 
 void WeatherRouting::FinishStoppedRoute(RouteMapOverlay* route,
                                          const RouteStopRequest& request) {
+  if (route->DisplayValidationPending()) route->Reset();
   if (!route->ReachedDestination() && request.validated) {
     const auto& candidate = *request.validated;
     route->SetRetainedCandidates({candidate});
@@ -10159,6 +10160,11 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
   PlugInSegmentSafetyRequestServiceResult chartSafetyService = {};
   chartSafetyService.struct_size = sizeof(chartSafetyService);
   bool completedBatchLimitHit = false;
+  // One soft budget across all completed native routes. A host check is
+  // indivisible. Continue servicing other workers while validation waits.
+  const auto displayDeadline = std::chrono::steady_clock::now() +
+                               std::chrono::milliseconds(4);
+  bool displayYielded = false;
   long deleteThreadMs = 0;
   long finalValidationMs = 0;
   long updateRouteMs = 0;
@@ -10174,6 +10180,10 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
     RouteMapOverlay* routemapoverlay = *it;
     if (!routemapoverlay->Running()) {
       if (m_RoutePreparationDepth > 0 && IsStoppingRoute(routemapoverlay)) {
+        ++it;
+        continue;
+      }
+      if (displayYielded && !IsStoppingRoute(routemapoverlay)) {
         ++it;
         continue;
       }
@@ -10219,7 +10229,8 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
 
       RouteMapConfiguration completedConfiguration =
           routemapoverlay->GetConfiguration();
-      bool missingChartSafetyData =
+      const bool resuming = routemapoverlay->DisplayValidationPending();
+      bool missingChartSafetyData = !resuming &&
           completedConfiguration.chart_safety_missing_tile_rejections > 0 &&
           !routemapoverlay->ReachedDestination();
       bool retryChartSafetyUse = false;
@@ -10249,8 +10260,8 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
         RetryRouteAfterMissingChartSafetyTiles(routemapoverlay);
       }
 
-      if (m_ChartSafetyComputeProgressActive && !m_ActiveMultiLegSequence &&
-          !m_ActiveMultiLegDepartureOptimization) {
+      if (!resuming && m_ChartSafetyComputeProgressActive &&
+          !m_ActiveMultiLegSequence && !m_ActiveMultiLegDepartureOptimization) {
         UpdateChartSafetyComputeProgress(
             _("Validating final route"), routemapoverlay,
             m_ChartSafetyComputeProgressCompletedRoutes,
@@ -10258,8 +10269,16 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
                   m_ChartSafetyComputeProgressStartedRoutes));
       }
       sectionTimer.Start();
-      ValidateCompletedRouteForDisplay(routemapoverlay);
+      ValidateCompletedRouteForDisplay(routemapoverlay, &displayDeadline);
       finalValidationMs += sectionTimer.Time();
+      if (routemapoverlay->DisplayValidationPending()) {
+        displayYielded = true;
+        --completedProcessed;
+        ++it;
+        continue;
+      }
+      if (std::chrono::steady_clock::now() >= displayDeadline)
+        displayYielded = true;
 
       bool retryWithChartSafetyPropagation =
           !routemapoverlay->ReachedDestination() &&
@@ -10563,7 +10582,8 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
   } else {
     routineServiceLogCycles = 0;
   }
-  if (tickMs >= UI_TIMING_LOG_THRESHOLD_MS || completedProcessed > 0 ||
+  if (tickMs >= UI_TIMING_LOG_THRESHOLD_MS || displayYielded ||
+      completedProcessed > 0 ||
       periodicServiceLog || completedBatchLimitHit) {
     wxLogMessage(
         "WR_UI_TIMING OnComputationTimer tick_ms=%ld running_before=%d "
@@ -10601,7 +10621,7 @@ void WeatherRouting::OnComputationTimer(wxTimerEvent&) {
     // idle cadence when no request was present so ordinary GUI work is not
     // needlessly churned.
     const int nextIntervalMs =
-        gribRequests > 0 || chartSafetyRequestsServiced > 0 ||
+        displayYielded || gribRequests > 0 || chartSafetyRequestsServiced > 0 ||
         std::any_of(m_RunningRouteMaps.begin(), m_RunningRouteMaps.end(),
             [](RouteMapOverlay* route) { return route->NeedsGrib(); })
             ? UI_TIMING_ACTIVE_SERVICE_INTERVAL_MS
@@ -11628,6 +11648,8 @@ void WeatherRoute::Update(WeatherRouting* wr, bool stateonly) {
 
   if (wr->IsStoppingRoute(routemapoverlay)) {
     State = _("Stopping...");
+  } else if (routemapoverlay->DisplayValidationPending()) {
+    State = _("Validating final route");
   } else if (wr->IsPreparingChartSafety(routemapoverlay)) {
     State = _("Preparing chart safety grid");
   } else if (!routemapoverlay->Valid()) {
@@ -12012,24 +12034,26 @@ void WeatherRouting::RebuildList() {
 }
 
 bool WeatherRouting::ValidateCompletedRouteForDisplay(
-    RouteMapOverlay* routemapoverlay) {
+    RouteMapOverlay* routemapoverlay,
+    const std::chrono::steady_clock::time_point* deadline) {
   wxStopWatch timer;
   if (!routemapoverlay) return true;
-  if (!routemapoverlay->Finished() || !routemapoverlay->ReachedDestination())
-    return true;
+  const bool resume = routemapoverlay->DisplayValidationPending();
+  if (!resume && (!routemapoverlay->Finished() ||
+                  !routemapoverlay->ReachedDestination())) return true;
 
   RouteMapConfiguration configuration = routemapoverlay->GetConfiguration();
-  if (!configuration.DetectLand) return true;
+  if (!resume && !configuration.DetectLand) return true;
 
   bool use_experimental_chart_safety = false;
   bool enforce_experimental_chart_safety = false;
   ReadExperimentalChartSafetySettings(use_experimental_chart_safety,
                                       enforce_experimental_chart_safety);
-  if (!use_experimental_chart_safety || !enforce_experimental_chart_safety)
+  if (!resume && (!use_experimental_chart_safety || !enforce_experimental_chart_safety))
     return true;
 
-  ConstraintChecker::ResetSegmentSafetyDiagnostics(
-      use_experimental_chart_safety, enforce_experimental_chart_safety);
+  // Do not downgrade an in-flight validation if settings change mid-route.
+  ConstraintChecker::ResetSegmentSafetyDiagnostics(true, true);
   ConstraintChecker::SetSegmentSafetyDiagnosticContext(wxString::Format(
       _("route_display route=\"%s to %s\" group=%s candidate_offset=%d "
         "leg=%d/%d"),
@@ -12039,10 +12063,11 @@ bool WeatherRouting::ValidateCompletedRouteForDisplay(
 
   bool valid =
       routemapoverlay->UsesModernNativeResult()
-          ? routemapoverlay->ValidatePlottedDestinationRouteLand(configuration)
+          ? routemapoverlay->ValidatePlottedDestinationRouteLand(configuration, deadline)
           : routemapoverlay->ValidateDestinationRouteLand(configuration) &&
                 routemapoverlay->ValidatePlottedDestinationRouteLand(
                     configuration);
+  if (routemapoverlay->DisplayValidationPending()) return false;
   routemapoverlay->SetConfigurationPreserveResult(configuration);
 
   long totalMs = timer.Time();
@@ -12068,6 +12093,7 @@ bool WeatherRouting::ValidateCompletedRouteForDisplay(
 
 bool WeatherRouting::ValidateRouteForOutput(RouteMapOverlay& routemapoverlay,
                                             const wxString& action) {
+  if (routemapoverlay.DisplayValidationPending()) return false;
   RouteMapConfiguration configuration = routemapoverlay.GetConfiguration();
   if (!configuration.DetectLand) return true;
 
@@ -14798,6 +14824,7 @@ void WeatherRouting::StopAll() {
     // Wait for threads to finish
     while ((*it)->Running()) wxThread::Sleep(100);
 
+    if ((*it)->DisplayValidationPending()) (*it)->Reset();
     if (!IsStoppingRoute(*it)) (*it)->ResetFinished();
     (*it)->DeleteThread();
 

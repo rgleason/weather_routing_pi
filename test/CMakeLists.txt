@@ -51,6 +51,7 @@ set(TEST_SRC
     AdaptiveHeaders_compile.cpp
     ${WEATHER_ROUTING_SOURCE_DIR}/src/engine/adaptive/Quick2.cpp
     ${WEATHER_ROUTING_SOURCE_DIR}/src/engine/adaptive/StandardRecovery.cpp
+    PlottedRouteValidation_tests.cpp
     RouteWaypointValidation_tests.cpp
     RoutingEndpointPreflight_tests.cpp
     ${WEATHER_ROUTING_SOURCE_DIR}/src/RouteWaypointValidation.cpp

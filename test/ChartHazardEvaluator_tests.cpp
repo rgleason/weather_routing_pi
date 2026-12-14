@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ChartHazardEvaluator.h"
+#include "PlottedRouteValidation.h"
 #include "ChartSafetyCache.h"
 
 namespace {
@@ -264,5 +265,37 @@ TEST(ChartHazardEvaluator, DiagonalCornerAndBoundaryKeepAdjacentHazards) {
         (boundary ? 10.5 : 12.) * kResolution, 12 * kResolution,
         Options(), &result));
     EXPECT_EQ(result.status, PI_SEGMENT_SAFETY_CROSSES_LAND);
+  }
+}
+
+TEST(ChartHazardEvaluator, ResumedDisplayCheckRejectsMissingAndUnsafeFinalLegs) {
+  using Validation = weather_routing::PlottedRouteValidation;
+  using Result = Validation::Result;
+  for (int hazard : {0, 1, 2, 3}) {
+    weather_routing::ChartSafetyCache cache;
+    cache.Configure("", 64, false);
+    cache.SetIdentity("charts");
+    StoreTile(cache, 0, 0);
+    if (hazard != 3)
+      StoreTile(cache, 0, 1, hazard == 1 ? 16 : -1, 16,
+                hazard == 2 ? 16 : -1, 16);
+    weather_routing::ChartHazardEvaluator evaluator(cache);
+    Validation job;
+    Validation::Input route{{{.02, .01, false}, {.02, .03, false},
+                             {.02, .08, false}}, 0, 3, {}, "charts", 1};
+    auto options = Options();
+    options.check_depth = 1;
+    options.minimum_depth_m = 3;
+    auto validate = [&](auto from, auto to, bool) {
+      PlugInSegmentSafetyResult result{};
+      result.struct_size = sizeof(result);
+      return evaluator.CheckSegment(from.lat, from.lon, to.lat, to.lon,
+                                    options, &result) &&
+             result.status == PI_SEGMENT_SAFETY_SAFE;
+    };
+    auto yield = [] { return true; };
+    ASSERT_EQ(job.Run(route, validate, yield), Result::Pending);
+    EXPECT_EQ(job.Run(route, validate, yield),
+              hazard ? Result::Rejected : Result::Passed) << hazard;
   }
 }

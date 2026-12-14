@@ -36,6 +36,7 @@ bool Available();
 std::string Status();
 /** Confirm and return the post-provider-load global semantic ABI identity. */
 std::string ConfirmedIdentity();
+unsigned long long DependencyRevision();
 bool FlushCache();
 bool SetPersistentCacheEnabled(bool enabled);
 bool SavePersistentCache();
