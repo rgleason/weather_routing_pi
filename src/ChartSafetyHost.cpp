@@ -502,7 +502,11 @@ bool Initialize(ChartSafetyCache* cache) {
   callbacks.context = cache;
   callbacks.lookup = &ChartSafetyCache::LookupCallback;
   callbacks.store = &ChartSafetyCache::StoreCallback;
-  callbacks.identity_changed = &ChartSafetyCache::IdentityCallback;
+  callbacks.identity_changed = [](void* context, const char* identity) {
+    ChartSafetyCache::IdentityCallback(context, identity);
+    // Detect even an A -> B -> A group change between timer callbacks.
+    ++dependency_revision;
+  };
   callbacks.dependencies_changed = &DependenciesChangedCallback;
   if (!g_host.register_cache(&callbacks)) {
     g_host.available = false;

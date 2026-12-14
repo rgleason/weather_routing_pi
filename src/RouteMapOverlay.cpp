@@ -3185,10 +3185,9 @@ bool RouteMapOverlay::ValidatePlottedDestinationRouteLand(
   input.startReach = configuration.chart_safety_start_endpoint_reach_nm;
   input.endReach = configuration.chart_safety_end_endpoint_reach_nm;
   input.hazards = configuration.offshoreHazards;
-  if (deadline) {
-    input.identity = weather_routing::chart_safety_host::ConfirmedIdentity();
-    input.revision = weather_routing::chart_safety_host::DependencyRevision();
-  }
+  using weather_routing::chart_safety_host::ConfirmedIdentity;
+  using weather_routing::chart_safety_host::DependencyRevision;
+  if (deadline) progress->Begin(input, ConfirmedIdentity, DependencyRevision);
   const bool canYield = deadline && !input.identity.empty();
   input.points.reserve(plotdata.size() + 2);
   input.points.push_back({configuration.StartLat, configuration.StartLon, false});
@@ -3213,16 +3212,17 @@ bool RouteMapOverlay::ValidatePlottedDestinationRouteLand(
         m_UsesModernNativeResult && arrival);
   };
   auto result = Validation::Result::Rejected;
-  if (plotdata.empty() || !configuration.DetectLand) {
+  if (deadline && input.identity.empty()) {
+    reason = _("Chart safety data unavailable in final route");
+  } else if (plotdata.empty() || !configuration.DetectLand) {
     reason = _("Route changed during chart validation. Recompute this passage.");
   } else {
     result = progress->Run(std::move(input), check, [&] {
       return canYield && Validation::Clock::now() >= *deadline;
     });
+    if (deadline)
+      result = progress->Finish(result, resume, ConfirmedIdentity, DependencyRevision);
   }
-  if (deadline && result == Validation::Result::Passed &&
-      progress->input.revision != weather_routing::chart_safety_host::DependencyRevision())
-    result = Validation::Result::Pending;
   if (result == Validation::Result::Pending) {
     progress->elapsedMs += timer.Time();
     m_DisplayValidation = std::move(progress);

@@ -33,6 +33,34 @@ struct PlottedRouteValidation {
   int checked = 0;
   long elapsedMs = 0;
 
+  // Asking core to confirm the identity can walk the entire chart catalogue.
+  // Do it before starting and before releasing a resumed route, never once
+  // per point. Host callbacks invalidate the prefix between those checks.
+  template<class Confirm, class Revision>
+  void Begin(Input& current, Confirm confirm, Revision revision) const {
+    current.identity = input.identity.empty() || input.revision != revision()
+                           ? confirm() : input.identity;
+    current.revision = revision();
+  }
+
+  template<class Confirm, class Revision>
+  Result Finish(Result result, bool resumed, Confirm confirm, Revision revision) {
+    if (result == Result::Pending) return result;
+    if (resumed) {
+      const auto identity = confirm();
+      if (identity.empty()) return Result::Rejected;
+      if (identity != input.identity) {
+        input = {};
+        return Result::Pending;
+      }
+    }
+    if (revision() != input.revision) {
+      input = {};
+      return Result::Pending;
+    }
+    return result;
+  }
+
   template<class Check, class Expired>
   Result Run(Input current, Check check, Expired expired) {
     if (current != input) {

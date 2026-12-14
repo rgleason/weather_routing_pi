@@ -86,3 +86,36 @@ TEST(PlottedRouteValidation, SharedBudgetMakesProgressAndStopsOnOverrun) {
   EXPECT_EQ(ms, 9);
 }
 }  // namespace
+
+TEST(PlottedRouteValidation, ConfirmsCatalogueOnlyAtBoundariesAndRestartsOnChange) {
+  Validation job;
+  unsigned revision = 1;
+  auto version = [&] { return revision; };
+  int scans = 0, calls = 0;
+  auto confirm = [&] {
+    if (++scans == 2) ++revision;  // same group, changed catalogue at release
+    return std::string("charts");
+  };
+  for (int i = 0; i < 6; ++i) {
+    auto route = Passage();
+    job.Begin(route, confirm, version);
+    auto result = job.Run(route, [&](auto from, auto, bool) {
+      const auto expected = Passage();
+      EXPECT_EQ(from, expected.points.at(calls % 3));
+      ++calls;
+      return true;
+    }, [] { return true; });
+    EXPECT_EQ(job.Finish(result, i != 0, confirm, version),
+              i == 5 ? Result::Passed : Result::Pending);
+  }
+  EXPECT_EQ(scans, 4);
+  EXPECT_EQ(calls, 6);
+}
+
+TEST(PlottedRouteValidation, UnavailableIdentityBlocksResumedResult) {
+  Validation job;
+  EXPECT_EQ(job.Run(Passage(), [](auto, auto, bool) { return true; },
+                    [] { return false; }), Result::Passed);
+  EXPECT_EQ(job.Finish(Result::Passed, true, [] { return std::string{}; },
+                       [] { return 1u; }), Result::Rejected);
+}
