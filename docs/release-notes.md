@@ -1,5 +1,11 @@
 # Weather Routing release notes
 
+1.51.1 reduces memory use during chart checks and keeps the interface
+responsive while validating a completed route. On chart-aware hosts, the
+final check of a native route can pause between plotted points. The route
+remains unavailable for output until validation finishes. If the plotted
+path or chart evidence changes, validation starts again.
+
 1.51.0 adds **Combination** as a selectable engine and places it first in
 the **Auto** and **All (slow)** engine lists. Auto accepts the first validated
 route, with a bounded Combination follow-up that can replace it with an
