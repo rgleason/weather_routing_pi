@@ -53,6 +53,7 @@ set(TEST_SRC
     ${WEATHER_ROUTING_SOURCE_DIR}/src/engine/adaptive/StandardRecovery.cpp
     PlottedRouteValidation_tests.cpp
     RouteWaypointValidation_tests.cpp
+    WaypointChoices_tests.cpp
     RoutingEndpointPreflight_tests.cpp
     ${WEATHER_ROUTING_SOURCE_DIR}/src/RouteWaypointValidation.cpp
     RouteDiagnostics_tests.cpp

@@ -39,6 +39,7 @@ src/Polar.cpp
 src/Boat.cpp
 src/RouteMap.cpp
 src/RouteMapOverlay.cpp
+src/WaypointChoices.cpp
 src/RouteWaypointExtractor.cpp
 src/RouteWaypointValidation.cpp
 src/MultiLegRouteOutput.cpp
@@ -142,6 +143,7 @@ include/RouteComparisonDialog.h
 include/DepartureScheduler.h
 include/RoutingQualityPolicy.h
 include/RoutingFootprint.h
+include/WaypointChoices.h
 include/RouteWaypointExtractor.h
 include/RouteWaypointValidation.h
 include/RoutingTablePanel.h
