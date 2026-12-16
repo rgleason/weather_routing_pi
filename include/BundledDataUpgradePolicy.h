@@ -36,6 +36,7 @@ inline bool CanSkipBundledDataUpdate(int installed, int major, int minor) {
   if (major == 1 && minor == 49) return installed == 148;
   if (major == 1 && minor == 50) return installed == 149;
   if (major == 1 && minor == 51) return installed == 150;
+  if (major == 1 && minor == 52) return installed == 150 || installed == 151;
   return installed >= 124 && installed <= 132 && major == 1 &&
          minor >= 25 && minor <= 33;
 }

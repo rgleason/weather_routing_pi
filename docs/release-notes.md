@@ -1,5 +1,17 @@
 # Weather Routing release notes
 
+1.52.0 gives Quick a second search on eligible offshore passages. This also
+applies to Combination, including Auto when it uses Combination. Quick
+looks ahead for better winds away from the direct course. It keeps the
+original validated passage unless the new one passes validation and
+arrives earlier. The extra search can increase calculation time.
+
+This applies to adaptive departure-time routing with GRIB data covering
+at least 24 hours, a direct distance over 450 and up to 3,500 nautical miles,
+and both endpoints below 68 degrees of latitude north or south. Your
+course limits and land avoidance settings still apply. Forecast coverage
+does not extend further because of the extra search.
+
 1.51.2 speeds up the Start and End waypoint lists when OpenCPN contains
 large saved routes. The lists still include standalone marks and route
 points. Calculating a passage and saving it as an OpenCPN route are
