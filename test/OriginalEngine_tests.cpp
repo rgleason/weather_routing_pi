@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <gtest/gtest.h>
 #include "original_routing/Engine.h"
+#include "original_routing/Offshore.h"
 #include "original_routing/VisualizationSampler.h"
 #include "supercpn/weather_routing/CoastalEndpointPolicy.h"
 #include <future>
@@ -394,5 +395,105 @@ TEST(OriginalEngine, DefaultPolarChangingWindReachesActualDownwindDestination) {
       }
     }
   }
+}
+TEST(QuickOffshore, OnlyStrictlyEarlierValidatedArrivalCanReplaceBaseline) {
+  auto input = request();
+  auto baseline = original_routing::Engine{}.route(input, environment());
+  ASSERT_TRUE(baseline.validation.passed);
+  ASSERT_FALSE(baseline.legs.empty());
+  auto other = baseline;
+  const auto accepts = [&] {
+    return original_routing::improvesArrival(input, baseline, other);
+  };
+  EXPECT_FALSE(accepts());
+  other.legs.back().endTime += wr::Duration(1);
+  other.metrics.elapsed += wr::Duration(1);
+  EXPECT_FALSE(accepts());
+  other.legs.back().endTime -= wr::Duration(2);
+  other.metrics.elapsed -= wr::Duration(2);
+  ASSERT_TRUE(accepts());
+  const auto earlier = other;
+  other.validation.passed = false;
+  EXPECT_FALSE(accepts());
+  other = earlier;
+  other.status = wr::RoutingStatus::SearchIncomplete;
+  EXPECT_FALSE(accepts());
+  other = earlier;
+  other.legs.front().startTime += wr::Duration(1);
+  EXPECT_FALSE(accepts());
+  other = earlier;
+  other.legs.back().end.latitude += .01;
+  EXPECT_FALSE(accepts());
+  other = earlier;
+  other.metrics.elapsed -= wr::Duration(10);
+  EXPECT_FALSE(accepts());
+  other = earlier;
+  other.legs.clear();
+  EXPECT_FALSE(accepts());
+  other = earlier;
+  input.cancellation.cancel();
+  EXPECT_FALSE(accepts());
+}
+
+TEST(QuickOffshore, ShortRoutesMissingForecastAndCancellationAreSkipped) {
+  auto r = request();
+  const auto end = r.departure + std::chrono::hours(48);
+  auto e = environment();
+  auto call = [&] {
+    return original_routing::offshoreCandidate(r, e, {}, end);
+  };
+  EXPECT_FALSE(call());
+  r.destination = {-20, -170};
+  EXPECT_FALSE(original_routing::offshoreCandidate(r, e, {}, r.departure));
+  e.grib.reset();
+  EXPECT_FALSE(call());
+  e = environment();
+  r.cancellation.cancel();
+  EXPECT_FALSE(call());
+}
+
+TEST(QuickOffshore,
+     ForecastAcrossDatelineValidatesAndPreservesTheFasterResult) {
+  auto r = request();
+  r.destination = {-20, -170};
+  auto e = environment();
+  auto end = r.departure + std::chrono::hours(72);
+  auto baseline = original_routing::Engine{}.route(r, e);
+  ASSERT_TRUE(baseline.validation.passed);
+  auto trial = original_routing::offshoreCandidate(
+      r, e, {}, end, [](wr::GeoPoint p, wr::TimePoint) {
+        EXPECT_GE(p.longitude, -180.);
+        EXPECT_LE(p.longitude, 180.);
+        return wr::Vector2{0, -15};
+      });
+  ASSERT_TRUE(trial);
+  ASSERT_TRUE(trial->validation.passed) << trial->message;
+  EXPECT_TRUE(
+      wr::RouteValidator{}.validate(r, e, *e.performance, trial->legs).passed);
+  EXPECT_EQ(original_routing::improvesArrival(r, baseline, *trial),
+            trial->metrics.elapsed < baseline.metrics.elapsed);
+  EXPECT_TRUE(
+      original_routing::improvesArrival(r, wr::RoutingResult{}, *trial));
+}
+
+TEST(QuickOffshore, CancellationDuringGridDoesNotCancelParent) {
+  auto r = request();
+  r.destination = {-20, -170};
+  const auto stop = std::make_shared<std::atomic_bool>(false);
+  auto child = r;
+  child.cancellation = r.cancellation.bounded(
+      std::chrono::steady_clock::time_point::max(), stop);
+  unsigned calls = 0;
+  auto trial = original_routing::offshoreCandidate(
+      child, environment(), {}, r.departure + std::chrono::hours(72),
+      [&](wr::GeoPoint, wr::TimePoint) {
+        ++calls;
+        stop->store(true);
+        return wr::Vector2{0, -15};
+      });
+  EXPECT_GT(calls, 0u);
+  EXPECT_LT(calls, 500u);
+  EXPECT_FALSE(trial);
+  EXPECT_FALSE(r.cancellation.cancelled());
 }
 }  // namespace

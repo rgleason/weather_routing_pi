@@ -7,6 +7,7 @@
 #include "original_routing/VisualizationSampler.h"
 #include "supercpn/weather_routing/Preview.h"
 #include <array>
+#include "OffshoreField.h"
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -279,6 +280,7 @@ public:
   wr::RoutingEnvironment environment;
   wr::RoutingResult result;
   std::vector<wr::PerformanceCandidate> profiles;
+  const OffshoreField* field = nullptr;
   std::vector<double> angles;
   wr::RoutingStatus missingStatus{wr::RoutingStatus::NoFeasibleRoute};
   unsigned candidatesTried{};
@@ -327,8 +329,13 @@ public:
   unsigned confirmedMotions{};
   original_routing::VisualizationSampler visualizationSampler;
   Search(const wr::RoutingRequest& r, const wr::RoutingEnvironment& e,
-         const Options& o, bool refine = false)
-      : request(r), options(o), arena(r, o), preview(r), environment(e),
+         const Options& o, bool refine = false,
+         const OffshoreField* offshore = nullptr)
+      : request(r),
+        options(o),
+        arena(r, o),
+        preview(r),
+        environment(e),
         refineDeparture(refine) {
     if (e.grib)
       environment.grib = std::make_shared<GuardWeather>(
@@ -343,16 +350,18 @@ public:
         std::make_shared<GuardPerformance>(e.performance, arena);
     result.solverPath = wr::SolverPath::AdaptiveIsochrone;
     result.diagnostics.stagesAttempted.push_back(result.solverPath);
+    field = offshore;
+    const double step = field ? std::min(10., r.options.headingStepDegrees)
+                              : r.options.headingStepDegrees;
     const double lo = r.constraints.minimumTrueWindAngleDegrees,
                  hi = r.constraints.maximumTrueWindAngleDegrees;
-    for (double a = lo; a <= hi + 1e-8; a += r.options.headingStepDegrees)
-      angles.push_back(a);
+    for (double a = lo; a <= hi + 1e-8; a += step) angles.push_back(a);
     if (angles.empty() || angles.back() < hi - 1e-8) angles.push_back(hi);
     if (r.vessel.propulsion.allowMotor &&
         r.vessel.propulsion.motorBelowSailingSpeedKnots > 0) {
       // Additional headings are motor-only candidates. Selection and every
       // integration/replay sample still verify the low-sailing-STW condition.
-      for (double a = 0; a <= 180; a += r.options.headingStepDegrees)
+      for (double a = 0; a <= 180; a += step)
         if (a < lo - 1e-8 || a > hi + 1e-8) angles.push_back(a);
       if (hi < 180 - 1e-8 && angles.back() < 180 - 1e-8) angles.push_back(180);
     }
@@ -1741,6 +1750,19 @@ public:
                 wr::angularDifferenceDegrees(passageBearing, bearing) * std::acos(-1.) / 180.);
             sector = static_cast<unsigned>(std::clamp(12. + std::floor(across / 45.), 0., 23.));
           }
+          if (field) {
+            const double rad = std::acos(-1.) / 180.;
+            const double dev =
+                (wr::initialBearingDegrees(request.start, source->point) -
+                 passageBearing) *
+                rad;
+            const double lateral = fromStart * std::sin(dev);
+            sector = static_cast<unsigned>(std::clamp(
+                12. +
+                    std::floor(lateral / std::clamp(.13 * fromStart, 1., 45.)),
+                0., 23.));
+            remaining = field->estimate(source->point, source->time, direct);
+          }
           choices.push_back({source, remaining, sector});
         }
         point = point->next;
@@ -1756,6 +1778,12 @@ public:
     for (unsigned pass = 0; pass < 3 && shortlist.size() < maxShortlist; ++pass) {
       for (const auto& choice : choices) {
         if (shortlist.size() >= maxShortlist) break;
+        if (field) {
+          const double radius =
+              wr::distanceNm(request.start, choice.trace->point);
+          const double slack = std::clamp(.065 * radius, 1.5, 35.);
+          if (choice.remaining > choices.front().remaining + slack) continue;
+        }
         if (pass < 2 && sectors[choice.sector] > pass) continue;
         if (std::any_of(shortlist.begin(), shortlist.end(), [&](const auto& branch) {
               const auto* old = branch.proposal;
@@ -1775,7 +1803,15 @@ public:
         if (!branch.checked || branch.checked->time >= branch.proposal->time) continue;
         arena.checkpoint();
         const auto slice = std::min(wr::Duration{900}, branch.proposal->time - branch.checked->time);
-        auto* next = confirmSlice(branch.checked, branch.proposal->heading, slice);
+        double h = branch.proposal->heading;
+        if (field) {
+          auto w = weather(branch.checked->point, branch.checked->time);
+          if (w)
+            h = wr::normalizeHeading(
+                wr::vectorDirectionToDegrees(w->wind.velocity) + 180. +
+                branch.proposal->angle);
+        }
+        auto* next = confirmSlice(branch.checked, h, slice);
         branch.checked->release();
         branch.checked = next;
         advancing |= next && next->time < branch.proposal->time;
@@ -2034,7 +2070,9 @@ namespace original_routing {
 namespace {
 wr::RoutingResult runSearch(const wr::RoutingRequest& request,
                             const wr::RoutingEnvironment& environment,
-                            const Options& options, bool refineDeparture = false) {
+                            const Options& options,
+                            bool refineDeparture = false,
+                            const detail::OffshoreField* field = nullptr) {
   wr::RoutingResult invalid;
   std::unique_ptr<detail::Search> search;
   try {
@@ -2113,7 +2151,7 @@ wr::RoutingResult runSearch(const wr::RoutingRequest& request,
       return invalid;
     }
     search = std::make_unique<detail::Search>(request, environment, options,
-                                              refineDeparture);
+                                              refineDeparture, field);
     try {
       auto result = search->run();
       if (result.status != wr::RoutingStatus::Complete && options.recoverRepeatedPrefix &&
@@ -2157,6 +2195,27 @@ wr::RoutingResult runSearch(const wr::RoutingRequest& request,
   return invalid;
 }
 }  // namespace
+
+std::optional<wr::RoutingResult> offshoreCandidate(
+    wr::RoutingRequest request, const wr::RoutingEnvironment& environment,
+    Options options, wr::TimePoint forecastEnd, const WindHint& hint) {
+  if (request.cancellation.cancelled()) return {};
+  request.preview = {};
+  request.partials.reset();
+  request.progress = {};
+  request.cancellation = request.cancellation.bounded(
+      std::chrono::steady_clock::now() + std::chrono::seconds(90), nullptr);
+  detail::OffshoreField field;
+  if (!field.build(request, environment, forecastEnd, hint)) return {};
+  options.reanchorContours = true;
+  options.rejectLocalCrossings = true;
+  options.recoverRepeatedPrefix = true;
+  auto candidate = runSearch(request, environment, options, true, &field);
+  if (request.cancellation.cancelled()) return {};
+  candidate.engineIdentity = "original";
+  candidate.searchVariant = "quick-offshore-forecast";
+  return candidate;
+}
 
 wr::RoutingResult Engine::refineDeparture(const wr::RoutingRequest& request,
     const wr::RoutingEnvironment& environment, const Options& options,

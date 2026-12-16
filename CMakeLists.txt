@@ -95,8 +95,8 @@ set(LONG_DESCRIPTION
     "Plan sailing passages in OpenCPN using boat polars, GRIB forecasts and optional climatology. Compare routes across ten routing methods, optimise departure times, and review wind, current and wave exposure. Includes shoreline avoidance and optional chart-backed safety checks on compatible OpenCPN hosts.")
 
 set(VERSION_MAJOR "1")
-set(VERSION_MINOR "51")
-set(VERSION_PATCH "2")
+set(VERSION_MINOR "52")
+set(VERSION_PATCH "0")
 set(VERSION_TWEAK "0")
 # Keep all five approved source archives for verification and regression tests.
 # Packages ship only Crude, Low and Intermediate; High and Full are optional

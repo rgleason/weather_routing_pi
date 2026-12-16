@@ -66,6 +66,7 @@
 #include "engine/native/WeatherCoverage.h"
 #include "engine/native/NearbyWaveHeight.h"
 #include "original_routing/Engine.h"
+#include "original_routing/Offshore.h"
 #include "supercpn/weather_routing/AlternativeEngine.h"
 #include "supercpn/weather_routing/ArrivalPlanner.h"
 #include "supercpn/weather_routing/Engine.h"
@@ -230,6 +231,30 @@ public:
     // faster boat can complete within a shorter forecast.
     coverage.ends.reset();
     return coverage;
+  }
+
+  // Read each forecast slice once. Avoid populating the full route weather
+  // cache with millions of wind-only samples used solely for ranking.
+  original_routing::WindHint forecastHint() const {
+    return [this, frame = Shared_GribRecordSet{},
+            last = std::optional<wr::TimePoint>{}, ready = false](
+               wr::GeoPoint p, wr::TimePoint time) mutable -> wr::Vector2 {
+      if (!last || time != *last) {
+        last = time;
+        ready = acquireFrame(ToWx(time), frame);
+      }
+      const auto* records = ready ? frame.GetGribRecordSet() : nullptr;
+      double speed, angle;
+      if (!records || !records->m_GribRecordPtrArray[Idx_WIND_VX] ||
+          !records->m_GribRecordPtrArray[Idx_WIND_VY] ||
+          !GribRecord::getInterpolatedValues(
+              speed, angle, records->m_GribRecordPtrArray[Idx_WIND_VX],
+              records->m_GribRecordPtrArray[Idx_WIND_VY], p.longitude,
+              p.latitude))
+        return {};
+      return wr::speedDirectionToVector(
+          speed * (3.6 / 1.852) * configuration_.WindStrength, angle + 180.);
+    };
   }
 
   wr::ParameterCoverage forecastWindCoverage() const {
@@ -3682,6 +3707,112 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     }
   } catch (const std::exception& exception) {
     wxLogMessage("WR_COMFORT_SEARCH skipped reason=%s", wxString::FromUTF8(exception.what()));
+  }
+  // Run only after the normal portfolio (including any comfort alternatives)
+  // has finished. Never consume work reserved for a route we already find.
+  wxString offshoreFlag;
+  const auto offshoreDistance = wr::distanceNm(request.start, request.destination);
+  if (showEngineResults && !planArrival && configuration.UseGrib &&
+      configuration.AutomaticAdaptiveSettings &&
+      (configuration.EngineSettings.engine ==
+           weather_routing::RoutingEngine::Original ||
+       (combinationRoute && configuration.EngineSettings.engine !=
+                                weather_routing::RoutingEngine::All)) &&
+      !request.cancellation.cancelled() &&
+      result.status != wr::RoutingStatus::Cancelled &&
+      offshoreDistance > 450. && offshoreDistance <= 3500. &&
+      std::abs(request.start.latitude) < 68. &&
+      std::abs(request.destination.latitude) < 68. &&
+      (!wxGetEnv("WR_QUICK_OFFSHORE", &offshoreFlag) || offshoreFlag != "0")) {
+    using namespace weather_routing::native;
+    try {
+      auto settings = ConfigurationForSequenceEngine(configuration,
+                                                     SequenceEngine::Original);
+      settings.StartTime = ToWx(request.departure);
+      if (combinationRoute && settings.DetectLand) {
+        const int resolution = settings.EffectiveShorelineResolution();
+        settings.shoreline_dataset =
+            configuration.engine_shorelines.at(resolution);
+        settings.shoreline_description =
+            configuration.engine_shoreline_descriptions.at(resolution);
+      }
+      if (!settings.DetectLand || settings.shoreline_dataset) {
+        const auto stop = overlay.ComfortStopFlag();
+        auto provider =
+            std::make_shared<OpenCpnWeatherProvider>(overlay, settings, stop);
+        auto coverage = provider->forecastWindCoverage();
+        // Some plugin providers supply no expiry timestamp. Bound the
+        // estimate by actual forecast samples, never climatology.
+        if (!coverage.ends) {
+          for (int h = 3;
+               h <= 360 && !stop->load() && !request.cancellation.cancelled();
+               h += 3) {
+            auto t = request.departure + std::chrono::hours(h);
+            auto sample = provider->wind(request.start, t);
+            if (!sample.available ||
+                sample.metadata.source != wr::EnvironmentalSource::GribForecast)
+              break;
+            coverage.ends = t;
+          }
+        }
+        wxLogMessage(
+            "WR_OFFSHORE baseline_s=%lld horizon=%lld",
+            static_cast<long long>(result.metrics.elapsed.count()),
+            static_cast<long long>(
+                coverage.ends ? (*coverage.ends - request.departure).count()
+                              : 0));
+        if (coverage.ends && !stop->load()) {
+          auto input = BuildRequest(overlay, settings);
+          input.departure = request.departure;
+          input.passageDurationLimit = request.passageDurationLimit;
+          input.cancellation = request.cancellation.bounded(
+              std::chrono::steady_clock::time_point::max(), stop);
+          wr::RoutingEnvironment providers;
+          providers.grib = provider;
+          providers.performance =
+              std::make_shared<OpenCpnPerformanceModel>(settings);
+          providers.landAndBoundaries =
+              std::make_shared<OpenCpnLandProvider>(overlay, settings, stop);
+          providers.memberIdentity = "OpenCPN native deterministic";
+          original_routing::Options options;
+          options.captureVisualization = true;
+          options.allowCoastalEndpointLeeway = true;
+          options.optimizeTacking = settings.OptimizeTacking;
+          const auto began = std::chrono::steady_clock::now();
+          auto alt = original_routing::offshoreCandidate(
+              input, providers, options, *coverage.ends,
+              provider->forecastHint());
+          bool better =
+              alt && original_routing::improvesArrival(input, result, *alt) &&
+              !combination::localCrossings(alt->legs) &&
+              AcceptAdaptiveGeometry(settings, input, *alt) &&
+              !input.cancellation.cancelled();
+          wxLogMessage(
+              "WR_OFFSHORE candidate_s=%lld improved=%d elapsed_ms=%lld "
+              "message=%s",
+              static_cast<long long>(alt ? alt->metrics.elapsed.count() : 0),
+              better,
+              static_cast<long long>(
+                  std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - began)
+                      .count()),
+              wxString::FromUTF8(alt ? alt->message.c_str() : "no candidate"));
+          if (better) {
+            weather_routing::UseValidatedSourceReporting(*alt);
+            auto retained =
+                weather_routing::RetainRouteCandidate(*alt, settings);
+            if (!input.cancellation.cancelled()) {
+              retainedCandidates.push_back(
+                  overlay.PublishCandidate(std::move(retained)));
+              result = std::move(*alt);
+            }
+          }
+        }
+      }
+    } catch (const std::exception& ex) {
+      wxLogMessage("WR_OFFSHORE skipped reason=%s",
+                   wxString::FromUTF8(ex.what()));
+    }
   }
   if (request.cancellation.cancelled()) {
     weather_routing::CancelRoutingResultKeepingDiagnostics(result);
