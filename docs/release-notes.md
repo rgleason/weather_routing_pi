@@ -1,5 +1,17 @@
 # Weather Routing release notes
 
+1.52.1 lets Quick compare approaches from the same isochrone after it finds
+a validated finish. A more distant position can offer a faster final leg.
+Quick keeps the first finish unless another route passes validation and
+arrives earlier. This can also improve Quick results within Combination.
+The extra checks use a portion of the work already done to set their budget
+and can increase calculation time.
+
+When Auto or Combination runs Quick's extra offshore search, it can reuse
+forecast coverage checks from the same departure. It still reads the
+weather for each new sample. Retained routes also reuse available gust
+readings where the plotted route has the same position and time.
+
 1.52.0 gives Quick a second search on eligible offshore passages. This also
 applies to Combination, including Auto when it uses Combination. Quick
 looks ahead for better winds away from the direct course. It keeps the

@@ -40,6 +40,8 @@ struct Options {
   std::function<void(const char*, const wr::RoutingResult&, double)> phaseObserver;
   // Zero retains the original per-bridge generated-state allowance only.
   std::uint64_t prefixBridgeOperations{};
+  // Optional comparison on the first front with a validated finish.
+  bool compareFinalApproaches{false};
 };
 
 // Stateless, reentrant engine. Providers belong to the request; sharing one

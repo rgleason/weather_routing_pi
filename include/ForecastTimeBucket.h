@@ -22,4 +22,23 @@ inline bool ForecastBucketChanges(unsigned before, unsigned centre,
                                   unsigned after) {
   return before != centre || centre != after;
 }
+
+// Only uniform buckets with wind at all three probes may skip a repeat
+// coverage check. Do not carry a failed request or a coverage boundary
+// forward into the optional offshore search.
+struct ForecastBucketDecision {
+  bool precise{};
+  bool uniformWind{};
+  bool currents{};
+
+  bool reusable(bool useCurrents) const {
+    return uniformWind && !precise && currents == useCurrents;
+  }
+};
+
+inline ForecastBucketDecision ClassifyForecastBucket(
+    unsigned before, unsigned centre, unsigned after, bool currents) {
+  const bool precise = ForecastBucketChanges(before, centre, after);
+  return {precise, !precise && (centre & 1U) != 0, currents};
+}
 }  // namespace weather_routing

@@ -1141,7 +1141,7 @@ public:
   // The contour supplies a geographic target, while Meridian-style lazy
   // ordering decides which short motions to integrate. Distinct initial
   // headings get turns independently, even when one heading ranks best.
-  bool candidate(Trace* end) {
+  bool candidate(Trace* end, std::optional<wr::TimePoint> earlierThan = {}) {
     if (candidatesTried >= options.maximumValidatedCandidates) return false;
     ++candidatesTried;
     interimBridgesThisCandidate = 0;
@@ -1227,10 +1227,12 @@ public:
         s = after(m);
       }
     }
-    return finishCandidate(s, std::move(legs));
+    return finishCandidate(s, std::move(legs), earlierThan);
   }
 
-  bool finishCandidate(const State& s, std::vector<wr::RouteLeg> legs) {
+  bool finishCandidate(const State& s, std::vector<wr::RouteLeg> legs,
+                       std::optional<wr::TimePoint> earlierThan = {}) {
+    if (earlierThan && s.time >= *earlierThan) return false;
     auto terminal =
         connect(s, request.destination, 0,
                 std::max(request.options.timeStep * 2, wr::Duration(1800)));
@@ -1241,6 +1243,8 @@ public:
       return false;
     }
     for (auto& m : *terminal) legs.push_back(m.leg);
+    if (earlierThan && (legs.empty() || legs.back().endTime >= *earlierThan))
+      return false;
     if (options.rejectLocalCrossings && hasLocalCrossing(legs)) {
       if (result.diagnostics.stageStopReasons.size() < 16)
         result.diagnostics.stageStopReasons.push_back("Rejected a local crossing before final replay");
@@ -1427,6 +1431,50 @@ public:
       return legs;
     }, request.environment};
   }
+  // Keep the first validated arrival. A more distant point on the same
+  // front may have a faster final tack or a better replayed prefix.
+  bool compareFinishes(const std::vector<std::pair<double, Trace*>>& nearest,
+                       std::size_t first) {
+    if (!options.compareFinalApproaches || result.legs.empty() ||
+        first + 1 >= nearest.size() ||
+        candidatesTried >= options.maximumValidatedCandidates)
+      return true;
+
+    // Check between approaches. One replay can exceed this soft allowance,
+    // but all existing per-search limits and cancellation checks still apply.
+    const auto start = arena.operations;
+    const auto allowance = std::max<std::uint64_t>(1000, start / 8);
+    auto best = std::move(result);
+    auto display = std::move(best.visualization);
+    for (auto n = first + 1; n < nearest.size() &&
+                            candidatesTried < options.maximumValidatedCandidates &&
+                            arena.operations - start < allowance; ++n) {
+      result = {};
+      result.solverPath = best.solverPath;
+      // The guarded providers count against this slot throughout the search.
+      result.diagnostics = std::move(best.diagnostics);
+      try {
+        if (candidate(nearest[n].second, best.legs.back().endTime)) {
+          best = std::move(result);
+          continue;
+        }
+      } catch (const Stop&) {
+        best.diagnostics = std::move(result.diagnostics);
+        break;
+      } catch (const std::bad_alloc&) {
+        best.diagnostics = std::move(result.diagnostics);
+        break;
+      }
+      best.diagnostics = std::move(result.diagnostics);
+    }
+    // Offshore has a private deadline. Its caller checks the parent token.
+    if (!field && request.cancellation.cancelled())
+      throw Stop{wr::RoutingStatus::Cancelled, "cancelled"};
+    result = std::move(best);
+    result.visualization = std::move(display);
+    return true;
+  }
+
   bool arrivals(const IsoRouteList& routes) {
     std::vector<std::pair<double, Trace*>> nearest;
     std::array<std::pair<double, Trace*>, 4> partialSeeds;
@@ -1463,7 +1511,7 @@ public:
               [](auto a, auto b) { return a.first < b.first; });
     for (std::size_t n = 0; n < std::min<std::size_t>(nearest.size(), 8); ++n) {
       if (candidatesTried >= options.maximumValidatedCandidates) break;
-      if (candidate(nearest[n].second)) return true;
+      if (candidate(nearest[n].second)) return compareFinishes(nearest, n);
     }
     if (!failedReplays.empty() && !checkedAlternateBranches && nearest.size() > 8) {
       checkedAlternateBranches = true;
@@ -1483,7 +1531,7 @@ public:
           result.diagnostics.stageStopReasons.push_back(
               "Quick validated an arrival through a different early branch");
           result.searchVariant = "quick-alternate-early-branch";
-          return true;
+          return compareFinishes(nearest, n);
         }
       }
       result.diagnostics.stageStopReasons.push_back(
@@ -2203,7 +2251,8 @@ std::optional<wr::RoutingResult> offshoreCandidate(
   request.preview = {};
   request.partials.reset();
   request.progress = {};
-  request.cancellation = request.cancellation.bounded(
+  const auto parent = request.cancellation;
+  request.cancellation = parent.bounded(
       std::chrono::steady_clock::now() + std::chrono::seconds(90), nullptr);
   detail::OffshoreField field;
   if (!field.build(request, environment, forecastEnd, hint)) return {};
@@ -2211,7 +2260,13 @@ std::optional<wr::RoutingResult> offshoreCandidate(
   options.rejectLocalCrossings = true;
   options.recoverRepeatedPrefix = true;
   auto candidate = runSearch(request, environment, options, true, &field);
-  if (request.cancellation.cancelled()) return {};
+  // A private timeout during optional comparisons must not discard a
+  // validated finish. Cancellation of the caller still takes precedence.
+  if (parent.cancelled() ||
+      (request.cancellation.cancelled() &&
+       (!options.compareFinalApproaches || !candidate.validation.passed ||
+        candidate.status != wr::RoutingStatus::Complete)))
+    return {};
   candidate.engineIdentity = "original";
   candidate.searchVariant = "quick-offshore-forecast";
   return candidate;

@@ -11,8 +11,20 @@ namespace weather_routing::native {
 // service is still available. Never substitute sustained wind for absent gusts.
 template <class Sampler>
 void PopulateRouteGusts(
-    std::vector<supercpn::weather_routing::RouteLeg>& legs, Sampler sample) {
-  for (auto& leg : legs) {
+    std::vector<supercpn::weather_routing::RouteLeg>& legs, Sampler sample,
+    const std::vector<supercpn::weather_routing::RouteLeg>* selected = nullptr) {
+  for (std::size_t i = 0; i < legs.size(); ++i) {
+    auto& leg = legs[i];
+    // The retained winner usually duplicates the plotted route. Reuse only
+    // successful samples from this capture at the exact same point and time.
+    if (selected && i < selected->size()) {
+      const auto& prior = (*selected)[i];
+      if (prior.windGustKnots && prior.startTime == leg.startTime &&
+          prior.start == leg.start) {
+        leg.windGustKnots = prior.windGustKnots;
+        continue;
+      }
+    }
     const double gust = sample(leg.start, leg.startTime);
     leg.windGustKnots = std::isfinite(gust) && gust >= 0.0
                             ? std::optional<double>{gust}
