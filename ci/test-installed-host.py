@@ -92,7 +92,13 @@ def display(environment, output):
         finally:
             os.close(read_fd)
             server.terminate()
-            server.wait(timeout=5)
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                # Reap only our private Xvfb child. Preserve the probe's exit
+                # status even when the display hangs during shutdown.
+                server.kill()
+                server.wait(timeout=5)
 
 
 def profile(output, identity):

@@ -3,6 +3,24 @@ set -eu
 
 export DEBIAN_FRONTEND=noninteractive
 
+# File retries alone cannot recover from indexes published mid-sync.
+# Fetch fresh signed metadata and require every source to succeed.
+refresh_indexes() {
+  for delay in 0 20 60; do
+    if [ "$delay" -gt 0 ]; then sleep "$delay"; fi
+    if apt-get -o APT::Update::Error-Mode=any \
+        -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true update; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+if [ "${1:-}" = --refresh-only ]; then
+  refresh_indexes
+  exit 0
+fi
+
 # Retry downloads up to 3 times to handle transient PPA 503 errors
 echo 'Acquire::Retries "3";' > /etc/apt/apt.conf.d/80-retries
 
@@ -45,7 +63,7 @@ set -- \
   libwxgtk3.2-dev \
   zlib1g-dev
 
-apt-get update
+refresh_indexes
 
 # Ubuntu's HTTP security mirror can return 404 for URL-encoded package names
 # which are available over HTTPS. Bootstrap the trust store in the base image.
@@ -55,13 +73,13 @@ if [ -f "$ubuntu_sources" ] &&
 then
   apt-get install -y --no-install-recommends ca-certificates
   sed -i -E 's@^URIs: http://((archive|security)\.ubuntu\.com/ubuntu/?$)@URIs: https://\1@' "$ubuntu_sources"
-  apt-get update
+  refresh_indexes
 fi
 
 if ! apt-get install -y --no-install-recommends "$@"; then
   # A mirror can replace a package between the index refresh and the download.
   # Refresh the indexes before retrying so apt can select the current version.
-  apt-get -o Acquire::http::No-Cache=true -o Acquire::https::No-Cache=true update
+  refresh_indexes
   apt-get install -y --no-install-recommends "$@"
 fi
 
