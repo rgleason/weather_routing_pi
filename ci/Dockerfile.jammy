@@ -4,17 +4,14 @@ FROM ${BASE_IMAGE}
 ENV DEBIAN_FRONTEND=noninteractive
 RUN printf '%s\n' 'Acquire::Retries "6";' 'Acquire::http::Timeout "30";' \
     'APT::Update::Error-Mode "any";' > /etc/apt/apt.conf.d/90-ci-downloads
-# A mirror can rotate Packages.gz mid-sync. Retry the entire refresh so
-# apt fetches fresh signed metadata and verifies the matching index again.
-RUN (apt-get update || \
-     (sleep 20 && apt-get -o Acquire::http::No-Cache=true update) || \
-     (sleep 60 && apt-get -o Acquire::http::No-Cache=true update)) \
+COPY install-debian-build-deps.sh /usr/local/bin/
+RUN /usr/local/bin/install-debian-build-deps.sh --refresh-only \
     && apt-get install -y --no-install-recommends ca-certificates \
+    && sed -i -E 's@http://((archive|security)\.ubuntu\.com/ubuntu)@https://\1@g' /etc/apt/sources.list \
     && rm -rf /var/lib/apt/lists/*
 # The OpenCPN PPA serves the host wxWidgets 3.2 ABI on Jammy.
 COPY opencpn-ppa.asc /usr/share/keyrings/opencpn-ppa.asc
 RUN printf '%s\n' \
     'deb [signed-by=/usr/share/keyrings/opencpn-ppa.asc] http://ppa.launchpad.net/opencpn/opencpn/ubuntu jammy main' \
     > /etc/apt/sources.list.d/opencpn.list
-COPY install-debian-build-deps.sh /usr/local/bin/
 RUN /usr/local/bin/install-debian-build-deps.sh
