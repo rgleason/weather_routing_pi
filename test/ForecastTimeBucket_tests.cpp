@@ -20,3 +20,18 @@ TEST(ForecastTimeBucket, MissingFieldsAndDifferentParameterExtentsUseExactTimes)
   EXPECT_FALSE(ForecastBucketChanges(0, 0, 0));
   EXPECT_FALSE(ForecastBoundaryInBucket(10000, -1, -1));
 }
+
+TEST(ForecastTimeBucket, OnlyUniformWindMayBeReusedByOffshorePass) {
+  // All field combinations including missing data and the post-forecast flag.
+  for (unsigned left = 0; left <= 32; ++left)
+    for (unsigned centre = 0; centre <= 32; ++centre)
+      for (unsigned right = 0; right <= 32; ++right) {
+        const auto bucket = ClassifyForecastBucket(left, centre, right, true);
+        const bool uniform = left == centre && right == centre;
+        EXPECT_EQ(bucket.precise, !uniform);
+        EXPECT_EQ(bucket.reusable(true), uniform && (centre & 1U));
+        EXPECT_FALSE(bucket.reusable(false));
+      }
+  EXPECT_TRUE(ClassifyForecastBucket(1, 1, 1, false).reusable(false));
+  EXPECT_FALSE(ClassifyForecastBucket(1, 1, 1, false).reusable(true));
+}

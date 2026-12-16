@@ -116,6 +116,78 @@ TEST(OriginalEngine, DisplayIsBoundedAndDoesNotChangeAcceptedRoute) {
   EXPECT_GT(inspected, 0U);
 }
 
+TEST(OriginalEngine, CancellationDuringFinalComparisonStopsSearch) {
+  struct Boat final : ConstantBoat {
+    Boat() : ConstantBoat(8) {}
+    mutable std::size_t calls = 0;
+    std::size_t cancelAfter = 0;
+    std::shared_ptr<std::atomic_bool> stop = std::make_shared<std::atomic_bool>(false);
+    wr::PerformanceCandidate evaluate(wr::PropulsionMode mode, wr::ProfileRole role,
+                                       const std::string& id, double wind, double angle,
+                                       const wr::WaveSample& waves) const override {
+      if (cancelAfter && calls >= cancelAfter) stop->store(true);
+      ++calls;
+      return ConstantBoat::evaluate(mode, role, id, wind, angle, waves);
+    }
+  };
+  auto r = request();
+  r.destination = {-20.48, 179.29};
+  r.options.headingStepDegrees = 20;
+  auto e = environment();
+  auto boat = std::make_shared<Boat>();
+  e.performance = boat;
+  r.cancellation = r.cancellation.bounded(
+      std::chrono::steady_clock::time_point::max(), boat->stop);
+  const auto first = original_routing::Engine{}.route(r, e);
+  ASSERT_TRUE(first.validation.passed);
+  boat->cancelAfter = boat->calls;
+  boat->calls = 0;
+  original_routing::Options options;
+  options.compareFinalApproaches = true;
+  const auto cancelled = original_routing::Engine{}.route(r, e, options);
+  EXPECT_TRUE(boat->stop->load());
+  EXPECT_EQ(wr::RoutingStatus::Cancelled, cancelled.status);
+  EXPECT_FALSE(cancelled.validation.passed);
+  EXPECT_TRUE(cancelled.legs.empty());
+}
+
+TEST(OriginalEngine, SameFrontCanImproveValidatedArrival) {
+  auto r = request();
+  r.destination = {-20.48, 179.29};
+  r.options.headingStepDegrees = 20;
+  const auto e = environment();
+  original_routing::Options options;
+  options.captureVisualization = true;
+  const auto first = original_routing::Engine{}.route(r, e, options);
+  ASSERT_TRUE(first.validation.passed);
+  options.compareFinalApproaches = true;
+  const auto best = original_routing::Engine{}.route(r, e, options);
+  ASSERT_TRUE(best.validation.passed);
+  ASSERT_FALSE(best.legs.empty());
+  EXPECT_LT(best.metrics.elapsed.count(), first.metrics.elapsed.count());
+  EXPECT_EQ((best.legs.back().endTime - r.departure).count(),
+            best.metrics.elapsed.count());
+  ASSERT_FALSE(first.visualization.isochrones.empty());
+  EXPECT_EQ(first.visualization.isochrones.size(),
+            best.visualization.isochrones.size());
+}
+
+TEST(OriginalEngine, FinalComparisonRespectsCandidateLimit) {
+  auto r = request();
+  r.destination = {-20.48, 179.29};
+  r.options.headingStepDegrees = 20;
+  const auto e = environment();
+  original_routing::Options options;
+  options.maximumValidatedCandidates = 1;
+  const auto first = original_routing::Engine{}.route(r, e, options);
+  ASSERT_TRUE(first.validation.passed);
+  options.compareFinalApproaches = true;
+  const auto limited = original_routing::Engine{}.route(r, e, options);
+  ASSERT_TRUE(limited.validation.passed);
+  EXPECT_EQ(first.metrics.elapsed.count(), limited.metrics.elapsed.count());
+  EXPECT_EQ(first.legs.size(), limited.legs.size());
+}
+
 TEST(OriginalEngine, OptimizedTackUsesPhysicalHeadingsAndReplays) {
   auto r = request();
   r.start = {0, 0};

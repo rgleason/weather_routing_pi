@@ -262,7 +262,7 @@ jobs:
       - run:
           name: Verify both publication channels and source qualification guards
           command: |
-            sudo apt-get update && sudo apt-get install -y libxml2-utils
+            sudo sh ci/install-debian-build-deps.sh --refresh-and-install libxml2-utils
             python3 -m pip install --user PyYAML==6.0.2
             python3 ci/check-publication-config.py
             python3 -m unittest discover -s ci/tests -v
@@ -293,7 +293,7 @@ jobs:
       - checkout
       - run:
           name: Install offline catalogue schema validator
-          command: sudo apt-get update && sudo apt-get install -y libxml2-utils
+          command: sudo sh ci/install-debian-build-deps.sh --refresh-and-install libxml2-utils
       - run:
           name: Recover qualified packages and prepare the exact publication for review
           command: bash ci/stage-reviewed-artifacts.sh
@@ -338,7 +338,7 @@ jobs:
           at: .
       - run:
           name: Install catalogue schema validator
-          command: sudo apt-get update && sudo apt-get install -y libxml2-utils
+          command: sudo sh ci/install-debian-build-deps.sh --refresh-and-install libxml2-utils
       - run:
           name: Check the OpenCPN/plugins branch before approval (nothing pushed)
           command: |
@@ -360,7 +360,7 @@ jobs:
           at: .
       - run:
           name: Install catalogue schema validator
-          command: sudo apt-get update && sudo apt-get install -y libxml2-utils
+          command: sudo sh ci/install-debian-build-deps.sh --refresh-and-install libxml2-utils
       - run:
           name: Phase 1 - build and check the OpenCPN/plugins branch (dry run, nothing pushed)
           command: |
@@ -384,7 +384,7 @@ jobs:
       - checkout
       - run:
           name: Install catalogue schema validator
-          command: sudo apt-get update && sudo apt-get install -y libxml2-utils
+          command: sudo sh ci/install-debian-build-deps.sh --refresh-and-install libxml2-utils
       - run:
           name: Recover the Cloudsmith-published reviewed-publication
           command: python3 ci/catalogue-pull-request.py recover "$WR_RELEASE_WORKFLOW_ID" reviewed-publication
@@ -412,7 +412,7 @@ jobs:
           at: .
       - run:
           name: Install catalogue schema validator
-          command: sudo apt-get update && sudo apt-get install -y libxml2-utils
+          command: sudo sh ci/install-debian-build-deps.sh --refresh-and-install libxml2-utils
       - run:
           name: Phase << parameters.phase >> - push branch to << pipeline.parameters.catalogue_fork >> and open PR
           command: |
@@ -437,8 +437,7 @@ jobs:
       - run:
           name: Install Android cross-build tools
           command: |
-            sudo apt-get update
-            sudo apt-get install -y git cmake curl unzip gettext python3 openjdk-17-jdk-headless
+            sudo sh ci/install-debian-build-deps.sh --refresh-and-install git cmake curl unzip gettext python3 openjdk-17-jdk-headless
       - run:
           name: Build OpenCPN 5.14 core and selected plugin for Android arm64
           command: bash ci/build-android-arm64.sh

@@ -165,7 +165,9 @@ struct OpenCpnSharedWeatherCache {
       samples;
   std::unordered_set<OpenCpnWeatherCacheKey, OpenCpnWeatherCacheKeyHash>
       inFlight;
-  std::unordered_map<std::int64_t, bool> certifiedTimes;
+  using TimeBuckets =
+      std::unordered_map<std::int64_t, weather_routing::ForecastBucketDecision>;
+  TimeBuckets certifiedTimes;
   std::unordered_set<std::int64_t> checkingTimes;
   std::atomic<std::uint64_t> calls{}, sampleMisses{}, interpolationUs{}, sharedWaitUs{}, frameWaitUs{};
   std::size_t sampleLimit{500000};
@@ -420,8 +422,8 @@ private:
         if (methodStop_ && methodStop_->load(std::memory_order_relaxed)) return requested;
         if (auto found = sharedCache_->certifiedTimes.find(centre);
             found != sharedCache_->certifiedTimes.end()) {
-          preciseTimeBuckets_.emplace(centre, found->second);
-          return found->second ? requested : centre;
+          preciseTimeBuckets_.emplace(centre, found->second.precise);
+          return found->second.precise ? requested : centre;
         }
         if (sharedCache_->checkingTimes.insert(centre).second) break;
         const auto began = std::chrono::steady_clock::now();
@@ -438,7 +440,7 @@ private:
         cache->ready.notify_all();
       }
     } timeFlight{sharedCache_, centre};
-    bool precise = false;
+    weather_routing::ForecastBucketDecision decision;
     {
       // Legacy GRIB providers expose frames, not their dataset time bounds.
       // Certify each bucket once using its edges. Boundary buckets retain
@@ -468,15 +470,16 @@ private:
       const auto before = mask(centre - weather_routing::kWeatherSliceSeconds / 2);
       const auto at = mask(centre);
       const auto after = mask(centre + weather_routing::kWeatherSliceSeconds / 2);
-      precise = weather_routing::ForecastBucketChanges(before, at, after);
+      decision = weather_routing::ClassifyForecastBucket(
+          before, at, after, configuration_.Currents);
     }
     if (methodStop_ && methodStop_->load(std::memory_order_relaxed)) return requested;
     {
       std::lock_guard<std::mutex> lock(sharedCache_->mutex);
-      sharedCache_->certifiedTimes.emplace(centre, precise);
+      sharedCache_->certifiedTimes.emplace(centre, decision);
     }
-    preciseTimeBuckets_.emplace(centre, precise);
-    return precise ? requested : centre;
+    preciseTimeBuckets_.emplace(centre, decision.precise);
+    return decision.precise ? requested : centre;
   }
 
   OpenCpnSample load(wr::GeoPoint position, wr::TimePoint requested) const {
@@ -1928,6 +1931,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       const wr::RoutingRequest& request, const wr::RoutingEnvironment& environment,
       const RouteMapConfiguration& selected) {
     options.recoverRepeatedPrefix = true;
+    options.compareFinalApproaches = !selected.chart_safety_scout_preview;
     options.reanchorContours = true;
     options.rejectLocalCrossings = true;
     auto geography = environment.landAndBoundaries;
@@ -2508,6 +2512,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
             limits.optimizeTacking = selectedConfiguration.OptimizeTacking;
             limits.recoverRepeatedPrefix = !legacyQuick;
             limits.rejectLocalCrossings = !legacyQuick;
+            limits.compareFinalApproaches = !legacyQuick && !arrival &&
+                !selectedConfiguration.chart_safety_scout_preview;
             limits.workBoundSearch = runningCombination && combinationWorkBoundRecovery;
             quickTrialOptions(limits);
             out.route = original_routing::Engine{}.route(bounded, solveEnvironment, limits);
@@ -2759,6 +2765,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     weather_routing::UseValidatedSourceReporting(guided);
     return guided;
   };
+  std::shared_ptr<OpenCpnSharedWeatherCache> portfolioWeather;
+  OpenCpnSharedWeatherCache::TimeBuckets offshoreBuckets;
   auto solve = [&](const wr::RoutingRequest& solveRequest,
                    const wr::RoutingEnvironment& solveEnvironment) {
     if (!weather_routing::IsCombinedEngine(configuration.EngineSettings.engine))
@@ -2768,6 +2776,10 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     // Sharing is limited to the methods for this one departure/service
     // snapshot. Independent departure and arrival probes get a fresh family.
     auto methodWeather = SharedWeatherCacheFor(configuration,overlay.AdditionalCalculationHelpersEnabled());
+    if (showEngineResults && combinationRoute && configuration.UseGrib &&
+        configuration.AutomaticAdaptiveSettings &&
+        configuration.EngineSettings.engine != RoutingEngine::All)
+      portfolioWeather = methodWeather;
     const auto routeThread = std::this_thread::get_id();
     std::uint64_t combinationPreviewPhase = 0;
     using Refinement = combination::Policy::Refinement;
@@ -3364,6 +3376,20 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     }
   } else {
     result = solve(request, environment);
+    // A partial route can retain a reference to the weather cache.
+    // Copy only this departure's uniform, wind-covered time decisions.
+    if (portfolioWeather) {
+      try {
+        std::lock_guard<std::mutex> lock(portfolioWeather->mutex);
+        for (const auto& [time, decision] : portfolioWeather->certifiedTimes)
+          if (decision.reusable(configuration.Currents))
+            offshoreBuckets.emplace(time, decision);
+      } catch (const std::bad_alloc&) {
+        // The offshore pass can always check coverage for itself.
+        offshoreBuckets.clear();
+      }
+    }
+    portfolioWeather.reset();
   }
   const auto operationAttempts = result.engineAttempts;
   const auto operationFailures = result.attemptFailures;
@@ -3740,6 +3766,12 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         const auto stop = overlay.ComfortStopFlag();
         auto provider =
             std::make_shared<OpenCpnWeatherProvider>(overlay, settings, stop);
+        // The offshore pass has its own weather samples and validation.
+        // Reuse only verified coverage for this route's service snapshot.
+        if (settings.Currents == configuration.Currents)
+          provider->SharedCache()->certifiedTimes.swap(offshoreBuckets);
+        wxLogMessage("WR_OFFSHORE reused_buckets=%zu",
+                     provider->SharedCache()->certifiedTimes.size());
         auto coverage = provider->forecastWindCoverage();
         // Some plugin providers supply no expiry timestamp. Bound the
         // estimate by actual forecast samples, never climatology.
@@ -3779,6 +3811,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
           options.allowCoastalEndpointLeeway = true;
           options.optimizeTacking = settings.OptimizeTacking;
           const auto began = std::chrono::steady_clock::now();
+          options.compareFinalApproaches = true;
           auto alt = original_routing::offshoreCandidate(
               input, providers, options, *coverage.ends,
               provider->forecastHint());
@@ -4077,7 +4110,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
   const auto captureCandidateGusts = [&](auto& candidates) {
     for (auto& candidate : candidates) {
       auto captured = std::make_shared<wr::RoutingResult>(*candidate.result);
-      weather_routing::native::PopulateRouteGusts(captured->legs, sampleGust);
+      weather_routing::native::PopulateRouteGusts(
+          captured->legs, sampleGust, &result.legs);
       candidate.result = std::move(captured);
     }
   };

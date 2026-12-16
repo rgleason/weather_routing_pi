@@ -41,3 +41,29 @@ TEST(RouteGust, PreservesZeroAndKeepsMissingOrInvalidValuesUnavailable) {
 TEST(RouteGust, UnsampledLegIsUnavailable) {
   EXPECT_TRUE(std::isnan(weather_routing::native::RouteGustKnots(wr::RouteLeg{})));
 }
+
+TEST(RouteGust, RetainedRoutesReuseOnlyExactSuccessfulSamples) {
+  std::vector<wr::RouteLeg> winner(5);
+  for (auto& leg : winner) leg.windGustKnots = 18.0;
+  winner[0].windGustKnots = 0.;
+  winner[3].windGustKnots.reset();
+  auto retained = winner;
+  retained[0].windGustKnots.reset();
+  retained[1].start.latitude += 0.000001;
+  retained[2].startTime += wr::Duration{1};
+  retained[4].windGustKnots.reset();
+  retained.emplace_back();
+  int calls = 0;
+  weather_routing::native::PopulateRouteGusts(retained,
+      [&](wr::GeoPoint, wr::TimePoint) {
+        ++calls;
+        return 24.;
+      }, &winner);
+  EXPECT_EQ(calls, 4);
+  ASSERT_TRUE(retained[0].windGustKnots);
+  EXPECT_DOUBLE_EQ(*retained[0].windGustKnots, 0.);
+  for (std::size_t i = 1; i < retained.size(); ++i) {
+    ASSERT_TRUE(retained[i].windGustKnots);
+    EXPECT_DOUBLE_EQ(*retained[i].windGustKnots, i == 4 ? 18. : 24.);
+  }
+}
