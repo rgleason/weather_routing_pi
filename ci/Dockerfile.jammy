@@ -5,7 +5,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN printf '%s\n' 'Acquire::Retries "6";' 'Acquire::http::Timeout "30";' \
     'APT::Update::Error-Mode "any";' > /etc/apt/apt.conf.d/90-ci-downloads
 COPY install-debian-build-deps.sh /usr/local/bin/
-RUN /usr/local/bin/install-debian-build-deps.sh --bootstrap-certificates \
+RUN /usr/local/bin/install-debian-build-deps.sh --refresh-and-install --no-install-recommends ca-certificates \
     && sed -i -E 's@http://((archive|security)\.ubuntu\.com/ubuntu)@https://\1@g' /etc/apt/sources.list \
     && rm -rf /var/lib/apt/lists/*
 # The OpenCPN PPA serves the host wxWidgets 3.2 ABI on Jammy.

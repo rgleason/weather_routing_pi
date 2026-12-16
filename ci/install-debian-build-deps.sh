@@ -25,18 +25,25 @@ install_packages() {
       sleep "$pause"
       refresh_indexes || return 1
     fi
-    if apt-get install -y --no-install-recommends "$@"; then
+    if apt-get install -y "$@"; then
       return 0
     fi
   done
   return 1
 }
 
-if [ "${1:-}" = --bootstrap-certificates ]; then
-  refresh_indexes
-  install_packages ca-certificates
-  exit 0
-fi
+# CI machine jobs retain their normal recommended packages. Container
+# bootstraps explicitly request a minimal install.
+case "${1:-}" in
+  --refresh-and-install|--install-only)
+    mode=$1
+    shift
+    [ "$#" -gt 0 ] || exit 2
+    if [ "$mode" = --refresh-and-install ]; then refresh_indexes; fi
+    install_packages "$@"
+    exit 0
+    ;;
+esac
 
 if [ "${1:-}" = --refresh-only ]; then
   refresh_indexes
@@ -93,11 +100,11 @@ ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
 if [ -f "$ubuntu_sources" ] &&
   grep -Eq '^URIs: http://(archive|security)\.ubuntu\.com/ubuntu/?$' "$ubuntu_sources"
 then
-  install_packages ca-certificates
+  install_packages --no-install-recommends ca-certificates
   sed -i -E 's@^URIs: http://((archive|security)\.ubuntu\.com/ubuntu/?$)@URIs: https://\1@' "$ubuntu_sources"
   refresh_indexes
 fi
 
-install_packages "$@"
+install_packages --no-install-recommends "$@"
 
 rm -rf /var/lib/apt/lists/*

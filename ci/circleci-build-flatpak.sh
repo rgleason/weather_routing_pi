@@ -37,20 +37,23 @@ if [ -n "$CI" ]; then
     printf '%s\n' 'Acquire::Retries "5";' | sudo tee /etc/apt/apt.conf.d/80-circleci-retries >/dev/null
 fi
 
+# Refresh once for the VM. The helper refreshes again after any failed
+# package download, including for the later Xvfb runtime check.
+apt_helper="$PWD/ci/install-debian-build-deps.sh"
+sudo sh "$apt_helper" --refresh-only
+
 # Install extra build libs
 ME=$(echo ${0##*/} | sed 's/\.sh//g')
 EXTRA_LIBS=./ci/extras/extra_libs.txt
 if test -f "$EXTRA_LIBS"; then
-    sudo apt update
     while read line; do
-        sudo apt-get install $line
+        sudo sh "$apt_helper" --install-only $line
     done < $EXTRA_LIBS
 fi
 EXTRA_LIBS=./ci/extras/${ME}_extra_libs.txt
 if test -f "$EXTRA_LIBS"; then
-    sudo apt update
     while read line; do
-        sudo apt-get install $line
+        sudo sh "$apt_helper" --install-only $line
     done < $EXTRA_LIBS
 fi
 
@@ -58,10 +61,9 @@ git config --global protocol.file.allow always
 git submodule update --init opencpn-libs
 
 if [ -n "$CI" ]; then
-    sudo apt update
 
     # Avoid using outdated TLS certificates, see #210.
-    sudo apt install --reinstall  ca-certificates
+    sudo sh "$apt_helper" --install-only --reinstall ca-certificates
 
     # Handle possible outdated key for google packages, see #486
     wget -q -O - https://cli-assets.heroku.com/apt/release.key \
@@ -70,7 +72,7 @@ if [ -n "$CI" ]; then
         | sudo apt-key add -
 
     # Install flatpak and flatpak-builder - obsoleted by flathub
-    sudo apt install flatpak flatpak-builder
+    sudo sh "$apt_helper" --install-only flatpak flatpak-builder
 
 fi
 
@@ -116,5 +118,5 @@ make flatpak-build
 make flatpak-pkg
 ../ci/embed-built-metadata.sh .
 python3 ../ci/verify-shoreline-package.py .
-sudo apt-get install -y xvfb
+sudo sh "$apt_helper" --install-only xvfb
 python3 ../ci/test-flatpak-host.py ./*weather_routing_pi-*.tar.gz ../artifacts/flatpak-${BUILD_ARCH}/runtime

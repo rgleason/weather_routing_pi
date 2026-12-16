@@ -50,10 +50,41 @@ esac
                 sleep.write_text('#!/bin/sh\necho "wait $1" >> calls\n')
                 sleep.chmod(0o755)
                 env = dict(os.environ, PATH=tmp + ':/usr/bin:/bin', FAILURES=str(failures))
-                result = subprocess.run(['/bin/sh', script, '--bootstrap-certificates'],
-                                        cwd=tmp, env=env, capture_output=True)
+                result = subprocess.run(
+                    ['/bin/sh', script, '--refresh-and-install',
+                     '--no-install-recommends', 'ca-certificates'],
+                    cwd=tmp, env=env, capture_output=True)
                 self.assertEqual(result.returncode == 0, failures < 3)
                 expected = ['update', 'install']
                 for delay in [30, 90][:failures]:
                     expected.extend([f'wait {delay}', 'update', 'install'])
                 self.assertEqual(Path(tmp, 'calls').read_text().splitlines(), expected)
+
+    def test_machine_install_preserves_options_and_requires_a_good_refresh(self):
+        script = Path(__file__).resolve().parents[1] / 'install-debian-build-deps.sh'
+        with tempfile.TemporaryDirectory() as tmp:
+            apt = Path(tmp, 'apt-get')
+            apt.write_text("""#!/bin/sh
+echo "$*" >> calls
+exit 100
+""")
+            apt.chmod(0o755)
+            sleep = Path(tmp, 'sleep')
+            sleep.write_text('#!/bin/sh\nexit 0\n')
+            sleep.chmod(0o755)
+            env = dict(os.environ, PATH=tmp + ':/usr/bin:/bin')
+            result = subprocess.run(
+                ['/bin/sh', script, '--install-only', '--reinstall', 'ca-certificates'],
+                cwd=tmp, env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            calls = Path(tmp, 'calls').read_text().splitlines()
+            self.assertEqual(calls[0], 'install -y --reinstall ca-certificates')
+            self.assertEqual(len(calls), 4)
+            self.assertTrue(all(args.endswith(' update') for args in calls[1:]))
+
+    def test_circleci_and_flatpak_use_shared_retry_policy(self):
+        root = Path(__file__).resolve().parents[2]
+        for path in ['.circleci/config.yml', 'ci/circleci-build-flatpak.sh']:
+            text = (root / path).read_text()
+            self.assertIn('install-debian-build-deps.sh', text)
+            self.assertNotRegex(text, r'sudo apt(?:-get)? (?:update|install)\b')
