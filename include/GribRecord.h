@@ -501,6 +501,10 @@ public:
     return data ? data[std::size_t(j) * Ni + i] : DeferredValue(i, j);
   }
   std::size_t StorageBytes() const noexcept;
+  // Private to point sampling. Never publish a window as a complete grid.
+  struct OutsideSampleWindow {};
+  static constexpr int kWindowSide = 32;
+  std::unique_ptr<GribRecord> SampleWindow(double lat, double lon) const;
   static GribRecord* DeferredScalar(std::shared_ptr<const GribRecord> before,
                                    std::shared_ptr<const GribRecord> after,
                                    double fraction, bool direction);

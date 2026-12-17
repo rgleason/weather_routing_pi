@@ -1355,6 +1355,30 @@ private:
 
 }  // namespace
 
+std::unique_ptr<GribRecord> GribRecord::SampleWindow(double lat, double lon) const {
+  if (!ok || !data || !validGrid() || !std::isfinite(lat) || !std::isfinite(lon) ||
+      Di == 0 || Dj == 0) return {};
+  double x = (lon - Lo1) / Di;
+  const double y = (lat - La1) / Dj;
+  if (!(x >= 0 && x < Ni)) x = (lon + 360. - Lo1) / Di;
+  if (!(x >= 0 && x < Ni)) x = (lon - 360. - Lo1) / Di;
+  if (!(x >= 0 && x < Ni && y >= 0 && y < Nj)) return {};
+  const int w = std::min<int>(Ni, kWindowSide), h = std::min<int>(Nj, kWindowSide);
+  const int left = std::clamp(static_cast<int>(x) - w / 2, 0, int(Ni) - w);
+  const int top = std::clamp(static_cast<int>(y) - h / 2, 0, int(Nj) - h);
+  std::vector<double> cells(w * h);
+  for (int j = 0; j < h; ++j)
+    std::copy_n(data + std::size_t(top + j) * Ni + left, w, cells.data() + j * w);
+  // Keep the original origin, dimensions and spacing, including exact
+  // floating-point index arithmetic. A cache miss is never a missing datum.
+  return std::make_unique<DeferredGribRecord>(*this,
+      [left, top, w, h, values = std::move(cells)](int i, int j) {
+        if (i < left || i >= left + w || j < top || j >= top + h)
+          throw OutsideSampleWindow{};
+        return values[(j - top) * w + i - left];
+      });
+}
+
 bool GribRecord::HasDeferredValues() const {
   return dynamic_cast<const DeferredGribRecord*>(this) != nullptr;
 }

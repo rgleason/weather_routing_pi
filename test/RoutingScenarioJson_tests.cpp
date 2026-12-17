@@ -8,6 +8,7 @@
 
 #include <json/json.h>
 
+#include "headless/RoutePointOutput.h"
 #include "headless/RoutingScenarioJson.h"
 #include "RoutingEngineSettings.h"
 
@@ -500,4 +501,33 @@ TEST(RoutingScenarioJson, ReadsLegacyCowboyMembership) {
   EXPECT_TRUE(scenario.route.hasAllEngineMask);
   EXPECT_EQ(scenario.route.autoEngineMask, 512U);
   EXPECT_EQ(scenario.route.allEngineMask, weather_routing::kFirstInstallEnginesMask);
+}
+
+TEST(HeadlessRoutePoint, MergesEquivalentPacificEndpoints) {
+  using weather_routing_headless::AppendRoutePoint;
+  std::vector<weather_routing_engine::RoutingResultPoint> points;
+  const wxDateTime t(static_cast<time_t>(1796968800));
+  AppendRoutePoint(points, 21.291667, 202.126667, t);
+  AppendRoutePoint(points, 21.291667, -157.873333, t);
+  ASSERT_EQ(1u, points.size());
+  EXPECT_NEAR(-157.873333, points.front().longitudeDegrees, 1e-10);
+  AppendRoutePoint(points, -26.716667, 153.1796, t + wxTimeSpan::Days(19));
+  AppendRoutePoint(points, -26.716667, -206.8204, t + wxTimeSpan::Days(19));
+  ASSERT_EQ(2u, points.size());
+}
+
+TEST(HeadlessRoutePoint, PreservesCrossingAndTimedWait) {
+  using weather_routing_headless::AppendRoutePoint;
+  std::vector<weather_routing_engine::RoutingResultPoint> points;
+  const wxDateTime t(static_cast<time_t>(1796968800));
+  AppendRoutePoint(points, 5, 179.9, t);
+  AppendRoutePoint(points, 5, 180, t + wxTimeSpan::Hours(1));
+  AppendRoutePoint(points, 5, -180, t + wxTimeSpan::Hours(1));
+  AppendRoutePoint(points, 5, 180, t + wxTimeSpan::Hours(2));
+  AppendRoutePoint(points, 5, 180.1, t + wxTimeSpan::Hours(3));
+  ASSERT_EQ(4u, points.size());
+  EXPECT_DOUBLE_EQ(179.9, points.front().longitudeDegrees);
+  EXPECT_DOUBLE_EQ(-180, points[1].longitudeDegrees);
+  EXPECT_TRUE(points[1].time < points[2].time);
+  EXPECT_NEAR(-179.9, points.back().longitudeDegrees, 1e-10);
 }

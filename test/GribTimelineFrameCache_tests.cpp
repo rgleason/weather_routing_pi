@@ -350,3 +350,82 @@ TEST(GribTimelineFrameCache, BorrowedForecastKeepsNativeAndDeferredRecordsAlive)
   deferred.SetGribRecordSet(nullptr);
   EXPECT_TRUE(alive.expired());
 }
+
+namespace {
+class PacificGrid : public GribRecord {
+ public:
+  PacificGrid(int side = 80) {
+    Ni = Nj = side;
+    Lo1 = lonMin = 170.;
+    La1 = latMax = 10.;
+    Di = .25;
+    Dj = -.25;
+    Lo2 = lonMax = Lo1 + (side - 1) * Di;
+    La2 = latMin = La1 + (side - 1) * Dj;
+    isAdjacentI = true;
+    ok = true;
+    data = new double[side * side];
+    for (int k = 0; k < side * side; ++k) data[k] = k / 91.;
+    data[41 * side + 42] = GRIB_NOTDEF;
+  }
+};
+}
+
+TEST(GribTimelineFrameCache, PointWindowPreservesGridCoordinatesAndMissingData) {
+  PacificGrid source;
+  auto view = source.SampleWindow(0., -179.9);
+  ASSERT_TRUE(view);
+  EXPECT_EQ(source.getNi(), view->getNi());
+  EXPECT_EQ(source.getValue(40, 39), view->getValue(40, 39));
+  EXPECT_EQ(GRIB_NOTDEF, view->getValue(42, 41));
+  EXPECT_THROW(view->getValue(0, 0), GribRecord::OutsideSampleWindow);
+  EXPECT_FALSE(source.SampleWindow(-40., -179.9));
+  EXPECT_FALSE(source.SampleWindow(0., 0.));
+  for (double lon : {179.9, -179.9, 180., 180.1}) {
+    double a{}, b{}, c{}, d{};
+    ASSERT_TRUE(GribRecord::getInterpolatedValues(a,b,&source,&source,lon,.36));
+    ASSERT_TRUE(GribRecord::getInterpolatedValues(c,d,view.get(),view.get(),lon,.36));
+    EXPECT_EQ(a,c);
+    EXPECT_EQ(b,d);
+  }
+}
+
+TEST(GribTimelineFrameCache, SampleWindowOwnsItsCellsAfterFrameRelease) {
+  auto view = PacificGrid().SampleWindow(0., 180.);
+  ASSERT_TRUE(view);
+  EXPECT_EQ((80 * 40 + 40) / 91., view->getValue(40, 40));
+}
+
+TEST(GribTimelineFrameCache, PointWindowsRequirePressureAndStayWithinBatch) {
+  Cache cache;
+  cache.Configure(64, true, 32768);
+  PacificGrid grid(384);
+  GribRecordSet records(1);
+  records.m_GribRecordPtrArray[Idx_WIND_VX] = &grid;
+  records.m_GribRecordPtrArray[Idx_WIND_VY] = &grid;
+  cache.SetRequestWakeup([&] {
+    const auto request = cache.TakePendingRequest();
+    ASSERT_TRUE(request);
+    cache.PublishFrame(*request, &records, 80000);
+  });
+  for (int k = 0; k < 90; ++k)
+    ASSERT_EQ(cache.Acquire((k % 48) * 900, 5000, {}).status, Status::Available);
+  EXPECT_GE(cache.Stats().reloads_after_eviction, 24u);
+  EXPECT_FALSE(cache.WindowsActive());
+  cache.RequestWayfinderWindows();
+  const auto seed = cache.Acquire(45000, 5000, {});
+  ASSERT_TRUE(cache.WindowsActive());
+  cache.StoreSampleWindow(45000, 0., -179.9, seed);
+  EXPECT_LE(cache.TotalWeight() + cache.WindowReserveBytes(), 64u * 1024 * 1024);
+  const auto local = cache.SampleWindow(45000);
+  ASSERT_EQ(local.status, Status::Available);
+  EXPECT_EQ(local.windForecastEnd, 80000);
+  EXPECT_EQ(cache.SampleWindow(45001).status, Status::NoResult);
+  EXPECT_EQ(cache.SampleWindow(45000 + 64 * 900).status, Status::NoResult);
+  cache.Clear();
+  EXPECT_FALSE(cache.WindowsActive());
+  EXPECT_EQ(cache.WindowReserveBytes(), 0u);
+  EXPECT_EQ(cache.SampleWindow(45000).status, Status::NoResult);
+  EXPECT_EQ(local.frame.GetGribRecordSet()->m_GribRecordPtrArray[Idx_WIND_VX]
+                ->getValue(40, 40), grid.getValue(40, 40));
+}

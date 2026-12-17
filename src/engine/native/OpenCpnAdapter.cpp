@@ -207,6 +207,11 @@ public:
         sharedCache_(shared ? std::move(shared) : SharedWeatherCacheFor(configuration_,overlay.AdditionalCalculationHelpersEnabled())) {
     // Weather queries need service settings, not boat performance tables or
     // search headings. Preserve independent mutable per-query snapshots.
+    if (configuration_.UseGrib && configuration_.EngineSettings.engine ==
+                                      weather_routing::RoutingEngine::Wayfinder) {
+      windowCache_ = overlay_.GribTimelineCache();
+      if (windowCache_) windowCache_->RequestWayfinderWindows();
+    }
     configuration_.boat.Polars.clear();
     configuration_.DegreeSteps.clear();
   }
@@ -609,68 +614,93 @@ private:
     // and eviction order.
     const wr::GeoPoint samplePosition{key.latitude / kSpatialSlicesPerDegree,
                                       key.longitude / kSpatialSlicesPerDegree};
-    RouteMapConfiguration configuration = configuration_;
-    configuration.time = ToWx(sampleTime);
-    configuration.grib = nullptr;
-    configuration.grib_is_data_deficient = false;
-    Shared_GribRecordSet frame;
-    if (configuration.UseGrib) {
-      std::optional<std::int64_t> windForecastEnd;
-      const bool acquired = acquireFrame(configuration.time, frame, &windForecastEnd);
-      configuration.wind_forecast_end = windForecastEnd
-          ? ToWx(wr::TimePoint{wr::Duration{*windForecastEnd}}) : wxDateTime{};
-      if (!acquired) {
-        // A cancelled method cannot poison its still-running peer's weather.
-        if (methodStop_ && methodStop_->load(std::memory_order_relaxed)) return {};
-        if (configuration.ClimatologyType <=
-            RouteMapConfiguration::CURRENTS_ONLY)
-          return publish({});
-      } else {
-        configuration.grib = frame.GetGribRecordSet();
+    using Timeline = weather_routing::GribTimelineFrameCache;
+    const bool useWindows = windowCache_ && windowCache_->WindowsActive();
+    const auto sampleFrame = [&](const Timeline::Reply* window) -> OpenCpnSample {
+      RouteMapConfiguration configuration = configuration_;
+      configuration.time = ToWx(sampleTime);
+      configuration.grib = nullptr;
+      configuration.grib_is_data_deficient = false;
+      Shared_GribRecordSet frame;
+      if (configuration.UseGrib) {
+        std::optional<std::int64_t> windForecastEnd;
+        bool acquired = false;
+        if (window) {
+          frame = window->frame;
+          windForecastEnd = window->windForecastEnd;
+          acquired = true;
+        } else {
+          acquired = acquireFrame(configuration.time, frame, &windForecastEnd);
+          if (acquired && useWindows)
+            windowCache_->StoreSampleWindow(quantizedSeconds, samplePosition.latitude,
+                samplePosition.longitude, {frame, Timeline::Status::Available, windForecastEnd});
+        }
+        configuration.wind_forecast_end = windForecastEnd
+            ? ToWx(wr::TimePoint{wr::Duration{*windForecastEnd}}) : wxDateTime{};
+        if (!acquired) {
+          // A cancelled method cannot poison its still-running peer's weather.
+          if (methodStop_ && methodStop_->load(std::memory_order_relaxed)) return {};
+          if (configuration.ClimatologyType <=
+              RouteMapConfiguration::CURRENTS_ONLY)
+            return publish({});
+        } else {
+          configuration.grib = frame.GetGribRecordSet();
+        }
       }
-    }
 
-    RoutePoint point(samplePosition.latitude, samplePosition.longitude);
-    OpenCpnSample sample;
-    sample.sampleTime = sampleTime;
-    climatology_wind_atlas atlas{};
-    sample.available = WeatherDataProvider::ReadWindAndCurrents(
-        configuration, &point, sample.windFromGround, sample.windSpeedGround,
-        sample.windFromWater, sample.windSpeedWater, sample.currentToward,
-        sample.currentSpeed, atlas, sample.dataMask);
-    if (configuration.grib) {
-      sample.waveHeight = WeatherDataProvider::GetSwell(
-          configuration, samplePosition.latitude, samplePosition.longitude);
-      sample.waveDirection = WeatherDataProvider::GetWaveDirection(
-          configuration, samplePosition.latitude, samplePosition.longitude);
-      sample.wavePeriod = WeatherDataProvider::GetWavePeriod(
-          configuration, samplePosition.latitude, samplePosition.longitude);
-      const auto* heightGrid = configuration.grib->m_GribRecordPtrArray[Idx_HTSIGW];
-      // Use the finest prepared shoreline for wave borrowing in every engine.
-      auto waveShoreline = configuration.shoreline_dataset;
-      for (auto it = configuration.engine_shorelines.rbegin();
-           it != configuration.engine_shorelines.rend(); ++it) {
-        if (*it) {
-          waveShoreline = *it;
-          break;
+      RoutePoint point(samplePosition.latitude, samplePosition.longitude);
+      OpenCpnSample sample;
+      sample.sampleTime = sampleTime;
+      climatology_wind_atlas atlas{};
+      sample.available = WeatherDataProvider::ReadWindAndCurrents(
+          configuration, &point, sample.windFromGround, sample.windSpeedGround,
+          sample.windFromWater, sample.windSpeedWater, sample.currentToward,
+          sample.currentSpeed, atlas, sample.dataMask);
+      if (configuration.grib) {
+        sample.waveHeight = WeatherDataProvider::GetSwell(
+            configuration, samplePosition.latitude, samplePosition.longitude);
+        sample.waveDirection = WeatherDataProvider::GetWaveDirection(
+            configuration, samplePosition.latitude, samplePosition.longitude);
+        sample.wavePeriod = WeatherDataProvider::GetWavePeriod(
+            configuration, samplePosition.latitude, samplePosition.longitude);
+        const auto* heightGrid = configuration.grib->m_GribRecordPtrArray[Idx_HTSIGW];
+        // Use the finest prepared shoreline for wave borrowing in every engine.
+        auto waveShoreline = configuration.shoreline_dataset;
+        for (auto it = configuration.engine_shorelines.rbegin();
+             it != configuration.engine_shorelines.rend(); ++it) {
+          if (*it) {
+            waveShoreline = *it;
+            break;
+          }
+        }
+        if (!std::isfinite(sample.waveHeight) && heightGrid && waveShoreline) {
+          const auto height = weather_routing::native::NearbyWaveHeight(*heightGrid,
+              samplePosition, [&](wr::GeoPoint a, wr::GeoPoint b) {
+                // Never borrow across a shoreline, irrespective of Detect Land.
+                // Without prepared shoreline data the height remains unknown.
+                return !waveShoreline->CrossesLand(
+                    a.latitude, a.longitude, b.latitude, b.longitude);
+              });
+          if (height) {
+            sample.waveHeight = *height;
+            sample.estimatedWaveHeight = true;
+            // Height-only estimates do not invent direction or period.
+          }
         }
       }
-      if (!std::isfinite(sample.waveHeight) && heightGrid && waveShoreline) {
-        const auto height = weather_routing::native::NearbyWaveHeight(*heightGrid,
-            samplePosition, [&](wr::GeoPoint a, wr::GeoPoint b) {
-              // Never borrow across a shoreline, irrespective of Detect Land.
-              // Without prepared shoreline data the height remains unknown.
-              return !waveShoreline->CrossesLand(
-                  a.latitude, a.longitude, b.latitude, b.longitude);
-            });
-        if (height) {
-          sample.waveHeight = *height;
-          sample.estimatedWaveHeight = true;
-          // Height-only estimates do not invent direction or period.
+      return publish(sample);
+    };
+    if (useWindows) {
+      auto window = windowCache_->SampleWindow(quantizedSeconds);
+      if (window.status == Timeline::Status::Available) {
+        try {
+          return sampleFrame(&window);
+        } catch (const GribRecord::OutsideSampleWindow&) {
+          // Re-evaluate from scratch, including any nearby-wave search.
         }
       }
     }
-    return publish(sample);
+    return sampleFrame(nullptr);
   }
 
   bool acquireFrame(const wxDateTime& time, Shared_GribRecordSet& frame,
@@ -687,6 +717,7 @@ private:
   RouteMapConfiguration configuration_;
   std::shared_ptr<std::atomic_bool> methodStop_;
   std::shared_ptr<OpenCpnSharedWeatherCache> sharedCache_;
+  std::shared_ptr<weather_routing::GribTimelineFrameCache> windowCache_;
   mutable std::uint64_t cacheCalls_{};
   mutable std::uint64_t cacheImmediateHits_{};
   mutable std::uint64_t cacheLocalHits_{};
