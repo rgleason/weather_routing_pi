@@ -60,6 +60,37 @@ RouteMapOverlayThread::RouteMapOverlayThread(RouteMapOverlay& routemapoverlay)
   Create();
 }
 
+namespace {
+// The timeline cache can serve multiple workers. Its wait counter sums their
+// waits and must not be presented as elapsed wall time for a single route.
+wxString ForecastBatchSummary(const weather_routing::GribTimelineFrameCache& cache,
+                              bool live) {
+  const auto stats = cache.Stats();
+  if (!stats.lookups) return {};
+  const bool shared = cache.SourceBytes() != 0;
+  const bool repeatedLoads = !shared && stats.wait_microseconds >= 10000000 &&
+      stats.reloads_after_eviction >= 100 &&
+      stats.reloads_after_eviction > stats.misses / 2;
+  if (live && !repeatedLoads) return {};
+  wxString summary = wxString::Format(
+      _("\nGRIB batch (%s, %d MiB limit): %llu distinct times, %llu reloads "
+        "after eviction, %llu timeouts, %.1f s combined worker wait."),
+      shared ? _("read-only") : _("timeline"), cache.EffectiveMiB(),
+      static_cast<unsigned long long>(stats.distinct_keys),
+      static_cast<unsigned long long>(stats.reloads_after_eviction),
+      static_cast<unsigned long long>(stats.timeouts),
+      stats.wait_microseconds / 1000000.0);
+  if (cache.WindowsActive())
+    summary += wxString::Format(_("\nWayfinder local cells reserved within this limit: %llu MiB."),
+                               static_cast<unsigned long long>(cache.WindowReserveBytes() / 1048576));
+  if (repeatedLoads)
+    summary += _("\nForecast frames are being loaded repeatedly. For the next run, "
+                 "try read-only forecasts with a compatible GRIB provider or "
+                 "a smaller forecast area covering the passage.");
+  return summary;
+}
+}  // namespace
+
 void* RouteMapOverlayThread::Entry() {
   try {
     RouteMapConfiguration cf = m_RouteMapOverlay.GetConfiguration();
@@ -76,6 +107,11 @@ void* RouteMapOverlayThread::Entry() {
       if (ModernNativeRouteEnabled(cf)) {
         wxString modernError;
         RunModernNativeRoute(m_RouteMapOverlay, modernError);
+        if (cf.UseGrib) {
+          if (const auto cache = m_RouteMapOverlay.GribTimelineCache())
+            m_RouteMapOverlay.AppendDiagnosticContext(
+                ForecastBatchSummary(*cache, false));
+        }
         if (!modernError.IsEmpty())
           wxLogMessage(
               "WR_MODERN_NATIVE_RESULT route=\"%s -> %s\" error=\"%s\"",
@@ -551,6 +587,10 @@ bool RouteMapOverlay::GetModernNativeProgress(wxString& stage,
     detail = _("Active worker: ") + stage + "\n" + detail;
     stage = NeedsChartSafetyData() ? _("Waiting for chart data")
                                   : _("Waiting for weather data");
+  }
+  if (Running() && NeedsGrib()) {
+    if (const auto cache = GribTimelineCache())
+      detail += ForecastBatchSummary(*cache, true);
   }
   detail += EngineOutcomeText();
   return true;
