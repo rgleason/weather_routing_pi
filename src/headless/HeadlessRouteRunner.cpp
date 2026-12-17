@@ -8,6 +8,7 @@
  ***************************************************************************/
 
 #include "HeadlessRouteRunner.h"
+#include "RoutePointOutput.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -95,21 +96,13 @@ weather_routing_engine::RoutingCandidateResult CandidateFromRoute(
     candidate.elapsedSeconds =
         (candidate.eta - configuration.StartTime).GetSeconds().ToLong();
   }
-  const auto append_point = [&candidate](double latitude, double longitude,
-                                          const wxDateTime& time) {
-    if (!candidate.route.empty()) {
-      const auto& last = candidate.route.back();
-      if (fabs(last.latitudeDegrees - latitude) < 1e-9 &&
-          fabs(last.longitudeDegrees - longitude) < 1e-9)
-        return;
-    }
-    candidate.route.emplace_back(latitude, longitude, time);
-  };
-  append_point(configuration.StartLat, configuration.StartLon,
-               configuration.StartTime);
+  using weather_routing_headless::AppendRoutePoint;
+  AppendRoutePoint(candidate.route, configuration.StartLat,
+                   configuration.StartLon, configuration.StartTime);
   for (const auto& point : route->GetPlotData(false))
-    append_point(point.lat, point.lon, point.time);
-  append_point(configuration.EndLat, configuration.EndLon, candidate.eta);
+    AppendRoutePoint(candidate.route, point.lat, point.lon, point.time);
+  AppendRoutePoint(candidate.route, configuration.EndLat, configuration.EndLon,
+                   candidate.eta);
   candidate.coverageNotes = route->ModernNativeCoverageNotes();
   for (const auto& retained : route->RetainedCandidates()) {
     weather_routing_engine::RetainedRouteReport report;
@@ -127,9 +120,11 @@ weather_routing_engine::RoutingCandidateResult CandidateFromRoute(
     report.windOnlyComfort = retained.windOnlyComfort;
     const auto time = [](auto t) { return wxDateTime(static_cast<time_t>(t.time_since_epoch().count())); };
     const auto& legs = retained.result->legs;
-    report.route.emplace_back(legs.front().start.latitude, legs.front().start.longitude, time(legs.front().startTime));
+    AppendRoutePoint(report.route, legs.front().start.latitude,
+                     legs.front().start.longitude, time(legs.front().startTime));
     for (const auto& leg : legs)
-      report.route.emplace_back(leg.end.latitude, leg.end.longitude, time(leg.endTime));
+      AppendRoutePoint(report.route, leg.end.latitude, leg.end.longitude,
+                       time(leg.endTime));
     candidate.retainedRoutes.push_back(std::move(report));
   }
   return candidate;
