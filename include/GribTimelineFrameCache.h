@@ -9,6 +9,8 @@
 #ifndef WEATHER_ROUTING_GRIB_TIMELINE_FRAME_CACHE_H
 #define WEATHER_ROUTING_GRIB_TIMELINE_FRAME_CACHE_H
 
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <deque>
@@ -88,6 +90,13 @@ public:
   std::size_t TotalWeight() const;
   std::size_t Size() const;
   Statistics Stats() const;
+  void RequestWayfinderWindows() { windows_requested_.store(true, std::memory_order_relaxed); }
+  std::size_t WindowReserveBytes() const {
+    return WindowsActive() ? kWindowBudgetMiB * 1024U * 1024U : 0;
+  }
+  bool WindowsActive() const { return windows_active_.load(std::memory_order_relaxed); }
+  Reply SampleWindow(std::int64_t key);
+  void StoreSampleWindow(std::int64_t key, double lat, double lon, const Reply& frame);
   int EffectiveMiB() const { return effective_mib_; }
   int RequestedMiB() const { return requested_mib_; }
   bool IsConfigured() const { return configured_; }
@@ -108,6 +117,13 @@ private:
   std::size_t source_bytes_{};
   std::size_t source_view_limit_bytes_{};
   std::atomic<std::uint64_t> local_build_microseconds_{};
+  // At most 64 slots, 7 fields of 32 x 32 doubles plus grid metadata.
+  static constexpr int kWindowBudgetMiB = 6;
+  struct Window { std::int64_t key{-1}; Reply reply; };
+  std::array<Window, 64> windows_{};
+  std::atomic_bool windows_requested_{false};
+  std::atomic_bool windows_active_{false};
+  std::mutex windows_mutex_;
   std::mutex memory_mutex_;
   Cache cache_;
   std::mutex queue_mutex_;

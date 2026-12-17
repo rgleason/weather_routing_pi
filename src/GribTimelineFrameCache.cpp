@@ -359,6 +359,15 @@ void GribTimelineFrameCache::PublishFrame(
     }
     Shared_GribRecordSet frame(std::move(copied));
     const auto bytes = frame.EstimatedMemoryBytes();
+    // A 12-hour Wayfinder step visits 48 quarter-hour frames repeatedly.
+    // Only reserve space when a large grid is already being reloaded.
+    if (windows_requested_.load(std::memory_order_relaxed) &&
+        !source_ && !WindowsActive() && !request.prefetch &&
+        current_limit_mib_ >= 32 && bytes > MiBToBytes(current_limit_mib_) / 64 &&
+        cache_.Stats().reloads_after_eviction >= 24) {
+      cache_.SetMaximumWeight(MiBToBytes(current_limit_mib_ - kWindowBudgetMiB));
+      windows_active_.store(true, std::memory_order_relaxed);
+    }
     if (request.prefetch) {
       ApplyRuntimeMemoryGuard();
       const auto limit = MiBToBytes(current_limit_mib_);
@@ -391,6 +400,38 @@ void GribTimelineFrameCache::PublishOutOfMemory(const Request& request) {
   cache_.Abandon(request, {{}, Status::OutOfMemory});
 }
 
+GribTimelineFrameCache::Reply GribTimelineFrameCache::SampleWindow(std::int64_t key) {
+  if (!WindowsActive() || key < 0) return {};
+  std::lock_guard<std::mutex> lock(windows_mutex_);
+  const auto& slot = windows_[(key / 900) % windows_.size()];
+  return slot.key == key ? slot.reply : Reply{};
+}
+
+void GribTimelineFrameCache::StoreSampleWindow(std::int64_t key, double lat, double lon,
+                                               const Reply& frame) {
+  const auto* input = frame.frame.GetGribRecordSet();
+  if (!WindowsActive() || key < 0 || !input || frame.status != Status::Available) return;
+  try {
+    auto copy = std::make_shared<WR_GribRecordSet>(input->m_ID);
+    copy->m_Reference_Time = input->m_Reference_Time;
+    // Only fields consumed by OpenCpnWeatherProvider::load. Do not
+    // serve coverage checks, gust extraction or other whole-grid users.
+    for (auto field : {Idx_WIND_VX, Idx_WIND_VY, Idx_SEACURRENT_VX, Idx_SEACURRENT_VY,
+                       Idx_HTSIGW, Idx_WVDIR, Idx_WVPER}) {
+      const auto* grid = input->m_GribRecordPtrArray[field];
+      if (!grid) continue;
+      auto window = grid->SampleWindow(lat, lon);
+      if (!window) return;
+      copy->SetUnRefGribRecord(field, window.release());
+    }
+    std::lock_guard<std::mutex> lock(windows_mutex_);
+    windows_[(key / 900) % windows_.size()] =
+        {key, {Shared_GribRecordSet(std::move(copy)), Status::Available, frame.windForecastEnd}};
+  } catch (const std::bad_alloc&) {
+    // The caller retains its full frame and can continue normally.
+  }
+}
+
 void GribTimelineFrameCache::NotifyAll() { cache_.NotifyAll(); }
 
 std::size_t GribTimelineFrameCache::Clear(bool reset_statistics) {
@@ -399,6 +440,12 @@ std::size_t GribTimelineFrameCache::Clear(bool reset_statistics) {
   requests_.clear();
   next_slices_.clear();
   cache_.Clear(reset_statistics);
+  windows_requested_.store(false, std::memory_order_relaxed);
+  windows_active_.store(false, std::memory_order_relaxed);
+  {
+    std::lock_guard<std::mutex> lock(windows_mutex_);
+    for (auto& w : windows_) w = Window{};
+  }
   source_.reset();
   source_bytes_ = 0;
   source_view_limit_bytes_ = 0;
@@ -426,7 +473,7 @@ void GribTimelineFrameCache::ApplyRuntimeMemoryGuard() {
 
   const std::uint64_t available_mib = AvailablePhysicalMemoryMiB();
   if (!available_mib) return;
-  const std::uint64_t current_mib = (cache_.TotalWeight() + source_bytes_ + kMiB - 1) / kMiB;
+  const std::uint64_t current_mib = (cache_.TotalWeight() + source_bytes_ + WindowReserveBytes() + kMiB - 1) / kMiB;
   const std::uint64_t growable_mib =
       available_mib > required_reserve_mib_
           ? available_mib - required_reserve_mib_
@@ -450,7 +497,8 @@ void GribTimelineFrameCache::ApplyRuntimeMemoryGuard() {
     current_limit_mib_ = guarded_mib;
   }
   const auto bytes = MiBToBytes(guarded_mib);
-  const auto available = bytes > source_bytes_ ? bytes - source_bytes_ : 0;
+  const auto reserved = source_bytes_ + WindowReserveBytes();
+  const auto available = bytes > reserved ? bytes - reserved : 0;
   cache_.SetMaximumWeight(source_ ? std::min(available, source_view_limit_bytes_) : available);
 }
 
