@@ -1,5 +1,14 @@
 # Weather Routing release notes
 
+1.52.2 reduces repeated forecast requests when Wayfinder uses large GRIB
+files with a limited cache. Wayfinder can keep a small area of grid cells
+within the existing memory allowance and reload the full frame when needed.
+Read-only forecast access remains optional.
+
+Route diagnostics now report forecast reloads, timeouts and combined worker
+wait time. Headless route exports recognise equivalent longitudes at the
+date line and preserve stops at the same position at different times.
+
 1.52.1 lets Quick compare approaches from the same isochrone after it finds
 a validated finish. A more distant position can offer a faster final leg.
 Quick keeps the first finish unless another route passes validation and
