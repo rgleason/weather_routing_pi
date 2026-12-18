@@ -14,9 +14,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <sstream>
 #include <utility>
+#include <zlib.h>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -50,13 +52,8 @@ bool ReadScalar(std::istream& input, T* value) {
 
 std::uint32_t UpdateCrc32(std::uint32_t crc, const unsigned char* data,
                           std::size_t size) {
-  crc = ~crc;
-  for (std::size_t i = 0; i < size; ++i) {
-    crc ^= data[i];
-    for (int bit = 0; bit < 8; ++bit)
-      crc = (crc >> 1U) ^ (0xedb88320U & (0U - (crc & 1U)));
-  }
-  return ~crc;
+  // Same IEEE CRC-32 as v1. Record sizes are bounded to 4 MiB.
+  return static_cast<std::uint32_t>(::crc32(crc, data, static_cast<uInt>(size)));
 }
 
 std::uint32_t RecordCrc(const std::string& key,
@@ -157,7 +154,6 @@ namespace weather_routing {
 
 AppendOnlyCache::AppendOnlyCache()
     : maximum_entries_(0),
-      serial_(0),
       file_bytes_(0),
       bytes_read_(0),
       bytes_written_(0),
@@ -201,7 +197,7 @@ bool AppendOnlyCache::Reset(std::string* error) {
     return false;
   }
   index_.clear();
-  serial_ = 0;
+  lru_.clear();
   std::ifstream input(path_, std::ios::binary | std::ios::ate);
   file_bytes_ =
       input.is_open() ? static_cast<std::uint64_t>(input.tellg()) : 0;
@@ -217,7 +213,7 @@ bool AppendOnlyCache::Open(const std::string& path,
   identity_ = identity;
   maximum_entries_ = std::max<std::size_t>(1, maximum_entries);
   index_.clear();
-  serial_ = 0;
+  lru_.clear();
   file_bytes_ = 0;
   bytes_read_ = 0;
   bytes_written_ = 0;
@@ -284,15 +280,14 @@ bool AppendOnlyCache::Open(const std::string& path,
         ++recovered_tail_records_;
         break;
       }
-      index_[key] = {value_offset, value_size, stored_crc, ++serial_};
+      Index(key, value_offset, value_size, stored_crc);
     } else {
       const std::vector<unsigned char> empty;
       if (RecordCrc(key, empty) != stored_crc) {
         ++recovered_tail_records_;
         break;
       }
-      index_.erase(key);
-      ++serial_;
+      Forget(key);
     }
     const std::streampos record_end = input.tellg();
     if (record_end <= record_start) {
@@ -351,10 +346,10 @@ bool AppendOnlyCache::Get(const std::string& key,
   std::map<std::string, IndexEntry>::iterator found = index_.find(key);
   if (found == index_.end()) return false;
   if (!ReadValue(found->second, key, value, error)) {
-    index_.erase(found);
+    Forget(key);
     return false;
   }
-  found->second.access_serial = ++serial_;
+  lru_.splice(lru_.end(), lru_, found->second.position);
   return true;
 }
 
@@ -369,11 +364,9 @@ bool AppendOnlyCache::Erase(const std::string& key, std::string* error) {
   }
   const auto found = index_.find(key);
   if (found == index_.end()) return true;
-  const IndexEntry previous = found->second;
-  index_.erase(found);
-  if (AppendTombstones({key}, error)) return true;
-  index_[key] = previous;
-  return false;
+  if (!AppendTombstones({key}, error)) return false;
+  Forget(key);
+  return true;
 }
 
 bool AppendOnlyCache::AppendTombstones(
@@ -401,19 +394,31 @@ bool AppendOnlyCache::AppendTombstones(
   return true;
 }
 
+void AppendOnlyCache::Index(const std::string& key, std::uint64_t offset,
+                            std::uint32_t size, std::uint32_t crc) {
+  auto result = index_.try_emplace(key);
+  if (result.second)
+    lru_.push_back(key);
+  else
+    lru_.splice(lru_.end(), lru_, result.first->second.position);
+  result.first->second = {offset, size, crc, std::prev(lru_.end())};
+}
+
+void AppendOnlyCache::Forget(const std::string& key) {
+  auto found = index_.find(key);
+  if (found == index_.end()) return;
+  lru_.erase(found->second.position);
+  index_.erase(found);
+}
+
 bool AppendOnlyCache::EnforceEntryLimit(std::string* error) {
   if (index_.size() <= maximum_entries_) return true;
-  std::vector<std::pair<std::uint64_t, std::string>> access;
-  access.reserve(index_.size());
-  for (const auto& item : index_)
-    access.push_back({item.second.access_serial, item.first});
-  std::sort(access.begin(), access.end());
-  const std::size_t remove_count = index_.size() - maximum_entries_;
+  // Evict only the excess. Sorting the whole atlas on every flush stalls
+  // routing once the persistent store reaches capacity.
   std::vector<std::string> removed;
-  removed.reserve(remove_count);
-  for (std::size_t i = 0; i < remove_count; ++i) {
-    removed.push_back(access[i].second);
-    index_.erase(access[i].second);
+  while (index_.size() > maximum_entries_) {
+    removed.push_back(lru_.front());
+    Forget(removed.back());
   }
   return AppendTombstones(removed, error);
 }
@@ -438,9 +443,8 @@ bool AppendOnlyCache::PutBatch(
     if (!WriteRecord(output, record.key, &record.value, &value_offset, &crc,
                      error))
       return false;
-    index_[record.key] = {
-        value_offset, static_cast<std::uint32_t>(record.value.size()), crc,
-        ++serial_};
+    Index(record.key, value_offset,
+          static_cast<std::uint32_t>(record.value.size()), crc);
   }
   output.close();
   if (!output.good()) {
@@ -464,7 +468,9 @@ bool AppendOnlyCache::Compact(std::string* error) {
   if (!output.is_open() || !WriteHeader(output, error)) return false;
 
   std::map<std::string, IndexEntry> replacement;
-  for (const auto& item : index_) {
+  // Record order is the initial eviction order when the file is reopened.
+  for (const auto& key : lru_) {
+    const auto& item = *index_.find(key);
     std::vector<unsigned char> value;
     if (!ReadValue(item.second, item.first, &value, error)) {
       output.close();
@@ -480,7 +486,7 @@ bool AppendOnlyCache::Compact(std::string* error) {
     }
     replacement[item.first] = {
         offset, static_cast<std::uint32_t>(value.size()), crc,
-        item.second.access_serial};
+        item.second.position};
   }
   output.close();
   if (!output.good()) {

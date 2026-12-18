@@ -168,4 +168,23 @@ TEST_F(AppendOnlyCacheTest, CompactionPreservesLiveValues) {
   EXPECT_EQ(std::string(value.begin(), value.end()), "new");
 }
 
+TEST_F(AppendOnlyCacheTest, EvictionOrderSurvivesReadsUpdatesAndCompaction) {
+  weather_routing::AppendOnlyCache cache;
+  ASSERT_TRUE(cache.Open(path_.string(), "charts", 3));
+  ASSERT_TRUE(cache.PutBatch({Record("a", "1"), Record("b", "2"),
+                              Record("c", "3")}));
+  std::vector<unsigned char> value;
+  ASSERT_TRUE(cache.Get("a", &value));
+  ASSERT_TRUE(cache.PutBatch({Record("b", "new")}));
+  ASSERT_TRUE(cache.Compact());
+  ASSERT_TRUE(cache.Open(path_.string(), "charts", 3));
+  ASSERT_TRUE(cache.PutBatch({Record("d", "4")}));
+  EXPECT_FALSE(cache.Contains("c"));
+  EXPECT_TRUE(cache.Contains("a"));
+  ASSERT_TRUE(cache.Erase("b"));
+  ASSERT_TRUE(cache.PutBatch({Record("e", "5"), Record("f", "6")}));
+  EXPECT_FALSE(cache.Contains("a"));
+  EXPECT_TRUE(cache.Contains("d"));
+}
+
 }  // namespace

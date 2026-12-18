@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <iosfwd>
 #include <map>
+#include <list>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,8 @@ struct AppendOnlyCacheRecord {
 class AppendOnlyCache {
 public:
   AppendOnlyCache();
+  AppendOnlyCache(const AppendOnlyCache&) = delete;
+  AppendOnlyCache& operator=(const AppendOnlyCache&) = delete;
 
   bool Open(const std::string& path, const std::string& identity,
             std::size_t maximum_entries, std::string* error = nullptr);
@@ -61,7 +64,7 @@ private:
     std::uint64_t value_offset;
     std::uint32_t value_size;
     std::uint32_t crc;
-    std::uint64_t access_serial;
+    std::list<std::string>::iterator position;
   };
 
   bool Reset(std::string* error);
@@ -76,7 +79,10 @@ private:
   std::string identity_;
   std::size_t maximum_entries_;
   std::map<std::string, IndexEntry> index_;
-  std::uint64_t serial_;
+  std::list<std::string> lru_;
+  void Index(const std::string& key, std::uint64_t offset,
+             std::uint32_t size, std::uint32_t crc);
+  void Forget(const std::string& key);
   std::uint64_t file_bytes_;
   std::uint64_t bytes_read_;
   std::uint64_t bytes_written_;

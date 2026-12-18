@@ -40,8 +40,7 @@ constexpr std::uint32_t kAtlasCompletionVersion = 1;
 constexpr char kAtlasCompletionKey[] = "@atlas-completion-v1";
 constexpr std::uint64_t kEstimatedPersistentBytesPerTile = 12288;
 constexpr std::size_t kFlushDirtyTiles = 512;
-constexpr std::uint64_t kCompactThresholdBytes =
-    1024ULL * 1024ULL * 1024ULL;
+constexpr std::uint64_t kAsyncOpenBytes = 16ULL * 1024ULL * 1024ULL;
 constexpr int kMinimumRamMiB = 256;
 constexpr int kMaximumRamMiB = 8192;
 constexpr int kMaximumAutomaticRamMiB = 2048;
@@ -101,7 +100,17 @@ ChartSafetyCache::ChartSafetyCache()
       static_cast<std::uint64_t>(maximum_disk_mib_) * 1024ULL * 1024ULL;
 }
 
-ChartSafetyCache::~ChartSafetyCache() { Flush(true); }
+ChartSafetyCache::~ChartSafetyCache() {
+  // No producer remains at plugin shutdown. Finish any deferred open
+  // before draining the last batch, and join a quota rewrite if necessary.
+  WaitForMaintenance();
+  if (!dirty_.empty() && !store_open_) {
+    OpenStoreLocked();
+    WaitForMaintenance();
+  }
+  Flush(false);
+  WaitForMaintenance();
+}
 
 std::uint64_t ChartSafetyCache::PhysicalMemoryBytes() {
 #ifdef _WIN32
@@ -147,7 +156,7 @@ void ChartSafetyCache::Configure(const std::string& path,
   persistent_enabled_ = persistent_enabled;
   configured_ = true;
   identity_confirmed_ = false;
-  store_open_ = false;
+  InvalidateStoreLocked();
   last_error_.clear();
   stats_.ram_budget_bytes =
       static_cast<std::uint64_t>(effective_ram_mib_) * 1024ULL * 1024ULL;
@@ -167,7 +176,7 @@ void ChartSafetyCache::SetIdentity(const std::string& identity) {
   dirty_.clear();
   stats_.ram_bytes = 0;
   stats_.ram_entries = 0;
-  store_open_ = false;
+  InvalidateStoreLocked();
   last_error_.clear();
 }
 
@@ -185,7 +194,7 @@ void ChartSafetyCache::SetProvisionalIdentity(const std::string& identity) {
   stats_.ram_bytes = 0;
   stats_.ram_entries = 0;
   stats_.dirty_entries = 0;
-  store_open_ = false;
+  InvalidateStoreLocked();
   last_error_.clear();
 }
 
@@ -193,7 +202,7 @@ void ChartSafetyCache::SetPersistentEnabled(bool enabled) {
   if (!enabled) Flush(false);
   std::lock_guard<std::mutex> lock(mutex_);
   persistent_enabled_ = enabled;
-  if (!enabled) store_open_ = false;
+  if (!enabled) InvalidateStoreLocked();
 }
 
 void ChartSafetyCache::SetRequestedRamMiB(int requested_ram_mib) {
@@ -215,7 +224,7 @@ void ChartSafetyCache::SetMaximumDiskMiB(int maximum_disk_mib) {
   maximum_disk_mib_ = std::clamp(maximum_disk_mib, 256, 16384);
   stats_.disk_budget_bytes =
       static_cast<std::uint64_t>(maximum_disk_mib_) * 1024ULL * 1024ULL;
-  store_open_ = false;
+  InvalidateStoreLocked();
 }
 
 int ChartSafetyCache::RequestedRamMiB() const {
@@ -231,6 +240,11 @@ int ChartSafetyCache::EffectiveRamMiB() const {
 bool ChartSafetyCache::PersistentEnabled() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return persistent_enabled_;
+}
+
+bool ChartSafetyCache::MaintenancePending() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return !PollMaintenanceLocked();
 }
 
 bool ChartSafetyCache::Ready() const {
@@ -524,10 +538,75 @@ bool ChartSafetyCache::AtlasCompletionMatches(
          digest == AtlasCoverageDigest(atlas_identity, expected_tiles);
 }
 
+void ChartSafetyCache::InvalidateStoreLocked() {
+  store_open_ = false;
+  discard_result_ = true;
+}
+
+bool ChartSafetyCache::PollMaintenanceLocked() {
+  if (!maintenance_.valid()) return true;
+  if (maintenance_.wait_for(std::chrono::seconds(0)) !=
+      std::future_status::ready)
+    return false;
+  try {
+    const auto& result = maintenance_.get();
+    if (!discard_result_) {
+      store_open_ = result.open;
+      last_error_ = result.error;
+    }
+  } catch (const std::exception& error) {
+    last_error_ = error.what();
+  }
+  maintenance_ = {};
+  UpdateStoreStatsLocked();
+  return true;
+}
+
+// Used by the atlas inspection worker and shutdown only. Never wait while
+// holding the RAM lock: the GUI must still be able to request a chart tile.
+void ChartSafetyCache::WaitForMaintenance() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  while (!PollMaintenanceLocked()) {
+    auto job = maintenance_;
+    lock.unlock();
+    job.wait();
+    lock.lock();
+  }
+}
+
+bool ChartSafetyCache::StartMaintenanceLocked(bool compact,
+                                              std::size_t maximum_entries) {
+  try {
+    maintenance_ = std::async(std::launch::async,
+        [this, compact, maximum_entries, path = path_, identity = identity_] {
+          MaintenanceResult result{false, {}};
+          if (compact) {
+            // Compact atomically replaces the file only on success. The
+            // original store remains usable even on a failed replacement.
+            store_.Compact(&result.error);
+            result.open = true;
+          } else {
+            result.open = store_.Open(
+                path, "weather-routing-chart-tile-v2:" + identity,
+                maximum_entries, &result.error);
+          }
+          return result;
+        }).share();
+    discard_result_ = false;
+    store_open_ = false;
+    return true;
+  } catch (const std::exception& error) {
+    last_error_ = error.what();
+    return false;
+  }
+}
+
 bool ChartSafetyCache::OpenStoreLocked() {
   if (!persistent_enabled_ || !identity_confirmed_ || path_.empty() ||
       identity_.empty())
     return false;
+  if (!PollMaintenanceLocked()) return false;
+  if (store_open_) return true;
   last_error_.clear();
   const std::string store_identity =
       "weather-routing-chart-tile-v2:" + identity_;
@@ -536,6 +615,12 @@ bool ChartSafetyCache::OpenStoreLocked() {
   const std::size_t maximum_entries = static_cast<std::size_t>(
       std::max<std::uint64_t>(1, budget_bytes /
                                     kEstimatedPersistentBytesPerTile));
+  std::error_code ec;
+  const auto bytes = std::filesystem::file_size(path_, ec);
+  if (!ec && bytes >= kAsyncOpenBytes) {
+    StartMaintenanceLocked(false, maximum_entries);
+    return false;
+  }
   store_open_ =
       store_.Open(path_, store_identity, maximum_entries, &last_error_);
   UpdateStoreStatsLocked();
@@ -593,11 +678,12 @@ void ChartSafetyCache::EnforceBudgetLocked() {
 }
 
 void ChartSafetyCache::UpdateStoreStatsLocked() {
+  stats_.dirty_entries = dirty_.size();
+  if (maintenance_.valid()) return;
   stats_.disk_entries = store_open_ ? store_.EntryCount() : 0;
   stats_.disk_bytes_read = store_.BytesRead();
   stats_.disk_bytes_written = store_.BytesWritten();
-  stats_.disk_file_bytes = store_.FileBytes();
-  stats_.dirty_entries = dirty_.size();
+  stats_.disk_file_bytes = store_open_ ? store_.FileBytes() : 0;
 }
 
 bool ChartSafetyCache::Lookup(long lat_tile, long lon_tile,
@@ -629,13 +715,17 @@ const ChartSafetyCache::TileData* ChartSafetyCache::LookupLocked(
   if (persistent_enabled_ && identity_confirmed_ && !store_open_ &&
       configured_ && !identity_.empty())
     OpenStoreLocked();
-  if (!persistent_enabled_ || !store_open_) {
+  auto pending = dirty_.find(key);
+  if (!persistent_enabled_ || !identity_confirmed_ ||
+      (!store_open_ && pending == dirty_.end())) {
     ++stats_.misses;
     return nullptr;
   }
   std::vector<unsigned char> bytes;
   std::string error;
-  if (!store_.Get(key, &bytes, &error)) {
+  if (pending != dirty_.end()) {
+    bytes = pending->second.value;
+  } else if (!store_.Get(key, &bytes, &error)) {
     if (!error.empty()) {
       last_error_ = error;
       ++stats_.rejected_records;
@@ -653,7 +743,7 @@ const ChartSafetyCache::TileData* ChartSafetyCache::LookupLocked(
     return nullptr;
   }
   InsertRamLocked(key, persistent);
-  ++stats_.disk_hits;
+  if (pending == dirty_.end()) ++stats_.disk_hits;
   UpdateStoreStatsLocked();
   found = ram_.find(key);
   return found != ram_.end() ? &found->second.tile : &persistent;
@@ -714,6 +804,7 @@ void ChartSafetyCache::Store(const PlugInSegmentSafetyTile* tile) {
 
 bool ChartSafetyCache::Flush(bool allow_compaction) {
   std::lock_guard<std::mutex> lock(mutex_);
+  PollMaintenanceLocked();
   if (!persistent_enabled_ || !identity_confirmed_ || dirty_.empty()) {
     UpdateStoreStatsLocked();
     return true;
@@ -731,15 +822,18 @@ bool ChartSafetyCache::Flush(bool allow_compaction) {
   ++stats_.flushes;
   const std::uint64_t disk_budget_bytes =
       static_cast<std::uint64_t>(maximum_disk_mib_) * 1024ULL * 1024ULL;
-  if ((allow_compaction && store_.FileBytes() > kCompactThresholdBytes) ||
-      store_.FileBytes() > disk_budget_bytes)
-    store_.Compact(&last_error_);
+  if (allow_compaction || store_.FileBytes() > disk_budget_bytes)
+    StartMaintenanceLocked(true, 0);
   UpdateStoreStatsLocked();
   return last_error_.empty();
 }
 
 bool ChartSafetyCache::Clear() {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (!PollMaintenanceLocked()) {
+    last_error_ = "chart cache maintenance in progress; retry clear when ready";
+    return false;
+  }
   ram_.clear();
   lru_.clear();
   dirty_.clear();
@@ -747,7 +841,6 @@ bool ChartSafetyCache::Clear() {
   stats_.ram_entries = 0;
   stats_.dirty_entries = 0;
   if (!store_open_) {
-    store_open_ = false;
     last_error_.clear();
     std::error_code error;
     if (!path_.empty()) std::filesystem::remove(path_, error);
@@ -771,11 +864,20 @@ ChartSafetyAtlasCacheStatus ChartSafetyCache::InspectAtlasCoverage(
     const std::vector<std::pair<long, long>>& expected_tiles) {
   ChartSafetyAtlasCacheStatus status;
   status.expected_tiles = expected_tiles.size();
+  // A previous identity may still own the worker. Drain it before starting
+  // the inspection for the confirmed chart set.
+  WaitForMaintenance();
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!store_open_) OpenStoreLocked();
+  }
+  WaitForMaintenance();
   if (!Flush(false)) {
     status.error = LastError();
     return status;
   }
 
+  WaitForMaintenance();
   std::lock_guard<std::mutex> lock(mutex_);
   if ((!store_open_ && !OpenStoreLocked()) || !persistent_enabled_ ||
       !identity_confirmed_) {
