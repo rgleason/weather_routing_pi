@@ -488,8 +488,16 @@ static void FinishHeadlessRouteTestProcess(int exit_code = 0) {
   }
   // Exercise the host's normal close path, so it deinitialises plugins
   // before destroying config services and wx application state.
-  if (auto* frame = wxTheApp->GetTopWindow()) frame->Close();
-  else wxTheApp->ExitMainLoop();
+  if (auto* frame = wxTheApp->GetTopWindow()) {
+    // Closing synchronously can unload this plugin before Close() returns.
+    // Post a native event, not a plugin-owned callback that outlives the DLL.
+    wxCloseEvent close(wxEVT_CLOSE_WINDOW, frame->GetId());
+    close.SetEventObject(frame);
+    close.SetCanVeto(true);
+    wxPostEvent(frame, close);
+  } else {
+    wxTheApp->ExitMainLoop();
+  }
 }
 
 static bool TextMatchesFilter(const wxString& text, const wxString& filter) {
@@ -14065,6 +14073,8 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
     setupDiagnostics.context += "\n" + (configuration.AllowSpatialWindFallback
         ? _("Climatology wind in GRIB coverage gaps enabled")
         : _("Climatology wind in GRIB coverage gaps disabled"));
+  else
+    setupDiagnostics.context += _("\nGRIB is off for this route. Loading a forecast alone will not enable it.");
   setupDiagnostics.context += wxString::Format(
       _("\nMax Diverted Course: %.0f degrees; Max Course Angle: %.0f degrees; Max Search Angle: %.0f degrees"),
       configuration.MaxDivertedCourse, configuration.MaxCourseAngle,

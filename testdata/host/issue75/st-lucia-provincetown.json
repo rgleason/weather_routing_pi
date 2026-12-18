@@ -1,0 +1,60 @@
+{
+  "grib": "atl.grb2",
+  "sha256": "60e121332c3c41bb768d6b8e14ff66991615a9c0540f6f898900e5778d29d622",
+  "maxPassageSeconds": 850172,
+  "positions": [
+    {
+      "Name": "St Lucia",
+      "Latitude": "13.99512",
+      "Longitude": "-61.02742"
+    },
+    {
+      "Name": "Provincetown",
+      "Latitude": "42.233333",
+      "Longitude": "-70.16199"
+    }
+  ],
+  "configuration": {
+    "RoutingEngine": "auto",
+    "AutoEngineMask": "767",
+    "AllEngineMask": "1791",
+    "Start": "St Lucia",
+    "StartDate": "2026-12-18",
+    "StartTime": "15:26:47",
+    "End": "Provincetown",
+    "dt": "21600",
+    "Boat": "SS-Boat-Climatology.xml",
+    "Integrator": "0",
+    "MaxDivertedCourse": "120",
+    "MaxCourseAngle": "180",
+    "MaxSearchAngle": "120",
+    "MaxTrueWindKnots": "100",
+    "MaxApparentWindKnots": "100",
+    "MaxSwellMeters": "20",
+    "MaxLatitude": "90",
+    "TackingTime": "0",
+    "WindVSCurrent": "0",
+    "AvoidCycloneTracks": "0",
+    "CycloneMonths": "1",
+    "CycloneDays": "0",
+    "UseGrib": "1",
+    "AllowSpatialWindFallback": "1",
+    "ClimatologyType": "4",
+    "AllowDataDeficient": "0",
+    "WindStrength": "1",
+    "DetectLand": "0",
+    "SafetyMarginLand": "2",
+    "DetectBoundary": "0",
+    "Currents": "0",
+    "OptimizeTacking": "0",
+    "InvertedRegions": "0",
+    "Anchoring": "0",
+    "FromDegree": "0",
+    "ToDegree": "180",
+    "ByDegrees": "5",
+    "AutomaticAdaptiveSettings": "0",
+    "RoutingEffortPercent": "100",
+    "PassageShorelineResolution": "2",
+    "ShorelineResolution": "2"
+  }
+}

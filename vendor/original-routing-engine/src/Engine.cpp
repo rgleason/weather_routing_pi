@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Contour.h"
+#include "supercpn/weather_routing/TrackProgress.h"
 #include "supercpn/weather_routing/PartialRoutes.h"
 #include "supercpn/weather_routing/CoastalEndpointPolicy.h"
 #include "RoutingInternal.h"
@@ -1726,7 +1727,26 @@ public:
     return false;
   }
 
-  bool crossesRecentTrack(const Trace* before, wr::GeoPoint end) const {
+  bool crossesRecentTrack(const Trace* before, wr::GeoPoint end) {
+    if (options.avoidEarlierTrack) {
+      // A near-retrace has no strict intersection. Try the next heading
+      // offset when a moving leg heads straight back along the last chord.
+      if (before->parent) {
+        const auto [x, y] = localDelta(before->point, before->parent->point);
+        const auto [u, v] = localDelta(before->point, end);
+        const double length = std::hypot(x, y);
+        const double next = std::hypot(u, v);
+        if (length >= .04 && next >= .04 && x*u + y*v > 0 &&
+            std::abs(x*v - y*u) < .06 * length * next) return true;
+      }
+      // This is the shortlist of confirmed motions, not the full frontier.
+      // Charge the additional history scan against the geometry work limit.
+      for (auto* p = before->parent; p && p->parent; p = p->parent) {
+        arena.checkpoint();
+        if (wr::crossesSailedLeg(p->parent->point, p->point, before->point, end))
+          return true;
+      }
+    }
     double sailed = localDistance(before->point, end);
     auto* last = before;
     bool adjacent = true;
@@ -2272,9 +2292,57 @@ std::optional<wr::RoutingResult> offshoreCandidate(
   return candidate;
 }
 
+namespace {
+wr::RoutingResult compareTrack(const wr::RoutingRequest& request,
+    const wr::RoutingEnvironment& environment, const Options& options,
+    wr::RoutingResult best) {
+  if (!options.reanchorContours || !options.rejectLocalCrossings ||
+      !best.validation.passed || best.status != wr::RoutingStatus::Complete ||
+      request.cancellation.cancelled() ||
+      best.diagnostics.generatedStates >= request.limits.maximumGeneratedStates ||
+      best.diagnostics.validationSamples >= request.limits.maximumValidationSamples ||
+      !wr::poorTrackProgress(best.legs)) return best;
+
+  auto trial = request;
+  trial.limits.maximumGeneratedStates -= best.diagnostics.generatedStates;
+  trial.limits.maximumValidationSamples -= best.diagnostics.validationSamples;
+  trial.partials.reset();
+  trial.preview = {};
+  trial.progress = {};
+  auto controls = options;
+  controls.avoidEarlierTrack = true;
+  // Spend only remaining search work. Do not give this comparison a new
+  // wall-clock deadline. Caller cancellation still applies at every checkpoint.
+  controls.workBoundSearch = true;
+  auto retry = runSearch(trial, environment, controls, true);
+  const bool faster = retry.status == wr::RoutingStatus::Complete &&
+      retry.validation.passed && !retry.legs.empty() &&
+      retry.legs.back().endTime < best.legs.back().endTime &&
+      (!options.acceptTrackAlternative || options.acceptTrackAlternative(retry));
+  if (request.cancellation.cancelled()) {
+    wr::RoutingResult cancelled;
+    cancelled.status = wr::RoutingStatus::Cancelled;
+    return cancelled;
+  }
+  if (faster) std::swap(best, retry);
+  best.diagnostics.generatedStates += retry.diagnostics.generatedStates;
+  best.diagnostics.weatherSamples += retry.diagnostics.weatherSamples;
+  best.diagnostics.landChecks += retry.diagnostics.landChecks;
+  best.diagnostics.validationSamples += retry.diagnostics.validationSamples;
+  best.diagnostics.retainedStates = std::max(best.diagnostics.retainedStates,
+                                            retry.diagnostics.retainedStates);
+  best.diagnostics.stageStopReasons.push_back(faster
+      ? "Quick found an earlier validated arrival avoiding the previous track"
+      : "Quick track comparison retained the original arrival");
+  return best;
+}
+}  // namespace
+
 wr::RoutingResult Engine::refineDeparture(const wr::RoutingRequest& request,
     const wr::RoutingEnvironment& environment, const Options& options,
     wr::RoutingResult incumbent) const {
+    if (incumbent.validation.passed)
+      return compareTrack(request, environment, options, std::move(incumbent));
     const auto used = incumbent.diagnostics.generatedStates;
     const auto& reasons = incumbent.diagnostics.stageStopReasons;
     const bool repeated = std::count_if(reasons.begin(), reasons.end(), [](const auto& text) {
@@ -2282,7 +2350,7 @@ wr::RoutingResult Engine::refineDeparture(const wr::RoutingRequest& request,
     }) >= 2 || std::any_of(reasons.begin(), reasons.end(), [](const auto& text) {
       return text.starts_with("Quick retry at repeated prefix");
     });
-    if (incumbent.validation.passed || request.cancellation.cancelled() || !repeated ||
+    if (request.cancellation.cancelled() || !repeated ||
         used >= request.limits.maximumGeneratedStates ||
         wr::distanceNm(request.start, request.destination) < 60.0)
       return incumbent;
@@ -2319,7 +2387,7 @@ wr::RoutingResult Engine::refineDeparture(const wr::RoutingRequest& request,
     selected.diagnostics.validationSamples += other.diagnostics.validationSamples;
     selected.diagnostics.retainedStates = std::max(selected.diagnostics.retainedStates,
                                                   other.diagnostics.retainedStates);
-    return std::move(selected);
+    return compareTrack(request, environment, options, std::move(selected));
 }
 
 wr::RoutingResult Engine::route(const wr::RoutingRequest& request,

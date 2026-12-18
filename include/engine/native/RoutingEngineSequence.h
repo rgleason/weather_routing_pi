@@ -4,11 +4,13 @@
 #include <array>
 #include <chrono>
 #include <functional>
+#include <new>
 #include <optional>
 #include <utility>
 #include <string>
 #include "RoutingEngineSettings.h"
 #include "RoutingSequenceAudit.h"
+#include "supercpn/weather_routing/TrackProgress.h"
 #include "supercpn/weather_routing/Engine.h"
 
 namespace weather_routing::native {
@@ -131,6 +133,7 @@ supercpn::weather_routing::RoutingResult RunRoutingEngineSequence(
   namespace wr = supercpn::weather_routing;
   wr::RoutingResult best, last;
   bool haveBest = false;
+  bool compareQuick2 = false;
   std::string failures;
   std::vector<wr::RoutingAttemptFailure> attempts;
   std::vector<wr::RoutingAttempt> history;
@@ -158,7 +161,14 @@ supercpn::weather_routing::RoutingResult RunRoutingEngineSequence(
       return finish(std::move(last));
     }
     const auto attemptStarted = std::chrono::steady_clock::now();
-    last = solve(engine);
+    try {
+      last = solve(engine);
+    } catch (const std::bad_alloc&) {
+      if (!compareQuick2) throw;
+      last = {};
+      last.status = wr::RoutingStatus::ResourceLimitReached;
+      last.message = "Quick2 comparison reached available memory";
+    }
     auto seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - attemptStarted).count();
     if (measuredSeconds) seconds = measuredSeconds(engine).value_or(seconds);
@@ -200,8 +210,16 @@ supercpn::weather_routing::RoutingResult RunRoutingEngineSequence(
         best = std::move(last);
         haveBest = true;
       }
-      // Auto returns its first accepted result, including Quick2. All alone
-      // continues the selected-engine comparison.
+      // Preserve Quick while comparing one enabled alternative. Never start
+      // a second comparison when both fast methods already ran in parallel.
+      if (mode == RoutingEngine::Auto && !competingFast &&
+          engine == SequenceEngine::Original && (enabled & EngineBit(RoutingEngine::Quick2)) &&
+          wr::poorTrackProgress(best.legs)) {
+        compareQuick2 = true;
+        best.diagnostics.stageStopReasons.push_back(
+            "Quick track crossed or repeatedly doubled back; comparing Quick2");
+        continue;
+      }
       if (mode == RoutingEngine::Auto && !competingFast) {
         best.attemptFailures = attempts;
         best.engineAttempts = history;
@@ -218,7 +236,7 @@ supercpn::weather_routing::RoutingResult RunRoutingEngineSequence(
       failures += std::string(SequenceEngineTitle(engine)) + ": [" +
           wr::toString(last.status) + "] " + detail;
     }
-    if (competingFastPair && engine == SequenceEngine::Quick2 && haveBest) {
+    if ((competingFastPair || compareQuick2) && engine == SequenceEngine::Quick2 && haveBest) {
       best.attemptFailures = attempts;
       best.engineAttempts = history;
       return finish(std::move(best));

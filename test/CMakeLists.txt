@@ -349,3 +349,22 @@ if(UNIX AND NOT QT_ANDROID AND NOT ANDROID)
           $<TARGET_FILE:software_drawing_context_probe>)
   set_tests_properties(weather_routing_software_drawing_context PROPERTIES TIMEOUT 30)
 endif()
+
+# Archived forecasts and the installed Climatology provider are Linux host
+# fixtures, separate from the portable solver tests and the plugin package.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT QT_ANDROID AND NOT ANDROID)
+  set(WR_ISSUE75_FIXTURES "" CACHE PATH "Issue 75 host regression fixture directory")
+  if(WR_ISSUE75_FIXTURES)
+    foreach(passage tel-aviv-gibraltar st-lucia-provincetown)
+      add_test(NAME host.issue75.${passage}
+          COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_LIST_DIR}/../ci/test-issue75.py
+              ${CMAKE_CURRENT_BINARY_DIR}/issue75 --case ${passage}
+              --forecasts ${WR_ISSUE75_FIXTURES}
+              --profile ${WR_ISSUE75_FIXTURES}/profile
+              --xgrib ${WR_ISSUE75_FIXTURES}/xgrib
+              --plugin $<TARGET_FILE:weather_routing_pi> --unique)
+      set_tests_properties(host.issue75.${passage} PROPERTIES RUN_SERIAL TRUE LABELS "host;issue75")
+    endforeach()
+  endif()
+endif()

@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <OpenCPNWeatherRoutingConfiguration version="1.13" creator="Opencpn Weather Routing plugin">
+    <!-- These historical departures use climatology alone. For a live forecast,
+         update the departure, select GRIB and keep climatology wind enabled.
+         Allow spatial wind fallback for starts outside the forecast grid. -->
     <Position Name="Lizard-Pt-ENG" Latitude="49.99635" Longitude="-5.12052" />
     <Position Name="Provincetown-MA" Latitude="42.08368" Longitude="-70.16199" />
     <Position Name="La-Palma-Canaries" Latitude="28.67767" Longitude="-17.74672" />

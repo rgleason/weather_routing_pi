@@ -11,6 +11,7 @@
 #include <numbers>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 #include "engine/native/RoutingEngineSequence.h"
@@ -136,7 +137,7 @@ wr::RoutingResult Search(const wr::RoutingRequest& request, const Policy& policy
   RoutingSequenceAudit audit;
   std::vector<wr::RoutingAttempt> history;
 
-  enum class AttemptKind { Component, Quick3, AutoHandoff, AutoFallback };
+  enum class AttemptKind { Component, Quick3, AutoHandoff, AutoFallback, TrackComparison };
   const auto run = [&](SequenceEngine method, const char* stage, std::uint64_t allowance,
                        std::span<const wr::RouteLeg> prefix = {},
                        AttemptKind kind = AttemptKind::Component) {
@@ -162,7 +163,11 @@ wr::RoutingResult Search(const wr::RoutingRequest& request, const Policy& policy
         if (!recovered) return;
         result = std::move(*recovered);
       } else {
-        result = attempt(method, allowance, prefix);
+        if constexpr (std::is_invocable_v<Attempt&, SequenceEngine, std::uint64_t,
+                                         std::span<const wr::RouteLeg>, bool>)
+          result = attempt(method, allowance, prefix, kind == AttemptKind::TrackComparison);
+        else
+          result = attempt(method, allowance, prefix);
       }
     } catch (const std::bad_alloc&) {
       if (!policy.continueAuto && !AcceptedRoute(incumbent)) throw;
@@ -212,7 +217,8 @@ wr::RoutingResult Search(const wr::RoutingRequest& request, const Policy& policy
     }
     const bool better = accepted && !request.cancellation.cancelled() &&
         (!AcceptedRoute(incumbent) || (result.legs.back().endTime < incumbent.legs.back().endTime &&
-         (method != SequenceEngine::Quick2 || !policy.preferGuidedDeparture ||
+         (kind == AttemptKind::TrackComparison || method != SequenceEngine::Quick2 ||
+          !policy.preferGuidedDeparture ||
           policy.preferGuidedDeparture(result, incumbent))));
     const auto auditLine = audit.Record(result.diagnostics, elapsed);
     history.push_back({fastRecovery ? "Quick3 recovery" : SequenceEngineTitle(method), result.status,
@@ -320,6 +326,11 @@ wr::RoutingResult Search(const wr::RoutingRequest& request, const Policy& policy
     run(SequenceEngine::Quick2, "guided-departure-comparison",
         work(400000, 800, 700000));
   }
+  // Protect the normal refinements and their allowances. Compare from the
+  // original departure, since the loop may be inside a protected prefix.
+  if (donor == SequenceEngine::Original && AcceptedRoute(incumbent) &&
+      available && !request.cancellation.cancelled() && wr::poorTrackProgress(incumbent.legs))
+    run(SequenceEngine::Quick2, "track-comparison", quick2Work, {}, AttemptKind::TrackComparison);
   auto result = AcceptedRoute(incumbent) ? std::move(incumbent) : std::move(failure);
   if (request.cancellation.cancelled()) CancelRoutingResultKeepingDiagnostics(result);
   result.engineAttempts = std::move(history);

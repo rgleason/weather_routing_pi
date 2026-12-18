@@ -72,6 +72,96 @@ wr::RoutingEnvironment environment(double speed = 8) {
   e.landAndBoundaries = std::make_shared<wr::OpenWaterProvider>();
   return e;
 }
+// Build short, constant-speed test legs. The independent replay below
+// verifies the entire fixture, including timing, before using its result.
+std::vector<wr::RouteLeg> constantTrack(const wr::RoutingRequest& r,
+                                       std::initializer_list<wr::GeoPoint> waypoints) {
+  std::vector<wr::RouteLeg> legs;
+  auto position = r.start;
+  auto time = r.departure;
+  for (const auto waypoint : waypoints) {
+    const auto count = static_cast<int>(std::ceil(wr::distanceNm(position, waypoint) / 6.));
+    for (int left = count; left > 0; --left) {
+      const auto bearing = wr::initialBearingDegrees(position, waypoint);
+      const auto miles = wr::distanceNm(position, waypoint) / left;
+      wr::RouteLeg leg;
+      leg.start = position;
+      leg.startTime = time;
+      leg.courseThroughWaterDegrees = leg.courseOverGroundDegrees = leg.headingDegrees = bearing;
+      leg.speedThroughWaterKnots = leg.speedOverGroundKnots = 8.;
+      leg.profileIdentity = "constant";
+      leg.sailPlan = 0;
+      time += wr::Duration{std::llround(miles * 3600. / 8.)};
+      position = wr::destinationPoint(position, bearing, miles);
+      leg.end = position;
+      leg.endTime = time;
+      legs.push_back(leg);
+    }
+  }
+  return legs;
+}
+
+// Issue 75. Exercise the actual source resolver and independent route replay
+// with a forecast whose southern edge lies between the two endpoints.
+TEST(OriginalEngine, StLuciaToProvincetownResumesForecastAtGridEdge) {
+  auto r = request();
+  r.start = {13.995120, -61.027420};
+  r.destination = {42.233333, -70.161990};
+  r.environment.climatology = wr::ClimatologyFallbackPolicy::AllowWithWarning;
+  auto e = environment();
+  wr::UniformWeatherProvider::Configuration wind;
+  wind.windTowardKnots = wr::Vector2{15., 0.};
+  wind.source = wr::EnvironmentalSource::Climatology;
+  e.climatology = std::make_shared<wr::UniformWeatherProvider>(wind);
+  wind.area = {-80., 24., -50., 48.};
+  wind.source = wr::EnvironmentalSource::GribForecast;
+  e.grib = std::make_shared<wr::UniformWeatherProvider>(wind);
+  for (bool forecast : {true, false}) {
+    if (!forecast) e.grib.reset();
+    const auto legs = constantTrack(r, {r.destination});
+    const auto validation = wr::RouteValidator{}.validate(r, e, *e.performance, legs);
+    ASSERT_TRUE(validation.passed) << validation.failureReason;
+    const auto& usage = validation.environment;
+    EXPECT_GT(usage.climatologyWindDuration.count(), 0);
+    EXPECT_EQ(usage.gribWindDuration.count() > 0, forecast);
+    EXPECT_EQ((usage.gribWindDuration + usage.climatologyWindDuration).count(),
+              (legs.back().endTime - r.departure).count());
+  }
+}
+
+TEST(OriginalEngine, TrackRetryProtectsValidatedArrivalAndRespectsWorkLimit) {
+  auto r = request();
+  auto e = environment();
+  original_routing::Options options;
+  options.reanchorContours = true;
+  options.rejectLocalCrossings = true;
+  wr::RoutingResult previous;
+  previous.status = wr::RoutingStatus::Complete;
+  r.constraints.minimumTrueWindAngleDegrees = 0.;
+  r.constraints.maximumTrueWindAngleDegrees = 180.;
+  previous.legs = constantTrack(r, {{-19.,-179.}, {-19.,179.}, r.destination});
+  previous.validation = wr::RouteValidator{}.validate(r, e, *e.performance, previous.legs);
+  ASSERT_TRUE(previous.validation.passed) << previous.validation.failureReason;
+  previous.metrics.elapsed = previous.legs.back().endTime - r.departure;
+  options.maximumGeometryOperations = 1;
+  auto kept = original_routing::Engine{}.refineDeparture(r, e, options, previous);
+  ASSERT_TRUE(kept.validation.passed);
+  EXPECT_EQ(kept.metrics.elapsed.count(), previous.metrics.elapsed.count());
+  ASSERT_FALSE(kept.diagnostics.stageStopReasons.empty());
+  EXPECT_NE(kept.diagnostics.stageStopReasons.back().find("retained"), std::string::npos);
+  options.maximumGeometryOperations = 200000000;
+  bool checked = false;
+  options.acceptTrackAlternative = [&](wr::RoutingResult&) { checked = true; return false; };
+  auto rejected = original_routing::Engine{}.refineDeparture(r, e, options, previous);
+  EXPECT_TRUE(checked);
+  EXPECT_EQ(rejected.metrics.elapsed.count(), previous.metrics.elapsed.count());
+  options.acceptTrackAlternative = {};
+  auto improved = original_routing::Engine{}.refineDeparture(r, e, options, previous);
+  ASSERT_TRUE(improved.validation.passed);
+  EXPECT_LT(improved.metrics.elapsed.count(), previous.metrics.elapsed.count());
+  EXPECT_TRUE(wr::RouteValidator{}.validate(r, e, *e.performance, improved.legs).passed);
+}
+
 TEST(OriginalEngine,
      PluginDefaultsAndDatelineBothDirectionsRequireValidatedEndpoint) {
   auto r = request();
