@@ -1,5 +1,15 @@
 # Weather Routing release notes
 
+1.52.3 speeds up Quick on complex routes by skipping sections of the
+isochrone that cannot intersect. Quick also checks for local loops and
+repeated reversals on longer passages. Auto and Combination can compare
+alternatives while keeping an existing validated route unless another
+validated route arrives earlier.
+
+Quick2 can use its work allowance for coastal recovery when it still
+needs a finish. Chart cache indexing and compaction now run away from
+the GUI thread. The example settings clarify GRIB and climatology use.
+
 1.52.2 reduces repeated forecast requests when Wayfinder uses large GRIB
 files with a limited cache. Wayfinder can keep a small area of grid cells
 within the existing memory allowance and reload the full frame when needed.
