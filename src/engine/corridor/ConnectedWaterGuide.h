@@ -46,7 +46,7 @@ class ConnectedWaterGuide {
   }
 
 public:
-  enum class Detail { Standard, Budgeted, WiderArrival };
+  enum class Detail { Standard, Budgeted, WiderArrival, CoastalRecovery };
 
   ConnectedWaterGuide(const wr::RoutingRequest& request,
                       const wr::LandAndBoundaryProvider& land,
@@ -55,7 +55,10 @@ public:
       : origin_(request.start),
         bearing_(wr::initialBearingDegrees(origin_, request.destination)) {
     const auto length = wr::distanceNm(origin_, request.destination);
-    if (!std::isfinite(length) || length <= 60.) return;
+    if (!std::isfinite(length) || length <= 0.01) return;
+    const bool local = length <= 2 * endpointDetailNm;
+    if (local && detail != Detail::CoastalRecovery) return;
+    if (detail == Detail::CoastalRecovery) detail = Detail::Standard;
     auto offshoreStep = std::clamp(length / 320., 5., 30.);
     const auto queryLimit = maximumQueries - std::min(maximumQueries, priorQueries);
     const bool widerArrival = detail == Detail::WiderArrival && length > 450.;
@@ -83,22 +86,27 @@ public:
     }
     // Fine endpoint cells link the passage-wide field to small harbour exits.
     // The mesh extends behind each endpoint so the search can first sail away.
-    along_.push_back(-halfWidth);
-    extend(along_, -30., offshoreStep);
-    extend(along_, 0., 1.5);
+    // The two 30 NM endpoint regions overlap on short passages.
+    // Keep the grid monotone and leave room behind both endpoints.
+    const auto extent = local ? std::clamp(length * 2.5, 22., 36.) : halfWidth;
+    along_.push_back(-extent);
+    if (!local) extend(along_, -30., offshoreStep);
+    extend(along_, 0., local ? 0.5 : 1.5);
     const auto startX = static_cast<int>(along_.size()) - 1;
-    extend(along_, 30., 1.5);
-    extend(along_, length - detailedApproachLength, offshoreStep);
-    extend(along_, length, 1.5);
+    if (!local) {
+      extend(along_, 30., 1.5);
+      extend(along_, length - detailedApproachLength, offshoreStep);
+    }
+    extend(along_, length, local ? 0.5 : 1.5);
     const auto endX = static_cast<int>(along_.size()) - 1;
-    extend(along_, length + 30., 1.5);
-    extend(along_, length + halfWidth, offshoreStep);
-    across_.push_back(-halfWidth);
-    extend(across_, -fineHalfWidth, offshoreStep);
-    extend(across_, 0., 1.5);
+    if (!local) extend(along_, length + 30., 1.5);
+    extend(along_, length + extent, local ? 0.5 : offshoreStep);
+    across_.push_back(-extent);
+    if (!local) extend(across_, -fineHalfWidth, offshoreStep);
+    extend(across_, 0., local ? 0.5 : 1.5);
     const auto middle = static_cast<int>(across_.size()) - 1;
-    extend(across_, fineHalfWidth, 1.5);
-    extend(across_, halfWidth, offshoreStep);
+    if (!local) extend(across_, fineHalfWidth, 1.5);
+    extend(across_, extent, local ? 0.5 : offshoreStep);
     const auto width = static_cast<int>(along_.size());
     const auto height = static_cast<int>(across_.size());
     std::vector<wr::GeoPoint> points(width * height);
@@ -173,6 +181,22 @@ public:
       }
       route_.push_back(points[to]);
       from = to;
+    }
+    // Nearby endpoints can require an offshore detour. Only offer the
+    // additional coastal pass when the connected path also fits the two
+    // endpoint regions. This does not restrict the underlying search.
+    if (local && available_) {
+      auto previous = request.start;
+      double passage = 0.;
+      for (const auto& point : route_) {
+        passage += wr::distanceNm(previous, point);
+        previous = point;
+      }
+      if (passage > 2 * endpointDetailNm || route_.empty() ||
+          wr::distanceNm(previous, request.destination) > .001) {
+        route_.clear();
+        available_ = false;
+      }
     }
   }
 

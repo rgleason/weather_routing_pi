@@ -86,6 +86,60 @@ TEST(CorridorEngine, WiderArrivalSamplesANarrowChannelAwayFromTheEndpoint) {
   EXPECT_LT(wr::distanceNm(previous, request.destination), .001);
 }
 
+TEST(CorridorEngine, ShortCoastalGuideCanRoundAPeninsula) {
+  using Guide = corridor_routing::ConnectedWaterGuide;
+  auto fixture = quick2_fixtures::make("open");
+  auto& request = fixture.request;
+  request.start = {0., 0.};
+  request.destination = {0., .15};
+  request.constraints.landSafetyMarginNm = .1;
+  const wr::PolygonBoundaryProvider land({
+      {{-.18, .06}, {.8, .06}, {.8, .09}, {-.18, .09}},
+  });
+  ASSERT_TRUE(land.segmentForbidden(request.start, request.destination, .1));
+  EXPECT_FALSE(Guide(request, land).available());
+  const Guide guide(request, land, Guide::Detail::CoastalRecovery);
+  ASSERT_TRUE(guide.available());
+  EXPECT_LE(guide.queries(), 460000u);
+  auto previous = request.start;
+  for (const auto& point : guide.route()) {
+    EXPECT_FALSE(land.segmentForbidden(previous, point, .1));
+    previous = point;
+  }
+  EXPECT_LT(wr::distanceNm(previous, request.destination), .001);
+  EXPECT_FALSE(Guide(request, land, Guide::Detail::CoastalRecovery, 460000).available());
+}
+
+TEST(CorridorEngine, ShortCoastalGuideDeclinesAnOffshoreDetour) {
+  using Guide = corridor_routing::ConnectedWaterGuide;
+  auto fixture = quick2_fixtures::make("open");
+  auto& request = fixture.request;
+  request.start = {0., 0.};
+  request.destination = {0., .5};
+  const wr::PolygonBoundaryProvider land({
+      {{-.5, .22}, {.8, .22}, {.8, .28}, {-.5, .28}},
+  });
+  const Guide guide(request, land, Guide::Detail::CoastalRecovery);
+  EXPECT_FALSE(guide.available());
+  EXPECT_TRUE(guide.route().empty());
+}
+
+TEST(CorridorEngine, ShortCoastalGuideHonoursTheDateLineAndCutoff) {
+  using Guide = corridor_routing::ConnectedWaterGuide;
+  auto fixture = quick2_fixtures::make("open");
+  auto& request = fixture.request;
+  request.start = {0., 179.95};
+  const wr::PolygonBoundaryProvider water({});
+  for (double length : {9., 59.99, 60.01}) {
+    request.destination = wr::destinationPoint(request.start, 90, length);
+    const Guide guide(request, water, Guide::Detail::CoastalRecovery);
+    ASSERT_TRUE(guide.available());
+    ASSERT_FALSE(guide.route().empty());
+    EXPECT_LT(wr::distanceNm(guide.route().back(), request.destination), .001);
+    EXPECT_NEAR(guide.estimate(request.start, length, length), length, .1);
+  }
+}
+
 TEST(CorridorEngine, RecoveryPreservesAnAlreadyValidatedOffshoreRoute) {
   auto fixture = quick2_fixtures::make("open");
   fixture.request.destination = wr::destinationPoint(fixture.request.start, 90, 160);
