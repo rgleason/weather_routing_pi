@@ -1,5 +1,11 @@
 # Weather Routing release notes
 
+1.52.4 improves Alternative on short coastal passages where a peninsula
+or island blocks the direct route. If the normal approach stalls and
+the finer search fails, Alternative can use a shoreline guide to look
+for a way around the obstruction. The usual sailing and safety checks
+still apply. No settings changes are needed.
+
 1.52.3 speeds up Quick on complex routes by skipping sections of the
 isochrone that cannot intersect. Quick also checks for local loops and
 repeated reversals on longer passages. Auto and Combination can compare

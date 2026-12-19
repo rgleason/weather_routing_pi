@@ -1912,7 +1912,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         if (!weather_routing::native::AcceptedRoute(candidate) &&
             !trial.cancellation.cancelled()) {
           const meridian_routing::ShorelineHints shore(configuration.shoreline_dataset);
-          const corridor_routing::ConnectedWaterGuide guide(trial, shore);
+          const corridor_routing::ConnectedWaterGuide guide(
+              trial, shore, corridor_routing::ConnectedWaterGuide::Detail::CoastalRecovery);
           if (guide.available() && !trial.cancellation.cancelled()) {
             coastal.connectedWaterRemaining = [&](wr::GeoPoint point, double direct) {
               return guide.estimate(point, direct, direct);
