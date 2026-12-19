@@ -848,7 +848,7 @@ startnormalizing:
     COMPUTE_STATE(state, s, )
 
     int nr;
-    Position *pstart, *pend, *rstart, *rend;
+    Position *pstart, *pend, *rstart, *rend, *cursor;
 
     do {
       sr = ss;
@@ -930,7 +930,9 @@ startnormalizing:
       rend = ss->point;
 #endif
     skip_bounds_compute:
-
+      // Runs are monotone on both axes. Reuse the first possible crossing
+      // between adjacent edges. A splice always restarts with a new cursor.
+      cursor = rstart;
       p = pstart;
       do {
         q = p->next;
@@ -947,7 +949,10 @@ startnormalizing:
             break;
           case 3:
             s = rstart;
-            if (rend == p) rend = rend->prev;
+            if (rend == p) {
+              rend = rend->prev;
+              cursor = rstart;
+            }
             break;
           default:
             s = rstart;
@@ -961,6 +966,32 @@ startnormalizing:
         double minpqx, maxpqx, minpqy, maxpqy;
         COMPUTE_MIN_MAX(sp->quadrant, p, q, pq)
 
+        const bool east = sr->quadrant & 1;
+        const bool north = sr->quadrant & 2;
+        // Strict comparisons preserve shared endpoints, duplicate vertices
+        // and boundary touches for the existing intersection rules.
+        const auto before = [&](const Position* v) {
+          return (east ? v->lon < minpqx : v->lon > maxpqx) ||
+                 (north ? v->lat < minpqy : v->lat > maxpqy);
+        };
+        const auto past = [&](const Position* v) {
+          return (east ? v->lon > maxpqx : v->lon < minpqx) ||
+                 (north ? v->lat > maxpqy : v->lat < minpqy);
+        };
+        if (nr != 1 && s == rstart) {
+          // The runs can move in opposite directions. Retreat as far as
+          // needed first, then discard only edges whose far end is short.
+          while (cursor != rstart && !before(cursor)) cursor = cursor->prev;
+          while (cursor != rend && before(cursor->next)) cursor = cursor->next;
+          s = cursor;
+        }
+        if (s == rend || past(s)) {
+          s = rend;
+          sx = s->lon;
+          sy = s->lat;
+          p = q;
+          continue;
+        }
         sx = s->lon, sy = s->lat;
         COMPUTE_STATE(state, s, pq);
         do {
@@ -1130,7 +1161,12 @@ startnormalizing:
           }
         skipmerge:
           COMPUTE_STATE(state, s, pq);
-        skippr:;
+        skippr:
+          if (s != rend && past(s)) {
+            s = rend;
+            sx = s->lon;
+            sy = s->lat;
+          }
         } while (s != rend);
         p = q;
       } while (p != pend);

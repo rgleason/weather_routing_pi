@@ -42,6 +42,10 @@ struct Options {
   std::uint64_t prefixBridgeOperations{};
   // Optional comparison on the first front with a validated finish.
   bool compareFinalApproaches{false};
+  // Only the optional second search changes the surviving contour branches.
+  bool avoidEarlierTrack{false};
+  // A replacement must also pass the host's final plotted-leg checks.
+  std::function<bool(wr::RoutingResult&)> acceptTrackAlternative;
 };
 
 // Stateless, reentrant engine. Providers belong to the request; sharing one

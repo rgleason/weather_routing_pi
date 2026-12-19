@@ -1546,6 +1546,12 @@ void weather_routing_pi::OnChartSafetyAtlasTimer(wxTimerEvent&) {
         m_chart_safety_atlas_max_disk_mib);
   }
 
+  // The background atlas can wait for disk maintenance. Interactive
+  // routing continues to use RAM and request fresh evidence from the host.
+  if (m_chart_safety_cache.MaintenancePending()) {
+    ScheduleChartSafetyAtlas(false, 500);
+    return;
+  }
   std::vector<std::pair<long, long>> batch;
   batch.reserve(m_chart_safety_atlas_batch_limit);
   const auto batch_bucket = [](long tile) {

@@ -1,0 +1,60 @@
+{
+  "grib": "med.grb2",
+  "sha256": "51c0c78ce50577d0000b876e3d59bfca0f1387a77c26816eb139c392f5edb1a7",
+  "maxPassageSeconds": 1472078,
+  "positions": [
+    {
+      "Name": "Tel Aviv",
+      "Latitude": "32.099682",
+      "Longitude": "34.71465"
+    },
+    {
+      "Name": "Gibraltar",
+      "Latitude": "36.059195",
+      "Longitude": "-5.34612"
+    }
+  ],
+  "configuration": {
+    "RoutingEngine": "auto",
+    "AutoEngineMask": "767",
+    "AllEngineMask": "1791",
+    "Start": "Tel Aviv",
+    "StartDate": "2026-12-18",
+    "StartTime": "15:37:36",
+    "End": "Gibraltar",
+    "dt": "21600",
+    "Boat": "SS-Boat-Climatology.xml",
+    "Integrator": "0",
+    "MaxDivertedCourse": "120",
+    "MaxCourseAngle": "180",
+    "MaxSearchAngle": "120",
+    "MaxTrueWindKnots": "100",
+    "MaxApparentWindKnots": "100",
+    "MaxSwellMeters": "20",
+    "MaxLatitude": "90",
+    "TackingTime": "0",
+    "WindVSCurrent": "0",
+    "AvoidCycloneTracks": "0",
+    "CycloneMonths": "1",
+    "CycloneDays": "0",
+    "UseGrib": "1",
+    "AllowSpatialWindFallback": "0",
+    "ClimatologyType": "4",
+    "AllowDataDeficient": "0",
+    "WindStrength": "1",
+    "DetectLand": "1",
+    "SafetyMarginLand": "2",
+    "DetectBoundary": "0",
+    "Currents": "0",
+    "OptimizeTacking": "0",
+    "InvertedRegions": "0",
+    "Anchoring": "0",
+    "FromDegree": "0",
+    "ToDegree": "180",
+    "ByDegrees": "5",
+    "AutomaticAdaptiveSettings": "1",
+    "RoutingEffortPercent": "100",
+    "PassageShorelineResolution": "2",
+    "ShorelineResolution": "2"
+  }
+}

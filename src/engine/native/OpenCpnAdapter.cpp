@@ -1963,6 +1963,9 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       const RouteMapConfiguration& selected) {
     options.recoverRepeatedPrefix = true;
     options.compareFinalApproaches = !selected.chart_safety_scout_preview;
+    options.acceptTrackAlternative = [&selected, &request](wr::RoutingResult& route) {
+      return AcceptAdaptiveGeometry(selected, request, route);
+    };
     options.reanchorContours = true;
     options.rejectLocalCrossings = true;
     auto geography = environment.landAndBoundaries;
@@ -2590,7 +2593,8 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     if (yielded)
       overlay.AppendDiagnosticContext("\nQuick yielded its optional finer offshore search to the next enabled engine");
     if (selected == RoutingEngine::Original && !legacyQuick && !arrival && !yielded &&
-        !weather_routing::native::AcceptedRoute(planned.route) &&
+        (!weather_routing::native::AcceptedRoute(planned.route) ||
+         wr::poorTrackProgress(planned.route.legs)) &&
         !solveRequest.cancellation.cancelled() && !planned.attempts.empty()) {
       auto retryRequest = solveRequest;
       const auto& recipe = planned.attempts.back().recipe;
@@ -2714,11 +2718,16 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     const auto coast = std::make_shared<meridian_routing::ShorelineHints>(
         settings.shoreline_dataset);
     auto guidedRequest = solveRequest;
+    // Quick2 can reach the final channel just as the coastal timer expires
+    // on a loaded host. When still seeking an arrival, use the existing
+    // work-bounded recovery and keep the caller's cancellation token.
+    const bool recoverQuick2 = selected == RoutingEngine::Quick2 &&
+        !weather_routing::native::AcceptedRoute(regular);
     if (runningCombination) {
       auto& allowance = guidedRequest.limits.maximumGeneratedStates;
       allowance -= std::min(allowance, regular.diagnostics.generatedStates);
       if (!allowance) return regular;
-    } else {
+    } else if (!recoverQuick2) {
       guidedRequest.cancellation = solveRequest.cancellation.bounded(
           std::chrono::steady_clock::now() + std::chrono::seconds{90}, {});
     }
@@ -2739,7 +2748,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
         };
     auto coastal = corridor_routing::CoastalIncumbent(
         guidedRequest, solveEnvironment, coast, runningCombination,
-        runningCombination && combinationWorkBoundRecovery);
+        recoverQuick2 || (runningCombination && combinationWorkBoundRecovery));
     const bool coastalAccepted = AcceptAdaptiveGeometry(settings, guidedRequest, coastal);
     if (runningCombination)
       for (const auto& reason : coastal.diagnostics.stageStopReasons)
@@ -2819,7 +2828,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
     auto runAttempt = [&](SequenceEngine selectedEngine, const MethodStop& methodStop = {},
                           const std::function<void()>& onRepair = {},
                           std::uint64_t workLimit = 0,
-                          std::span<const wr::RouteLeg> prefix = {}) {
+                          std::span<const wr::RouteLeg> prefix = {}, bool trackComparison = false) {
       if (std::this_thread::get_id() != routeThread) {
         ConstraintChecker::ResetSegmentSafetyDiagnostics(useChartSafety, enforceChartSafety);
         ConstraintChecker::SetSegmentSafetyDiagnosticContext(wxString::Format(
@@ -2910,7 +2919,7 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
                 const wr::RoutingProgressUpdate& progress) {
               overlay.SetModernNativeProgress(progress, generation, title);
             };
-        if (runningCombination && workLimit && hasCombinationArrival &&
+        if (runningCombination && workLimit && hasCombinationArrival && !trackComparison &&
             selectedEngine == SequenceEngine::Quick2) {
           wr::RoutingResult guided;
           guided.status = wr::RoutingStatus::SearchIncomplete;
@@ -2926,12 +2935,12 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
                   candidateRequest, candidateEnvironment, coast, true, true);
           }
           candidateResult = std::move(guided);
-        } else if (workLimit && hasCombinationArrival &&
+        } else if (workLimit && hasCombinationArrival && !trackComparison &&
             combinationRefinement == Refinement::FinerQuick) {
           candidateResult = combination::RefineQuick(
               candidateRequest, candidateEnvironment, candidateConfiguration.OptimizeTacking,
               combinationWorkBoundRecovery);
-        } else if (workLimit && hasCombinationArrival &&
+        } else if (workLimit && hasCombinationArrival && !trackComparison &&
                    combinationRefinement == Refinement::AlternativeOffshore) {
           candidateResult = combination::RefineAlternative(candidateRequest, candidateEnvironment);
         } else if (workLimit && selectedEngine == SequenceEngine::Corridor) {
@@ -3141,10 +3150,11 @@ bool RunModernNativeRoute(RouteMapOverlay& overlay, wxString& error) {
       runningCombination = true;
       combinationRefinement = policy.refinement;
       return combination::Search(solveRequest, policy, offshore,
-          [&](SequenceEngine method, std::uint64_t allowance, std::span<const wr::RouteLeg> prefix) {
+          [&](SequenceEngine method, std::uint64_t allowance, std::span<const wr::RouteLeg> prefix,
+              bool trackComparison) {
             combinationPreviewPhase = 0;
             return runAttempt(method, hasCombinationArrival ? overlay.ComfortStopFlag() : MethodStop{},
-                              {}, allowance, prefix);
+                              {}, allowance, prefix, trackComparison);
           }, [&](SequenceEngine method, const char* stage, const wr::RoutingResult& candidate,
                  std::uint64_t allowance, std::size_t prefixLegs, unsigned crossings, bool better,
                  const std::string& auditLine) {

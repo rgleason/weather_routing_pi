@@ -546,4 +546,31 @@ TEST_F(ChartSafetyCacheTest, IncompleteDepthTileIsNeverAtlasDurable) {
   EXPECT_FALSE(status.complete);
 }
 
+TEST_F(ChartSafetyCacheTest, DeferredOpenKeepsFreshTilesAndRejectsOldIdentity) {
+  weather_routing::AppendOnlyCache seed;
+  ASSERT_TRUE(seed.Open(path_.string(), "weather-routing-chart-tile-v2:a", 100));
+  for (int i = 0; i < 4; ++i)
+    ASSERT_TRUE(seed.PutBatch({{std::to_string(i),
+                                std::vector<unsigned char>(4 * 1024 * 1024)}}));
+  weather_routing::ChartSafetyCache cache;
+  cache.Configure(path_.string(), 256, true);
+  cache.SetIdentity("a");
+  EXPECT_FALSE(cache.EnsureResident(100, -20, true));
+  StoreTile(&cache, 100, -20);
+  EXPECT_TRUE(cache.EnsureResident(100, -20, true));
+  auto status = cache.InspectAtlasCoverage("atlas", {{100, -20}});
+  EXPECT_TRUE(status.store_ready) << status.error;
+  EXPECT_EQ(status.present_tiles, 1U);
+  StoreTile(&cache, 101, -20);
+  ASSERT_TRUE(cache.Flush(true));
+  cache.SetIdentity("b");
+  EXPECT_FALSE(cache.EnsureResident(100, -20, true));
+  StoreTile(&cache, 102, -20);
+  status = cache.InspectAtlasCoverage("atlas", {{100, -20}, {102, -20}});
+  EXPECT_TRUE(status.store_ready) << status.error;
+  EXPECT_EQ(status.present_tiles, 1U);
+  EXPECT_FALSE(cache.EnsureResident(100, -20, true));
+  EXPECT_TRUE(cache.EnsureResident(102, -20, true));
+}
+
 }  // namespace

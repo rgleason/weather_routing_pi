@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <list>
 #include <map>
 #include <memory>
@@ -101,6 +102,7 @@ public:
   int EffectiveRamMiB() const;
   bool PersistentEnabled() const;
   bool Ready() const;
+  bool MaintenancePending();
   std::string Identity() const;
   std::string LastError() const;
   ChartSafetyCacheStats Stats() const;
@@ -186,6 +188,14 @@ private:
       const std::vector<std::pair<long, long>>& expected_tiles);
 
   bool OpenStoreLocked();
+  void InvalidateStoreLocked();
+  bool PollMaintenanceLocked();
+  void WaitForMaintenance();
+  bool StartMaintenanceLocked(bool compact, std::size_t maximum_entries);
+  struct MaintenanceResult {
+    bool open;
+    std::string error;
+  };
   void InsertRamLocked(const std::string& key, TileData tile);
   void TouchLocked(std::map<std::string, RamEntry>::iterator entry);
   void EnforceBudgetLocked();
@@ -203,7 +213,12 @@ private:
   bool configured_;
   bool identity_confirmed_;
   bool store_open_;
+  // While maintenance_ is valid only its worker may touch store_. Routing
+  // continues with RAM and the chart provider. Never publish an index from
+  // a previous chart identity or configuration.
   AppendOnlyCache store_;
+  std::shared_future<MaintenanceResult> maintenance_;
+  bool discard_result_{false};
   std::map<std::string, RamEntry> ram_;
   std::list<std::string> lru_;
   std::map<std::string, AppendOnlyCacheRecord> dirty_;

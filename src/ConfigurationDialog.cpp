@@ -336,9 +336,12 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
   m_cbAllowSpatialWindFallback = new wxCheckBox(
       coverageParent, wxID_ANY, _("Use climatology wind in GRIB coverage gaps"),
       wxDefaultPosition, wxDefaultSize, wxCHK_3STATE);
-  const auto coverageHelp = _("Allows historical wind outside the forecast area "
-      "or where wind data are missing. When off, climatology wind can take "
-      "over after the wind forecast ends. Requires a Climatology wind mode.");
+  m_cbUseGrib->SetToolTip(_("Enable GRIB for this route to use a loaded forecast. "
+      "The supplied examples start with GRIB off and use climatology wind."));
+  const auto coverageHelp = _("Select GRIB and a Climatology wind mode for this route. "
+      "Enable this option to use climatology where forecast wind is missing. "
+      "GRIB wind resumes when available. With this option off, climatology "
+      "can still take over after the forecast ends.");
   m_cbAllowSpatialWindFallback->SetToolTip(coverageHelp);
   m_cbAllowSpatialWindFallback->Bind(wxEVT_CHECKBOX, &ConfigurationDialog::OnUpdate, this);
   coverageBox->Add(m_cbAllowSpatialWindFallback, 0, wxEXPAND | wxALL, 5);

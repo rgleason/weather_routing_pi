@@ -36,6 +36,109 @@ wr::RoutingResult Failure(
   return result;
 }
 
+// Issue 75. Schematic crossing off Libya with the reported endpoints. The
+// original GRIB and saved track were not included in the report.
+wr::RoutingResult GibraltarTrack() {
+  auto route = Success(0);
+  route.legs.clear();
+  const std::array<wr::GeoPoint, 6> points{{
+      {32.099682,34.714650}, {34.,24.}, {33.,22.},
+      {34.,22.}, {33.,24.}, {36.059195,-5.346120}}};
+  for (std::size_t i = 1; i < points.size(); ++i) {
+    auto leg = Success(200).legs.front();
+    leg.start = points[i-1];
+    leg.end = points[i];
+    leg.startTime += wr::Duration{200 * static_cast<int>(i-1)};
+    leg.endTime = leg.startTime + wr::Duration{200};
+    route.legs.push_back(leg);
+  }
+  route.metrics.elapsed = wr::Duration{1000};
+  return route;
+}
+
+TEST(TrackProgress, CrossingsBeyondLocalWindowAndAcrossDateLine) {
+  const auto route = GibraltarTrack();
+  EXPECT_EQ(native::combination::localCrossings(route.legs), 0u);
+  EXPECT_TRUE(wr::poorTrackProgress(route.legs));
+  EXPECT_TRUE(wr::crossesSailedLeg({1,179}, {-1,-179}, {-1,179}, {1,-179}));
+  EXPECT_FALSE(wr::crossesSailedLeg({1,179}, {-1,-179}, {-1,0}, {1,0}));
+  EXPECT_FALSE(wr::crossesSailedLeg({1,179}, {-1,-179}, {-1,-179}, {2,-175}));
+  EXPECT_FALSE(wr::crossesSailedLeg({0,1}, {0,5}, {0,3}, {0,6}));
+}
+
+TEST(TrackProgress, DistinguishesRepeatedReversalsFromOrdinaryTacks) {
+  for (bool backwards : {false, true}) {
+    std::vector<wr::RouteLeg> legs;
+    for (int i = 0; i < 9; ++i) {
+      wr::RouteLeg leg;
+      const double step = backwards ? .01 : .2;
+      leg.start = {step*i, i%2 ? .2 : 0.};
+      leg.end = {step*(i+1), i%2 ? 0. : .2};
+      legs.push_back(leg);
+    }
+    EXPECT_EQ(wr::poorTrackProgress(legs), backwards);
+    wr::RouteLeg ocean;
+    ocean.start = legs.back().end;
+    ocean.end = {30., 20.};
+    legs.push_back(ocean);
+    EXPECT_EQ(wr::poorTrackProgress(legs), backwards);
+    if (backwards) {
+      wr::RouteLeg wait;
+      wait.start = wait.end = legs[4].start;
+      wait.stationaryWait = true;
+      legs.insert(legs.begin() + 4, wait);
+      EXPECT_FALSE(wr::poorTrackProgress(legs));
+    }
+  }
+}
+
+TEST(RoutingEngineSequence, TelAvivGibraltarCompareOnlyOneEnabledAlternative) {
+  for (int seconds : {0, 500, 1000, 1100}) {
+    std::vector<SequenceEngine> called;
+    const auto result = native::RunRoutingEngineSequence(RoutingEngine::Auto, {},
+        [&](SequenceEngine method) {
+          called.push_back(method);
+          if (method == SequenceEngine::Original) return GibraltarTrack();
+          return seconds ? Success(seconds) : Failure();
+        });
+    EXPECT_EQ(called, (std::vector{SequenceEngine::Original, SequenceEngine::Quick2}));
+    EXPECT_EQ(result.engineIdentity, seconds == 500 ? "quick2" : "original");
+    EXPECT_EQ(result.metrics.elapsed.count(), seconds == 500 ? 500 : 1000);
+  }
+  const auto onlyQuick = native::RunRoutingEngineSequence(RoutingEngine::Auto, {},
+      [](SequenceEngine method) {
+        EXPECT_EQ(method, SequenceEngine::Original);
+        return GibraltarTrack();
+      }, {}, weather_routing::EngineBit(RoutingEngine::Original));
+  EXPECT_TRUE(native::AcceptedRoute(onlyQuick));
+}
+
+TEST(CombinationRouting, TelAvivGibraltarComparesAfterOrdinaryRefinement) {
+  const auto track = GibraltarTrack();
+  wr::RoutingRequest request;
+  request.start = track.legs.front().start;
+  request.destination = track.legs.back().end;
+  request.departure = track.legs.front().startTime;
+  for (int seconds : {0, 500, 1000, 1100}) {
+    int comparisons = 0;
+    const auto result = native::combination::Search(request, {}, [] { return false; },
+        [&](SequenceEngine method, auto, std::span<const wr::RouteLeg> prefix, bool comparison) {
+          if (method == SequenceEngine::Original) return track;
+          if (!comparison) return Failure();
+          ++comparisons;
+          EXPECT_EQ(method, SequenceEngine::Quick2);
+          EXPECT_TRUE(prefix.empty());
+          auto other = Success(seconds, seconds != 0);
+          other.legs.front().start = request.start;
+          other.legs.front().end = request.destination;
+          return other;
+        }, [](auto&&...) {});
+    EXPECT_EQ(comparisons, 1);
+    EXPECT_EQ(result.engineIdentity, seconds == 500 ? "quick2" : "original");
+    EXPECT_EQ(result.metrics.elapsed.count(), seconds == 500 ? 500 : 1000);
+  }
+}
+
 TEST(CombinationRouting, PublishesFirstArrivalAndKeepsItOnMemoryPressure) {
   wr::RoutingRequest request;
   request.start = {0., 0.};
