@@ -227,3 +227,15 @@ TEST(RouteExportFileName, KeepsPositionNamesOutOfFilesystemSyntax) {
   const wxString unicode_name = wxString::FromUTF8("WXRoute_Vava‘u_Lizard Point");
   EXPECT_EQ(weather_routing::RouteExportFileStem(unicode_name), unicode_name);
 }
+
+TEST(UtilitiesTests, CalculateTimeDeltaCarriesRoundedMinutes) {
+  const wxDateTime start((time_t)1700000000);
+  const auto duration = [&](int h, int m, int s) {
+    return calculateTimeDelta(start, start + wxTimeSpan(h, m, s)).ToStdString();
+  };
+  EXPECT_EQ(duration(0, 59, 59), "59 59");
+  EXPECT_EQ(duration(1, 59, 29), "01:59");
+  EXPECT_EQ(duration(1, 59, 30), "02:00");
+  EXPECT_EQ(duration(23, 59, 59), "1d 00:00");
+  EXPECT_EQ(duration(47, 59, 30), "2d 00:00");
+}
