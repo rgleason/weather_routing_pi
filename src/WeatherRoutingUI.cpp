@@ -1942,8 +1942,27 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   auto advancedLeft = new wxBoxSizer(wxVERTICAL);
   auto advancedRight = new wxBoxSizer(wxVERTICAL);
 
+#ifdef __OCPN__ANDROID__
+  using EngineSettingsBox = wxStaticBox;
+#else
+  // wxStaticBox can include the previous bounds of its child panels in
+  // GetBestSize(). After shrinking the dialog this keeps both equal-width
+  // columns as wide as before. Let wxStaticBoxSizer measure the controls
+  // and use only the group caption for the box's own size hint.
+  class EngineSettingsBox final : public wxStaticBox {
+   public:
+    using wxStaticBox::wxStaticBox;
+
+   protected:
+    wxSize DoGetBestSize() const override {
+      int top, side;
+      GetBordersForSizer(&top, &side);
+      return GetTextExtent(GetLabelText()) + wxSize(2 * side, top + side);
+    }
+  };
+#endif
   auto engineSettingsBox = new wxStaticBoxSizer(
-      new wxStaticBox(m_pAdvanced, wxID_ANY, _("Engine settings")), wxVERTICAL);
+      new EngineSettingsBox(m_pAdvanced, wxID_ANY, _("Engine settings")), wxVERTICAL);
   engineSettingsBox->Add(new wxStaticText(engineSettingsBox->GetStaticBox(), wxID_ANY,
       _("Search mode / individual engine")), 0, wxALL, 5);
   m_cRoutingEngine = new wxChoice(engineSettingsBox->GetStaticBox(), wxID_ANY);
@@ -2923,6 +2942,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   bSizer8->Add(advancedRight, 1, wxEXPAND);
 
   m_pAdvanced->SetSizer(bSizer8);
+#ifndef __OCPN__ANDROID__
   // wxStaticText::Wrap inserts line breaks into its label. Always start with
   // the original translated text so widening the dialog removes them.
   const auto reflowAdvancedHelp = [=, this](int paneWidth) {
@@ -2943,15 +2963,23 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
     depthExplanation->Wrap(rightWidth);
     shorelineNote->SetLabel(shorelineNoteText);
     shorelineNote->Wrap(showBesideButton ? besideButton : rightWidth);
-    m_pAdvanced->Layout();
+    // Equal columns must each fit the wider group. On smaller displays
+    // keep controls accessible by scrolling down the page.
+    const int columnMin = wxMax(advancedLeft->GetMinSize().x,
+                                advancedRight->GetMinSize().x);
+    const bool stacked = columnMin > paneWidth / 2;
+    bSizer8->SetOrientation(stacked ? wxVERTICAL : wxHORIZONTAL);
+    bSizer8->GetItem(advancedLeft)->SetProportion(stacked ? 0 : 1);
+    bSizer8->GetItem(advancedRight)->SetProportion(stacked ? 0 : 1);
     m_pAdvanced->FitInside();
+    m_pAdvanced->Layout();
   };
-#ifndef __OCPN__ANDROID__
-  m_pAdvanced->Bind(wxEVT_SIZE, [=, lastWidth = 0](wxSizeEvent& event) mutable {
-    const int paneWidth = event.GetSize().x;
+  m_pAdvanced->Bind(wxEVT_SIZE, [this, reflowAdvancedHelp, lastWidth = 0](
+                                     wxSizeEvent& event) mutable {
+    const int paneWidth = m_pAdvanced->GetClientSize().x;
     if (paneWidth != lastWidth) {
-      reflowAdvancedHelp(paneWidth);
       lastWidth = paneWidth;
+      reflowAdvancedHelp(paneWidth);
     }
     event.Skip();
   });

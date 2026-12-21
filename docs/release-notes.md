@@ -1,5 +1,11 @@
 # Weather Routing release notes
 
+1.52.5 fixes a layout problem on the desktop Advanced tab. After resizing
+the configuration window, a wide blank area could push Options and Safety
+Margin From Land off the right edge. The two columns now fit the available
+width or stack vertically in narrower windows. Your routing settings stay
+the same.
+
 1.52.4 improves Alternative on short coastal passages where a peninsula
 or island blocks the direct route. If the normal approach stalls and
 the finer search fails, Alternative can use a shoreline guide to look

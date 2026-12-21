@@ -2629,6 +2629,29 @@ bool ConfigurationDialog::RunEngineHostContract() {
   };
   choose(m_cBasicRoutingMode, 0);
   bool passed = routes.front()->GetConfiguration().EngineSettings.engine == weather_routing::RoutingEngine::Auto;
+#ifndef __OCPN__ANDROID__
+  // A previously wide Engine settings panel must not push the land margin
+  // off the right edge. Resize the page directly, independent of monitor size.
+  const int oldPage = m_notebook7->GetSelection();
+  m_notebook7->ChangeSelection(m_notebook7->FindPage(m_pAdvanced));
+  const wxSize oldSize = m_pAdvanced->GetSize();
+  for (int width : {4400, 1864, 820, 1864}) {
+    m_pAdvanced->SetSize(WR_FromDIP(this, wxSize(width, 780)));
+    m_pAdvanced->SendSizeEvent();
+    const int visible = m_pAdvanced->GetClientSize().x;
+    const int content = m_pAdvanced->GetVirtualSize().x;
+    const int left = m_sSafetyMarginLand->GetScreenPosition().x -
+                     m_pAdvanced->GetScreenPosition().x;
+    const int right = left + m_sSafetyMarginLand->GetSize().x;
+    const bool fits = left >= 0 && right > left && right <= visible &&
+                      content <= visible;
+    wxLogMessage("WR_ADVANCED_LAYOUT passed=%d visible=%d content=%d margin=%d..%d",
+                 fits, visible, content, left, right);
+    passed &= fits;
+  }
+  m_pAdvanced->SetSize(oldSize);
+  m_notebook7->ChangeSelection(oldPage);
+#endif
   tick(m_cbAutoEngines[1], true);
   tick(m_cbAutoEngines[2], true);
   tick(m_cbAutoEngines[3], false);
