@@ -498,8 +498,9 @@ Both modes run serially in Quick, Quick2, Standard, Alternative, Professional
 order, skipping unchecked engines. A retained Quick2 candidate cannot reduce
 Standard's allowance or restrict its search. `WR_HEADLESS_ENGINE_CONFIGURATION_CONTRACT=1`
 in a disposable scenario exercises the real Basic/Advanced controls and saved
-membership. On desktop it also resizes the Advanced page from 4400 to 1864,
-820 and back to 1864 device-independent pixels. Each size must keep the land
-margin field within the visible width without horizontal scrolling. Look for
-four `WR_ADVANCED_LAYOUT passed=1` entries and a final
+membership. On desktop it also resizes both pages from 4400 to 1864, 820 and
+back to 1864 device-independent pixels. Basic runs with the original choices
+and again with a long waypoint name. Start, End, the land margin and minimum
+depth must remain reachable without scrolling sideways. Look for twelve
+`WR_CONFIGURATION_LAYOUT` entries with `passed=1` and a final
 `WR_ENGINE_CONFIGURATION_CONTRACT passed=1`. A failed check exits with code 4.

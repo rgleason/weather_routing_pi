@@ -1246,6 +1246,25 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   m_pBasic = new wxScrolledWindow(m_notebook7, wxID_ANY, wxDefaultPosition,
                                  wxDefaultSize, pageStyle);
   m_pBasic->SetScrollRate(horizontalScrollRate, 20);
+#ifdef __OCPN__ANDROID__
+  using ConfigurationGroupBox = wxStaticBox;
+#else
+  // wxStaticBox can include the previous bounds of its children in
+  // GetBestSize(). After shrinking the dialog this keeps both equal-width
+  // columns as wide as before. Let wxStaticBoxSizer measure the controls
+  // and use only the group caption for the box's own size hint.
+  class ConfigurationGroupBox final : public wxStaticBox {
+   public:
+    using wxStaticBox::wxStaticBox;
+
+   protected:
+    wxSize DoGetBestSize() const override {
+      int top, side;
+      GetBordersForSizer(&top, &side);
+      return GetTextExtent(GetLabelText()) + wxSize(2 * side, top + side);
+    }
+  };
+#endif
   wxFlexGridSizer* fgSizer106;
   fgSizer106 = new wxFlexGridSizer(0, 2, 0, 0);
   fgSizer106->AddGrowableCol(0);
@@ -1261,7 +1280,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
 
   wxStaticBoxSizer* sbStart;
   sbStart = new wxStaticBoxSizer(
-      new wxStaticBox(m_pBasic, wxID_ANY, _("Start")), wxVERTICAL);
+      new ConfigurationGroupBox(m_pBasic, wxID_ANY, _("Start")), wxVERTICAL);
 
   wxFlexGridSizer* fgSizer60;
   fgSizer60 = new wxFlexGridSizer(0, 1, 0, 0);
@@ -1544,8 +1563,8 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   fgSizer83->Add(sbStart, 1, wxEXPAND | wxALL, 5);
 
   wxStaticBoxSizer* sbBoat;
-  sbBoat = new wxStaticBoxSizer(new wxStaticBox(m_pBasic, wxID_ANY, _("Boat")),
-                                wxVERTICAL);
+  sbBoat = new wxStaticBoxSizer(
+      new ConfigurationGroupBox(m_pBasic, wxID_ANY, _("Boat")), wxVERTICAL);
 
   wxFlexGridSizer* fgSizer98;
   fgSizer98 = new wxFlexGridSizer(1, 0, 0, 0);
@@ -1571,7 +1590,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
 
   wxStaticBoxSizer* sbConstraints;
   sbConstraints = new wxStaticBoxSizer(
-      new wxStaticBox(m_pBasic, wxID_ANY, _("Constraints")), wxVERTICAL);
+      new ConfigurationGroupBox(m_pBasic, wxID_ANY, _("Constraints")), wxVERTICAL);
 
   wxFlexGridSizer* fgSizer110;
   fgSizer110 = new wxFlexGridSizer(0, 3, 0, 0);
@@ -1691,8 +1710,8 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   fgSizer112->SetNonFlexibleGrowMode(wxFLEX_GROWMODE_SPECIFIED);
 
   wxStaticBoxSizer* sbEnd;
-  sbEnd = new wxStaticBoxSizer(new wxStaticBox(m_pBasic, wxID_ANY, _("End")),
-                               wxVERTICAL);
+  sbEnd = new wxStaticBoxSizer(
+      new ConfigurationGroupBox(m_pBasic, wxID_ANY, _("End")), wxVERTICAL);
 
   wxBoxSizer* endSelectionSizer = new wxBoxSizer(wxHORIZONTAL);
 
@@ -1725,7 +1744,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   fgSizer112->Add(sbEnd, 1, wxEXPAND | wxALL, 5);
 
   auto engineBox = new wxStaticBoxSizer(
-      new wxStaticBox(m_pBasic, wxID_ANY, _("Routing search")), wxVERTICAL);
+      new ConfigurationGroupBox(m_pBasic, wxID_ANY, _("Routing search")), wxVERTICAL);
   m_cBasicRoutingMode = new wxChoice(engineBox->GetStaticBox(), wxID_ANY);
   m_cBasicRoutingMode->Append(_("Auto"));
   m_cBasicRoutingMode->Append(_("All (slow)"));
@@ -1749,7 +1768,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
 
   wxStaticBoxSizer* sbOptions;
   sbOptions = new wxStaticBoxSizer(
-      new wxStaticBox(m_pBasic, wxID_ANY, _("Options")), wxVERTICAL);
+      new ConfigurationGroupBox(m_pBasic, wxID_ANY, _("Options")), wxVERTICAL);
 
   wxFlexGridSizer* fgSizer23;
   fgSizer23 = new wxFlexGridSizer(0, 2, 0, 0);
@@ -1821,7 +1840,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
 
   wxStaticBoxSizer* sbData_Source;
   sbData_Source = new wxStaticBoxSizer(
-      new wxStaticBox(m_pBasic, wxID_ANY, _("Data Source")), wxVERTICAL);
+      new ConfigurationGroupBox(m_pBasic, wxID_ANY, _("Data Source")), wxVERTICAL);
 
   wxFlexGridSizer* fgSizer58;
   fgSizer58 = new wxFlexGridSizer(0, 1, 0, 0);
@@ -1898,36 +1917,59 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   fgSizer106->Add(fgSizer112, 1, wxEXPAND | wxALL, 5);
 
   m_pBasic->SetSizer(fgSizer106);
-  // The engine description is replaced when the selected engine changes.
-  // Unwrap its current label before fitting it to the right-hand column.
+#ifndef __OCPN__ANDROID__
+  // The combo's natural width follows the longest waypoint in the list.
+  // Give the closed control a modest minimum and expand it with its column.
+  for (auto* endpoint : {m_cStart, m_cEnd})
+    endpoint->SetMinSize(WR_FromDIP(this, wxSize(200, -1)));
+
   const auto reflowBasicHelp = [=, this](int paneWidth) {
-    if (paneWidth <= 0)
-      return;
-    m_pBasic->Layout();
-    const int fallbackWidth = paneWidth / 2 - WR_FromDIP(this, 35);
-    const auto boxTextWidth = [=, this](wxStaticBoxSizer* box) {
-      const int boxWidth = box->GetStaticBox()->GetClientSize().x;
-      return wxMax(WR_FromDIP(this, 180),
-                   boxWidth > 0 ? boxWidth - WR_FromDIP(this, 20) : fallbackWidth);
+    if (paneWidth <= 0) return;
+    // Measure from the viewport. An already expanded box can be much wider
+    // than the page after a resize or a change of routing mode.
+    wxString description = m_tRoutingEngineDescription->GetLabel();
+    description.Replace("\n", " ");
+    const auto wrap = [&](int columnWidth) {
+      const int width = wxMax(WR_FromDIP(this, 180),
+                              columnWidth - WR_FromDIP(this, 50));
+      m_tRoutingEngineDescription->SetLabel(description);
+      m_tRoutingEngineDescription->Wrap(width);
+      safetyExplanation->SetLabel(safetyExplanationText);
+      safetyExplanation->Wrap(width);
+      if (m_tCumulativeClimatologyWarning->IsShown()) {
+        m_tCumulativeClimatologyWarning->SetLabel(cumulativeClimatologyWarning);
+        m_tCumulativeClimatologyWarning->Wrap(width);
+      }
     };
-    wxString engineDescription = m_tRoutingEngineDescription->GetLabel();
-    engineDescription.Replace("\n", " ");
-    m_tRoutingEngineDescription->SetLabel(engineDescription);
-    m_tRoutingEngineDescription->Wrap(boxTextWidth(engineBox));
-    safetyExplanation->SetLabel(safetyExplanationText);
-    safetyExplanation->Wrap(boxTextWidth(sbOptions));
-    if (m_tCumulativeClimatologyWarning->IsShown()) {
-      m_tCumulativeClimatologyWarning->SetLabel(cumulativeClimatologyWarning);
-      m_tCumulativeClimatologyWarning->Wrap(boxTextWidth(sbData_Source));
+    wrap(paneWidth / 2);
+    // Allow the chart safety checkboxes to form one column before forcing
+    // the whole page wider than the available space.
+    fgSizer23->SetCols(2);
+    const int leftMin = fgSizer83->GetMinSize().x;
+    const int rightInset = 2 * fgSizer106->GetItem(fgSizer112)->GetBorder();
+    const int rightRoom = paneWidth - leftMin - rightInset;
+    if (fgSizer112->GetMinSize().x > rightRoom) fgSizer23->SetCols(1);
+    const bool stacked = fgSizer112->GetMinSize().x > rightRoom;
+    if (stacked) wrap(paneWidth);
+    // Keep the destination immediately after Start in the single column.
+    if (stacked && fgSizer106->GetCols() == 2) {
+      fgSizer106->RemoveGrowableCol(1);
+      fgSizer106->SetCols(1);
+      fgSizer112->Detach(sbEnd);
+      fgSizer83->Insert(1, sbEnd, 1, wxEXPAND | wxALL, 5);
+    } else if (!stacked && fgSizer106->GetCols() == 1) {
+      fgSizer83->Detach(sbEnd);
+      fgSizer112->Insert(0, sbEnd, 1, wxEXPAND | wxALL, 5);
+      fgSizer106->SetCols(2);
+      fgSizer106->AddGrowableCol(1);
     }
     m_pBasic->FitInside();
+    m_pBasic->Layout();
   };
-#ifndef __OCPN__ANDROID__
-  m_pBasic->Bind(wxEVT_SIZE, [=](wxSizeEvent& event) {
-    reflowBasicHelp(event.GetSize().x);
+  m_pBasic->Bind(wxEVT_SIZE, [this, reflowBasicHelp](wxSizeEvent& event) {
+    reflowBasicHelp(m_pBasic->GetClientSize().x);
     event.Skip();
   });
-  m_pBasic->Layout();
   reflowBasicHelp(m_pBasic->GetClientSize().x);
 #endif
   m_notebook7->AddPage(m_pBasic, _("Basic"), true);
@@ -1942,27 +1984,8 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   auto advancedLeft = new wxBoxSizer(wxVERTICAL);
   auto advancedRight = new wxBoxSizer(wxVERTICAL);
 
-#ifdef __OCPN__ANDROID__
-  using EngineSettingsBox = wxStaticBox;
-#else
-  // wxStaticBox can include the previous bounds of its child panels in
-  // GetBestSize(). After shrinking the dialog this keeps both equal-width
-  // columns as wide as before. Let wxStaticBoxSizer measure the controls
-  // and use only the group caption for the box's own size hint.
-  class EngineSettingsBox final : public wxStaticBox {
-   public:
-    using wxStaticBox::wxStaticBox;
-
-   protected:
-    wxSize DoGetBestSize() const override {
-      int top, side;
-      GetBordersForSizer(&top, &side);
-      return GetTextExtent(GetLabelText()) + wxSize(2 * side, top + side);
-    }
-  };
-#endif
   auto engineSettingsBox = new wxStaticBoxSizer(
-      new EngineSettingsBox(m_pAdvanced, wxID_ANY, _("Engine settings")), wxVERTICAL);
+      new ConfigurationGroupBox(m_pAdvanced, wxID_ANY, _("Engine settings")), wxVERTICAL);
   engineSettingsBox->Add(new wxStaticText(engineSettingsBox->GetStaticBox(), wxID_ANY,
       _("Search mode / individual engine")), 0, wxALL, 5);
   m_cRoutingEngine = new wxChoice(engineSettingsBox->GetStaticBox(), wxID_ANY);

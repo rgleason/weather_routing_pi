@@ -1,10 +1,10 @@
 # Weather Routing release notes
 
-1.52.5 fixes a layout problem on the desktop Advanced tab. After resizing
-the configuration window, a wide blank area could push Options and Safety
-Margin From Land off the right edge. The two columns now fit the available
-width or stack vertically in narrower windows. Your routing settings stay
-the same.
+1.52.5 keeps the Start and End dropdowns on Basic and Safety Margin From
+Land on Advanced in view when you resize the desktop configuration window.
+Long waypoint names no longer push the dropdown arrows off screen. On
+narrower windows the sections stack vertically, with End below Start.
+Your routing settings stay the same.
 
 1.52.4 improves Alternative on short coastal passages where a peninsula
 or island blocks the direct route. If the normal approach stalls and

@@ -2630,26 +2630,46 @@ bool ConfigurationDialog::RunEngineHostContract() {
   choose(m_cBasicRoutingMode, 0);
   bool passed = routes.front()->GetConfiguration().EngineSettings.engine == weather_routing::RoutingEngine::Auto;
 #ifndef __OCPN__ANDROID__
-  // A previously wide Engine settings panel must not push the land margin
-  // off the right edge. Resize the page directly, independent of monitor size.
+  // Simulate a previously wide layout without requiring a large monitor.
   const int oldPage = m_notebook7->GetSelection();
-  m_notebook7->ChangeSelection(m_notebook7->FindPage(m_pAdvanced));
-  const wxSize oldSize = m_pAdvanced->GetSize();
-  for (int width : {4400, 1864, 820, 1864}) {
-    m_pAdvanced->SetSize(WR_FromDIP(this, wxSize(width, 780)));
-    m_pAdvanced->SendSizeEvent();
-    const int visible = m_pAdvanced->GetClientSize().x;
-    const int content = m_pAdvanced->GetVirtualSize().x;
-    const int left = m_sSafetyMarginLand->GetScreenPosition().x -
-                     m_pAdvanced->GetScreenPosition().x;
-    const int right = left + m_sSafetyMarginLand->GetSize().x;
-    const bool fits = left >= 0 && right > left && right <= visible &&
-                      content <= visible;
-    wxLogMessage("WR_ADVANCED_LAYOUT passed=%d visible=%d content=%d margin=%d..%d",
-                 fits, visible, content, left, right);
-    passed &= fits;
-  }
-  m_pAdvanced->SetSize(oldSize);
+  const auto checkLayout = [&](wxScrolledWindow* page, wxWindow* first,
+                               wxWindow* last) {
+    m_notebook7->ChangeSelection(m_notebook7->FindPage(page));
+    const wxSize oldSize = page->GetSize();
+    for (int width : {4400, 1864, 820, 1864}) {
+      page->SetSize(WR_FromDIP(this, wxSize(width, 780)));
+      page->SendSizeEvent();
+      const int visible = page->GetClientSize().x;
+      const int content = page->GetVirtualSize().x;
+      const auto fits = [&](wxWindow* field) {
+        const int left = field->GetScreenPosition().x - page->GetScreenPosition().x;
+        return left >= 0 && field->GetSize().x > 0 &&
+               left + field->GetSize().x <= visible;
+      };
+      const bool ok = content <= visible && fits(first) && fits(last);
+      wxLogMessage("WR_CONFIGURATION_LAYOUT tab=%s passed=%d visible=%d content=%d",
+                   page == m_pBasic ? wxString("Basic") : wxString("Advanced"),
+                   ok, visible, content);
+      passed &= ok;
+    }
+    page->SetSize(oldSize);
+  };
+  checkLayout(m_pBasic, m_cStart, m_cEnd);
+  // A long entry used to make the closed dropdown as wide as its popup.
+  const int startSelection = m_cStart->GetSelection();
+  const int endSelection = m_cEnd->GetSelection();
+  const wxString longName('W', 160);
+  const int startIndex = m_cStart->Append(longName);
+  const int endIndex = m_cEnd->Append(longName);
+  m_cStart->SetSelection(startIndex);
+  m_cEnd->SetSelection(endIndex);
+  checkLayout(m_pBasic, m_cStart, m_cEnd);
+  passed &= m_cStart->GetValue() == longName && m_cEnd->GetValue() == longName;
+  m_cStart->Delete(startIndex);
+  m_cEnd->Delete(endIndex);
+  m_cStart->SetSelection(startSelection);
+  m_cEnd->SetSelection(endSelection);
+  checkLayout(m_pAdvanced, m_sSafetyMarginLand, m_sMinimumDepthMeters);
   m_notebook7->ChangeSelection(oldPage);
 #endif
   tick(m_cbAutoEngines[1], true);
