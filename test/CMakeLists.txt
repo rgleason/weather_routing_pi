@@ -94,6 +94,7 @@ set(TEST_SRC
     LowWindMotor_tests.cpp
     PolygonRegion_tests.cpp
     Utilities_tests.cpp
+    georef_tests.cpp
     MultiLegRouteOutput_tests.cpp
     RouteSimplifier_tests.cpp
     DirectLegCourseSolver_tests.cpp

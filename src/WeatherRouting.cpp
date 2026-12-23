@@ -11119,25 +11119,26 @@ void WeatherRouting::SaveXML(wxString filename) {
     c->SetAttribute("End", configuration.End.mb_str());
     if (!configuration.EndGUID.IsEmpty())
       c->SetAttribute("EndGUID", configuration.EndGUID.mb_str());
-    c->SetAttribute("dt", configuration.DeltaTime);
+    c->SetDoubleAttribute("dt", configuration.DeltaTime);
 
     c->SetAttribute("Boat", configuration.boatFileName.ToUTF8());
 
     c->SetAttribute("Integrator", configuration.Integrator);
 
-    c->SetAttribute("MaxDivertedCourse", configuration.MaxDivertedCourse);
-    c->SetAttribute("MaxCourseAngle", configuration.MaxCourseAngle);
-    c->SetAttribute("MaxSearchAngle", configuration.MaxSearchAngle);
-    c->SetAttribute("MaxTrueWindKnots", configuration.MaxTrueWindKnots);
-    c->SetAttribute("MaxApparentWindKnots", configuration.MaxApparentWindKnots);
+    c->SetDoubleAttribute("MaxDivertedCourse", configuration.MaxDivertedCourse);
+    c->SetDoubleAttribute("MaxCourseAngle", configuration.MaxCourseAngle);
+    c->SetDoubleAttribute("MaxSearchAngle", configuration.MaxSearchAngle);
+    c->SetDoubleAttribute("MaxTrueWindKnots", configuration.MaxTrueWindKnots);
+    c->SetDoubleAttribute("MaxApparentWindKnots",
+                          configuration.MaxApparentWindKnots);
 
     c->SetDoubleAttribute("MaxSwellMeters", configuration.MaxSwellMeters);
     c->SetAttribute("RequireWaveCoverage", configuration.RequireWaveCoverage);
-    c->SetAttribute("MaxLatitude", configuration.MaxLatitude);
-    c->SetAttribute("TackingTime", configuration.TackingTime);
-    c->SetAttribute("JibingTime", configuration.JibingTime);
-    c->SetAttribute("SailPlanChangeTime", configuration.SailPlanChangeTime);
-    c->SetAttribute("WindVSCurrent", configuration.WindVSCurrent);
+    c->SetDoubleAttribute("MaxLatitude", configuration.MaxLatitude);
+    c->SetDoubleAttribute("TackingTime", configuration.TackingTime);
+    c->SetDoubleAttribute("JibingTime", configuration.JibingTime);
+    c->SetDoubleAttribute("SailPlanChangeTime", configuration.SailPlanChangeTime);
+    c->SetDoubleAttribute("WindVSCurrent", configuration.WindVSCurrent);
 
     c->SetAttribute("AvoidCycloneTracks", configuration.AvoidCycloneTracks);
     c->SetAttribute("CycloneMonths", configuration.CycloneMonths);

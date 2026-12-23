@@ -1,5 +1,9 @@
 # Weather Routing release notes
 
+1.52.6 fixes due-east and due-west routing steps on the equator. Saved
+routes also keep fractional settings such as a 25.5-knot apparent wind
+limit or a 2.5-second tacking penalty when reopened.
+
 1.52.5 keeps the Start and End dropdowns on Basic and Safety Margin From
 Land on Advanced in view when you resize the desktop configuration window.
 Long waypoint names no longer push the dropdown arrows off screen. On
