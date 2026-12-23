@@ -1,5 +1,11 @@
 # Weather Routing release notes
 
+1.52.5 keeps the Start and End dropdowns on Basic and Safety Margin From
+Land on Advanced in view when you resize the desktop configuration window.
+Long waypoint names no longer push the dropdown arrows off screen. On
+narrower windows the sections stack vertically, with End below Start.
+Your routing settings stay the same.
+
 1.52.4 improves Alternative on short coastal passages where a peninsula
 or island blocks the direct route. If the normal approach stalls and
 the finer search fails, Alternative can use a shoreline guide to look

@@ -5209,8 +5209,11 @@ void WeatherRouting::CompleteHeadlessSingleRouteTest(bool timed_out,
       list->SetItemState(row, route->routemapoverlay == selected_route ? wxLIST_STATE_SELECTED : 0,
                          wxLIST_STATE_SELECTED);
     }
-    if (EnvString("WR_HEADLESS_ENGINE_CONFIGURATION_CONTRACT") == "1")
-      m_ConfigurationDialog.RunEngineHostContract();
+    if (EnvString("WR_HEADLESS_ENGINE_CONFIGURATION_CONTRACT") == "1" &&
+        !m_ConfigurationDialog.RunEngineHostContract()) {
+      FinishHeadlessRouteTestProcess(4);
+      return;
+    }
     if (EnvString("WR_HEADLESS_ADAPTIVE_CONFIGURATION_CONTRACT") == "1" &&
         !m_ConfigurationDialog.RunAdaptiveHostContract()) {
       FinishHeadlessRouteTestProcess(4);
