@@ -2,7 +2,12 @@
 
 1.52.6 fixes due-east and due-west routing steps on the equator. Saved
 routes also keep fractional settings such as a 25.5-knot apparent wind
-limit or a 2.5-second tacking penalty when reopened.
+limit or a 2.5-second tacking penalty when reopened. Trip durations round
+through the hour and day without displaying 60 minutes.
+
+A separate Windows x64 package supports the OpenCPN 5.15.0 preview built
+with wxWidgets 3.4.0. Use manual import for this package. It shares the
+same catalogue compatibility label as the earlier Windows x64 build.
 
 1.52.5 keeps the Start and End dropdowns on Basic and Safety Margin From
 Land on Advanced in view when you resize the desktop configuration window.

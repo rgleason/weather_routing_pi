@@ -19,14 +19,17 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 WX_VERSION = os.environ.get('WEATHER_ROUTING_WINDOWS_WX_VERSION', '3.3.4')
-SDK_FILES = {'3.2.9': 'windows64-wx329-sdk.json', '3.3.4': 'windows64-sdk.json'}
-if WX_VERSION not in SDK_FILES:
+WINDOWS_SDKS = {
+    '3.2.9': ('windows64-wx329-sdk.json', 'windows-x64-wx329', '.windows64-wx329', '32'),
+    '3.3.4': ('windows64-sdk.json', 'windows-x64', '.windows64', '334'),
+    '3.4.0': ('windows64-wx340-sdk.json', 'windows-x64-wx340', '.windows64-wx340', '34'),
+}
+if WX_VERSION not in WINDOWS_SDKS:
     raise ValueError(f'Unsupported Windows wxWidgets SDK: {WX_VERSION}')
+SDK_FILE, TARGET, WORK_DIR, _ = WINDOWS_SDKS[WX_VERSION]
 WX_SUFFIX = 'wx' + WX_VERSION.replace('.', '')
-TARGET = 'windows-x64' if WX_VERSION == '3.3.4' else 'windows-x64-wx329'
-WORK = ROOT / ('.windows64' if WX_VERSION == '3.3.4' else '.windows64-wx329')
-# The current catalogue x64 host uses wxWidgets 3.3.4. Keep the legacy 3.2
-# testing-host package separate: both hosts advertise the same msvc-64 ABI.
+WORK = ROOT / WORK_DIR
+# Windows x64 hosts with different wx runtimes advertise the same msvc-64 ABI.
 ARTIFACTS = ROOT / ('artifacts' if WX_VERSION == '3.3.4' else 'compatibility') / TARGET
 
 
@@ -99,7 +102,7 @@ def import_library(image, destination):
 
 
 def prepare_sdk():
-    pin = json.loads((ROOT / 'ci' / SDK_FILES[WX_VERSION]).read_text())
+    pin = json.loads((ROOT / 'ci' / SDK_FILE).read_text())
     if pin['wx_version'] != WX_VERSION:
         raise ValueError('The selected SDK and its wxWidgets pin disagree')
     cache = WORK / 'cache'
@@ -110,7 +113,7 @@ def prepare_sdk():
     sdk = WORK / 'sdk'
     sdk.mkdir(parents=True, exist_ok=True)
     host_exports = import_library(host / 'opencpn.exe', sdk / 'opencpn.lib')
-    import_library(host / 'z.dll', sdk / 'z.lib')
+    import_library(host / pin.get('zlib_dll', 'z.dll'), sdk / 'z.lib')
     wx = WORK / ('wxWidgets-' + WX_VERSION)
     for filename, expected in pin['wx_archives'].items():
         path = cache / filename
@@ -149,7 +152,7 @@ def imported_symbols(text):
 def validate_wx_dependencies(dependencies, version):
     if not dependencies:
         raise RuntimeError('No wxWidgets imports were found')
-    family = {'3.2.9': '32', '3.3.4': '334'}[version]
+    family = WINDOWS_SDKS[version][3]
     pattern = r'wx(?:base|msw)' + family + r'u(?:_[a-z0-9]+)?_vc14x_x64\.dll'
     for name in dependencies:
         if not re.fullmatch(pattern, name):
