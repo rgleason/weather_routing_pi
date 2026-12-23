@@ -1,0 +1,13 @@
+{
+  "host_version": "5.15.0",
+  "core_revision": "c6e5e111fd7913ef171ec4a53a4414c244c3fdf8",
+  "host_url": "https://dl.cloudsmith.io/public/david-register/opencpn-unstable/raw/files/opencpn_5.15.0-0+287.c6e5e11_setup_x64.exe",
+  "host_sha256": "5b0504d3b3cb655192bdd95b46bd91b287c098bea20795ffca9f4ec1b24df14e",
+  "zlib_dll": "libz.dll",
+  "wx_version": "3.4.0",
+  "wx_archives": {
+    "wxMSW-3.4.0_vc14x_x64_Dev.7z": "7b662fce462b4e38f0de123224b1540bde744ad6f531c089ca363bde6ac2cec9",
+    "wxMSW-3.4.0_vc14x_x64_ReleaseDLL.7z": "f1a64fb724899e4083c1f40016f6b310ac9c39c93cb193a28db513392a186594",
+    "wxWidgets-3.4.0-headers.7z": "e257354f1c813f06e8bc3c31d26654d45ba577d699e3ecd0a3dd06347601d597"
+  }
+}

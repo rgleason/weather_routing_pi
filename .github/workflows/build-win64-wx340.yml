@@ -1,0 +1,54 @@
+name: Windows x64 wxWidgets 3.4 preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/**']
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: windows-2022
+    env:
+      WEATHER_ROUTING_WINDOWS_WX_VERSION: '3.4.0'
+      WEATHER_ROUTING_CI_XWEATHER: 'false'
+      WR_HEADLESS_LIFECYCLE_CONTRACT: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install gettext
+        shell: pwsh
+        run: |
+          choco install gettext --version 1.0.0.20260310 -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tool = Get-ChildItem "$env:ChocolateyInstall/lib/gettext" -Filter msgfmt.exe -Recurse |
+            Select-Object -First 1
+          if (-not $tool) {
+            $tool = Get-Item "${env:ProgramFiles}/gettext-iconv/bin/msgfmt.exe",
+              "${env:ProgramFiles(x86)}/gettext-iconv/bin/msgfmt.exe" -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+          }
+          if (-not $tool) { throw "msgfmt.exe was not found in the gettext package" }
+          $tool.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - uses: actions/cache@v4
+        with:
+          path: .windows64-wx340/cache
+          key: windows-x64-wx340-sdk-${{ hashFiles('ci/windows64-wx340-sdk.json') }}
+      - name: Build and test against the matched preview installer
+        run: python ci/circleci-build-windows64.py
+      - name: Verify plugin package ABI
+        run: python ci/verify-package-abi.py compatibility/windows-x64-wx340/package --target windows-x64-wx340
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: weather-routing-windows-x64-wx340
+          path: compatibility/windows-x64-wx340

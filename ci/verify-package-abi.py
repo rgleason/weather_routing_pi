@@ -15,9 +15,15 @@ ALIASES = {"macos": "macos-arm64", "MSVC": "windows-x86",
            "MSVC-x64": "windows-x64"}
 
 
+# Preview archives are imported manually. They use the same catalogue ABI
+# label as the published x64 build, so they must not enter its target matrix.
+EXPECTED_TARGETS = {**targets.EXPECTED_TARGETS,
+                    "windows-x64-wx340": ("msvc-64", "10", "x86_64")}
+
+
 def validate(root, target):
     target = ALIASES.get(target, target)
-    expected = targets.EXPECTED_TARGETS[target]
+    expected = EXPECTED_TARGETS[target]
     actual = tuple((root.findtext(key) or "").strip()
                    for key in ("target", "target-version", "target-arch"))
     if actual[0] != expected[0] or actual[2] != expected[2]:
@@ -70,6 +76,6 @@ def verify(directory, target):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--target", required=True, choices=sorted(set(targets.EXPECTED_TARGETS) | set(ALIASES)))
+    parser.add_argument("--target", required=True, choices=sorted(set(EXPECTED_TARGETS) | set(ALIASES)))
     args = parser.parse_args()
     verify(args.directory, args.target)
