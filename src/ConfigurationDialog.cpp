@@ -79,6 +79,10 @@
 
 namespace {
 
+bool IsTriStateChecked(const wxCheckBox* control) {
+  return control->Get3StateValue() == wxCHK_CHECKED;
+}
+
 #ifdef __OCPN__ANDROID__
 void FitTabletConfigurationPage(wxScrolledWindow* page) {
   // wxQt caches the best size of static-box parents before the tablet style
@@ -992,7 +996,7 @@ void ConfigurationDialog::UpdateRoutingTimeModeControls() {
   m_cbDepartureTimeOptimizationEnabled->Enable(!arrival);
   if (arrival) m_cbDepartureTimeOptimizationEnabled->SetValue(true);
   m_cDepartureChartDisplay->Enable(
-      !arrival && m_cbDepartureTimeOptimizationEnabled->IsChecked());
+      !arrival && IsTriStateChecked(m_cbDepartureTimeOptimizationEnabled));
   m_staticTextDepartureRange->SetLabel(
 #ifdef __OCPN__ANDROID__
       arrival ? _("Search before arrival") : _("Departure window +/-"));
@@ -1629,12 +1633,12 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
     if (control == m_cbLimitPassageDuration) {
       if (m_cbLimitPassageDuration->Get3StateValue() == wxCHK_UNDETERMINED)
         continue;
-      config.LimitPassageDuration = m_cbLimitPassageDuration->IsChecked();
+      config.LimitPassageDuration = IsTriStateChecked(m_cbLimitPassageDuration);
     }
     if (control == m_cbAllowSpatialWindFallback) {
       if (m_cbAllowSpatialWindFallback->Get3StateValue() == wxCHK_UNDETERMINED)
         continue;
-      config.AllowSpatialWindFallback = m_cbAllowSpatialWindFallback->IsChecked();
+      config.AllowSpatialWindFallback = IsTriStateChecked(m_cbAllowSpatialWindFallback);
     }
     if (control == m_sPassageDurationDays) {
       config.PassageDurationDays = m_sPassageDurationDays->GetValue();
@@ -1657,7 +1661,7 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
     }
     if (control == m_cbExploreComfortAlternatives &&
         m_cbExploreComfortAlternatives->Get3StateValue() != wxCHK_UNDETERMINED)
-      config.ExploreComfortAlternatives = m_cbExploreComfortAlternatives->IsChecked();
+      config.ExploreComfortAlternatives = IsTriStateChecked(m_cbExploreComfortAlternatives);
     if (control == m_sComfortAdditionalPercent)
       config.ComfortAdditionalPercent = std::clamp(m_sComfortAdditionalPercent->GetValue(), 0, 400);
     if (control == m_sComfortMaximumSeconds)
@@ -1669,7 +1673,7 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
         if (control != check || check->Get3StateValue() == wxCHK_UNDETERMINED) continue;
         auto& mask = all ? config.EngineSettings.allEngines : config.EngineSettings.autoEngines;
         mask = weather_routing::MigrateRetiredEngineMask(mask);
-        if (check->IsChecked()) mask |= bit;
+        if (IsTriStateChecked(check)) mask |= bit;
         else mask &= ~bit;
       }
     }
@@ -1697,7 +1701,7 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
       config.RoutingEffortPercent = RoutingEffortPercentForSelection(m_cRoutingEffortPercent->GetSelection());
     if (control == m_sMaxSearchAngle) config.MaxSearchAngle = m_sMaxSearchAngle->GetValue();
     if (control == m_cbUseReverseReachabilityRecovery)
-      config.UseReverseReachabilityRecovery = m_cbUseReverseReachabilityRecovery->IsChecked();
+      config.UseReverseReachabilityRecovery = IsTriStateChecked(m_cbUseReverseReachabilityRecovery);
     if (control == m_sQuickMemoryBudgetMiB)
       config.EngineSettings.FastSettings().memoryBudgetMiB = m_sQuickMemoryBudgetMiB->GetValue();
     if (control == m_sMainGribTimelineCacheMiB)
@@ -1744,7 +1748,7 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
 void ConfigurationDialog::OnAdaptiveSettings(wxCommandEvent&) {
   if (m_bBlockUpdate || !CanEditSelection() || !m_cbAutomaticAdaptiveSettings ||
       m_cbAutomaticAdaptiveSettings->Get3StateValue() == wxCHK_UNDETERMINED) return;
-  const bool enabled = m_cbAutomaticAdaptiveSettings->IsChecked();
+  const bool enabled = IsTriStateChecked(m_cbAutomaticAdaptiveSettings);
   bool changed = false;
   for (auto* route : m_WeatherRouting.CurrentRouteMaps(false)) {
     auto configuration = route->GetConfiguration();
@@ -1818,9 +1822,9 @@ void ConfigurationDialog::UpdateEngineControls() {
   const bool departureMode = m_rbRouteByDepartureTime->GetValue();
   m_cbExploreComfortAlternatives->Enable(!running && departureMode && !meridian);
   m_sComfortAdditionalPercent->Enable(!running && departureMode && !meridian &&
-                                      m_cbExploreComfortAlternatives->IsChecked());
+                                      IsTriStateChecked(m_cbExploreComfortAlternatives));
   m_sComfortMaximumSeconds->Enable(!running && departureMode && !meridian &&
-                                   m_cbExploreComfortAlternatives->IsChecked());
+                                   IsTriStateChecked(m_cbExploreComfortAlternatives));
   const bool chartAuthoritative = m_WeatherRouting.HasEnhancedChartSafety() &&
       m_cbUseExperimentalChartSafety->GetValue() && m_cbEnforceExperimentalChartSafety->GetValue();
   int shoreline = wxNOT_FOUND;
@@ -2703,10 +2707,13 @@ bool ConfigurationDialog::RunEngineHostContract() {
   passed &= routes.front()->GetConfiguration().EngineSettings.EngineId() == "quick2" &&
             m_cBasicRoutingMode->GetSelection() == wxNOT_FOUND;
   SetConfigurations({routes.front()->GetConfiguration()});
-  passed &= m_cbAutoEngines[1]->IsChecked() && m_cbAutoEngines[2]->IsChecked() &&
-            !m_cbAutoEngines[3]->IsChecked() && m_cbAllEngines[3]->IsChecked() &&
-            m_cbAutoEngines[wayfinderIndex]->IsChecked() && !m_cbAllEngines[wayfinderIndex]->IsChecked() &&
-            m_cbAutoEngines.back()->IsChecked() && !m_cbAllEngines.back()->IsChecked();
+  passed &= IsTriStateChecked(m_cbAutoEngines[1]) && IsTriStateChecked(m_cbAutoEngines[2]) &&
+            m_cbAutoEngines[3]->Get3StateValue() == wxCHK_UNCHECKED &&
+            IsTriStateChecked(m_cbAllEngines[3]) &&
+            IsTriStateChecked(m_cbAutoEngines[wayfinderIndex]) &&
+            m_cbAllEngines[wayfinderIndex]->Get3StateValue() == wxCHK_UNCHECKED &&
+            IsTriStateChecked(m_cbAutoEngines.back()) &&
+            m_cbAllEngines.back()->Get3StateValue() == wxCHK_UNCHECKED;
   if (auto* config = GetOCPNConfigObject()) {
     passed &= config->ReadLong("/PlugIns/WeatherRouting/LastUsedConfiguration/AutoEngineMask", -1) ==
               changed.EngineSettings.autoEngines;
@@ -2723,7 +2730,7 @@ bool ConfigurationDialog::RunEngineHostContract() {
   bool durationPassed =
       m_cRoutingEngine->GetContainingSizer()->GetItem(durationRow) != nullptr &&
       m_cbLimitPassageDuration->GetParent() == m_cRoutingEngine->GetParent() &&
-      !m_cbLimitPassageDuration->IsChecked() &&
+      m_cbLimitPassageDuration->Get3StateValue() == wxCHK_UNCHECKED &&
       !m_sPassageDurationDays->IsEnabled();
   tick(m_cbLimitPassageDuration, true);
   m_sPassageDurationDays->SetValue(42);
@@ -2733,7 +2740,7 @@ bool ConfigurationDialog::RunEngineHostContract() {
   const auto limited = routes.front()->GetConfiguration();
   SetConfigurations({limited});
   durationPassed &= limited.LimitPassageDuration && limited.PassageDurationDays == 42 &&
-      m_cbLimitPassageDuration->IsChecked() && m_sPassageDurationDays->IsEnabled() &&
+      IsTriStateChecked(m_cbLimitPassageDuration) && m_sPassageDurationDays->IsEnabled() &&
       m_sPassageDurationDays->GetValue() == 42;
   if (auto* config = GetOCPNConfigObject()) {
     durationPassed &= config->ReadBool(
@@ -2755,7 +2762,7 @@ bool ConfigurationDialog::RunEngineHostContract() {
   auto coverage = routes.front()->GetConfiguration();
   SetConfigurations({coverage});
   bool coveragePassed = coverage.AllowSpatialWindFallback &&
-      m_cbAllowSpatialWindFallback->IsChecked();
+      IsTriStateChecked(m_cbAllowSpatialWindFallback);
   tick(m_cbAllowSpatialWindFallback, false);
   coverage = routes.front()->GetConfiguration();
   coveragePassed &= !coverage.AllowSpatialWindFallback &&
@@ -2942,7 +2949,7 @@ bool ConfigurationDialog::RunComfortHostContract() {
            changed.RequireWaveCoverage == saved.RequireWaveCoverage &&
            changed.EngineSettings.engine == saved.EngineSettings.engine;
   SetConfigurations({changed});
-  passed = passed && m_cbExploreComfortAlternatives->IsChecked() &&
+  passed = passed && IsTriStateChecked(m_cbExploreComfortAlternatives) &&
            m_sComfortAdditionalPercent->GetValue() == 400 &&
            m_sComfortMaximumSeconds->GetValue() == 3;
   if (auto* config = GetOCPNConfigObject()) {

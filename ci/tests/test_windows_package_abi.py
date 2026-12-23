@@ -12,9 +12,10 @@ spec.loader.exec_module(abi)
 
 
 class WindowsPackageAbi(unittest.TestCase):
-    def test_catalogue_and_legacy_packages_require_their_own_runtime(self):
-        for target, family, wrong in (("windows-x64", "334", "32"),
-                                      ("windows-x64-wx329", "32", "334")):
+    def test_x64_packages_require_their_own_runtime(self):
+        for target, family, wrong in (("windows-x64", "334", "34"),
+                                      ("windows-x64-wx329", "32", "334"),
+                                      ("windows-x64-wx340", "34", "334")):
             with self.subTest(target=target):
                 abi.validate(pe_image(family), target)
                 with self.assertRaisesRegex(ValueError, "wxWidgets ABI"):

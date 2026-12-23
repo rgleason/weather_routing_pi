@@ -11,7 +11,9 @@ spec.loader.exec_module(sdk)
 
 class WindowsWxAbi(unittest.TestCase):
     def test_each_runtime_accepts_only_its_own_dependencies(self):
-        for version, family, wrong in [('3.2.9', '32', '334'), ('3.3.4', '334', '32')]:
+        for version, family, wrong in [('3.2.9', '32', '334'),
+                                       ('3.3.4', '334', '34'),
+                                       ('3.4.0', '34', '334')]:
             with self.subTest(version=version):
                 sdk.validate_wx_dependencies([
                     f'wxbase{family}u_vc14x_x64.dll',
