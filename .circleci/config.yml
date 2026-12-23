@@ -649,6 +649,22 @@ workflows:
           requires: [catalogue-pr-dry-run]
           filters: *release-filters
 
+  windows_wx340_preview:
+    when:
+      and:
+        - not: << pipeline.parameters.run_catalogue_pr >>
+    jobs:
+      - windows-x64:
+          name: windows-x64-wx340
+          wx_version: "3.4.0"
+          target: windows-x64-wx340
+          artifact_root: compatibility
+          work_dir: .windows64-wx340
+          sdk_pin: ci/windows64-wx340-sdk.json
+          filters:
+            branches:
+              only: [master, /^release\/.*/]
+
   validate_windows_only:
     when:
       and:

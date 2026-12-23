@@ -31,6 +31,13 @@ def check(path):
             assert options.get("sdk_pin", "ci/windows64-sdk.json") == (
                 "ci/windows64-wx329-sdk.json" if legacy else "ci/windows64-sdk.json")
             assert options.get("artifact_root", "artifacts") == ("compatibility" if legacy else "artifacts")
+    preview = config["workflows"]["windows_wx340_preview"]["jobs"]
+    assert len(preview) == 1 and set(preview[0]) == {"windows-x64"}
+    preview_job = preview[0]["windows-x64"]
+    assert preview_job["wx_version"] == "3.4.0"
+    assert preview_job["target"] == "windows-x64-wx340"
+    assert preview_job["sdk_pin"] == "ci/windows64-wx340-sdk.json"
+    assert preview_job["artifact_root"] == "compatibility"
     master_only = 'pipeline.git.branch == "master"'
     for name in ("validate", "build_and_publish_reviewed", "publish_validated_artifacts"):
         workflow = config["workflows"][name]
