@@ -211,6 +211,10 @@ message(STATUS "${CMLOC}Build type: ${CMAKE_BUILD_TYPE}")
 # ----- process -- Do not remove -##
 
 project(${PACKAGE})
+option(WR_OSM_SHORELINE "Enable experimental downloadable OSM shoreline areas" OFF)
+if(WR_OSM_SHORELINE)
+  add_definitions(-DWR_OSM_SHORELINE)
+endif()
 
 # MSVC otherwise reports the historical 199711L value for __cplusplus even
 # when /std:c++20 is active.  Frontend2's bundled JsonCpp uses __cplusplus to

@@ -64,6 +64,7 @@ set(TEST_SRC
     ${WEATHER_ROUTING_SOURCE_DIR}/src/QuickCompletion.cpp
     ${WEATHER_ROUTING_SOURCE_DIR}/src/RouteDiagnostics.cpp
     ShorelineDataset_tests.cpp
+    OsmTiles_tests.cpp
     ${WEATHER_ROUTING_SOURCE_DIR}/src/ShorelineDataset.cpp
     RoutingProgressState_tests.cpp
     ProcessAddressSpace_tests.cpp
