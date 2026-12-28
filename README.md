@@ -103,6 +103,12 @@ existing users are preserved. The established `/PlugIns/WeatherRouting`
 settings and user-data layout remain unchanged. Upgrading from v1.24 preserves
 customized boat and polar files without prompting to replace them.
 
+## Optional OSM shoreline areas
+
+See [downloadable OSM shorelines](docs/osm-shoreline.md) for the experimental
+Low shoreline option, data attribution, offline use and test instructions.
+The option is disabled by default.
+
 ## Building
 
 For a clean standalone build against the vendored stock OpenCPN 1.21 API:
