@@ -10,7 +10,7 @@ spec.loader.exec_module(host)
 
 
 class StockHostVersion(unittest.TestCase):
-    def test_selected_wx334_host_requires_its_own_version(self):
+    def test_selected_x64_host_requires_its_own_version(self):
         binary = b'5.15.0-0+02cf533\0' + b'2026-10-15\0'
         self.assertEqual(host.host_build(binary, '5.15.0'),
                          ('5.15.0-0+02cf533', '2026-10-15'))

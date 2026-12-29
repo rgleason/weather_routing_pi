@@ -59,12 +59,12 @@ def imports(data):
 
 
 def validate(data, target):
-    family = {"windows-x64": "334", "windows-x64-wx329": "32",
-              "windows-x64-wx340": "34"}[target]
+    if target != "windows-x64":
+        raise ValueError(f"Unsupported Windows x64 target: {target}")
     dependencies = imports(data)
-    core = f"wxmsw{family}u_core_vc14x_x64.dll"
+    core = "wxmsw34u_core_vc14x_x64.dll"
     wx = [name for name in dependencies if name.startswith("wx")]
-    pattern = rf"wx(?:base|msw){family}u(?:_[a-z]+)?_vc14x_x64\.dll"
+    pattern = r"wx(?:base|msw)34u(?:_[a-z]+)?_vc14x_x64\.dll"
     if core not in dependencies or any(not re.fullmatch(pattern, name) for name in wx):
         raise ValueError(f"Wrong wxWidgets ABI for {target}; expected {core}")
     return dependencies

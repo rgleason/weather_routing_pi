@@ -18,19 +18,13 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
-WX_VERSION = os.environ.get('WEATHER_ROUTING_WINDOWS_WX_VERSION', '3.3.4')
-WINDOWS_SDKS = {
-    '3.2.9': ('windows64-wx329-sdk.json', 'windows-x64-wx329', '.windows64-wx329', '32'),
-    '3.3.4': ('windows64-sdk.json', 'windows-x64', '.windows64', '334'),
-    '3.4.0': ('windows64-wx340-sdk.json', 'windows-x64-wx340', '.windows64-wx340', '34'),
-}
-if WX_VERSION not in WINDOWS_SDKS:
+WX_VERSION = os.environ.get('WEATHER_ROUTING_WINDOWS_WX_VERSION', '3.4.0')
+if WX_VERSION != '3.4.0':
     raise ValueError(f'Unsupported Windows wxWidgets SDK: {WX_VERSION}')
-SDK_FILE, TARGET, WORK_DIR, _ = WINDOWS_SDKS[WX_VERSION]
+SDK_FILE = 'windows64-sdk.json'
 WX_SUFFIX = 'wx' + WX_VERSION.replace('.', '')
-WORK = ROOT / WORK_DIR
-# Windows x64 hosts with different wx runtimes advertise the same msvc-64 ABI.
-ARTIFACTS = ROOT / ('artifacts' if WX_VERSION == '3.3.4' else 'compatibility') / TARGET
+WORK = ROOT / '.windows64'
+ARTIFACTS = ROOT / 'artifacts/windows-x64'
 
 
 def run(*args, cwd=ROOT):
@@ -149,11 +143,10 @@ def imported_symbols(text):
     return result
 
 
-def validate_wx_dependencies(dependencies, version):
+def validate_wx_dependencies(dependencies):
     if not dependencies:
         raise RuntimeError('No wxWidgets imports were found')
-    family = WINDOWS_SDKS[version][3]
-    pattern = r'wx(?:base|msw)' + family + r'u(?:_[a-z0-9]+)?_vc14x_x64\.dll'
+    pattern = r'wx(?:base|msw)34u(?:_[a-z0-9]+)?_vc14x_x64\.dll'
     for name in dependencies:
         if not re.fullmatch(pattern, name):
             raise RuntimeError(f'Unexpected wxWidgets ABI dependency: {name}')
@@ -171,7 +164,7 @@ def verify_host_imports(library, host_exports, host):
     if missing:
         raise RuntimeError(f'Imports missing from matched host: {missing}')
     wx_imports = {name: symbols for name, symbols in imports.items() if name.startswith('wx')}
-    validate_wx_dependencies(wx_imports, WX_VERSION)
+    validate_wx_dependencies(wx_imports)
     for name, symbols in wx_imports.items():
         image = host / name
         if not image.is_file():

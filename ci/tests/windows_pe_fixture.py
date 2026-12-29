@@ -2,7 +2,7 @@
 import struct
 
 
-def pe_image(family="334", machine=0x8664):
+def pe_image(family="34", machine=0x8664):
     data = bytearray(1024)
     data[:2] = b"MZ"
     struct.pack_into("<I", data, 0x3c, 128)

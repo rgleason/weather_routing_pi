@@ -31,7 +31,7 @@ class AlphaArtifacts(unittest.TestCase):
                    "libxweather_routing_pi.dylib" if name == "macos-arm64" else
                    "libxweather_routing_pi.so")
         with tarfile.open(archive, "w:gz") as package:
-            content = (pe_image("32" if name.endswith("wx329") else "334")
+            content = (pe_image()
                        if name.startswith("windows-x64") else b"fixture")
             member = tarfile.TarInfo(f"plugin/lib/{library}")
             member.size = len(content)
@@ -112,44 +112,13 @@ class AlphaArtifacts(unittest.TestCase):
                           embedded.findtext("tarball-url"))
             self.assertNotIn("--pkg_repo--", embedded.findtext("tarball-url"))
 
-    def test_legacy_wx329_download_cannot_collide_with_the_wx334_catalogue_package(self):
+    def test_extra_x64_variant_prevents_staging(self):
         for name in prepare.TARGETS:
             self.pair(name)
-        directory, _, _ = self.pair('windows-x64-wx329')
-        compatibility = self.root / 'compatibility'
-        compatibility.mkdir()
-        directory.parent.rename(compatibility / directory.parent.name)
-        output = self.root / 'release'
-        prepare.prepare(self.root / 'artifacts', output, 'abcdef1', '23', compatibility_root=compatibility)
-        uploads = json.loads((output / 'uploads.json').read_text())
-        self.assertEqual(len({item['name'] for item in uploads}), len(uploads))
-        supplemental = [item for item in uploads if not item['catalogue']]
-        self.assertEqual(len(supplemental), 2)
-        self.assertTrue(all(Path(item['file']).parent == output / 'windows-x64-wx329'
-                            for item in supplemental))
-        # Ordinary catalogue readers enumerate only the top-level metadata.
-        self.assertEqual(len(list(output.glob('*.xml'))), len(prepare.TARGETS))
-        self.assertEqual(len(list(output.rglob('*.xml'))), len(prepare.TARGETS) + 1)
-
-    def test_requested_compatibility_matrix_must_be_complete_before_staging(self):
-        for name in prepare.TARGETS:
-            self.pair(name)
-        output = self.root / 'release'
-        with self.assertRaisesRegex(ValueError, 'compatibility matrix'):
-            prepare.prepare(self.root / 'artifacts', output, 'abcdef1', '23',
-                            compatibility_root=self.root / 'compatibility')
-        self.assertFalse(output.exists())
-
-    def test_compatibility_variant_must_have_the_same_release_version(self):
-        for name in prepare.TARGETS:
-            self.pair(name)
-        directory, _, _ = self.pair('windows-x64-wx329', version='1.18.4')
-        compatibility = self.root / 'compatibility'
-        compatibility.mkdir()
-        directory.parent.rename(compatibility / directory.parent.name)
-        output = self.root / 'release'
-        with self.assertRaisesRegex(ValueError, 'Mixed versions'):
-            prepare.prepare(self.root / 'artifacts', output, 'abcdef1', '23', compatibility_root=compatibility)
+        (self.root / "artifacts/windows-x64-wx329/package").mkdir(parents=True)
+        output = self.root / "release"
+        with self.assertRaisesRegex(ValueError, "unexpected matrix"):
+            prepare.prepare(self.root / "artifacts", output, "abcdef1", "23")
         self.assertFalse(output.exists())
 
 
