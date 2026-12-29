@@ -664,6 +664,11 @@ if (NOT QT_ANDROID)
   if (NOT wxWidgets_VERSION_STRING AND wxWidgets_VERSION)
     set(wxWidgets_VERSION_STRING "${wxWidgets_VERSION}")
   endif ()
+  # The catalogue has only one msvc-64 slot. Keep local and CI builds compatible.
+  if (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
+      NOT wxWidgets_VERSION_STRING MATCHES "^3[.]4([.]|$)")
+    message(FATAL_ERROR "Windows x64 requires wxWidgets 3.4.x, found ${wxWidgets_VERSION_STRING}")
+  endif ()
   if (WEATHER_ROUTING_EXPECTED_WX_VERSION AND
       NOT wxWidgets_VERSION_STRING VERSION_EQUAL WEATHER_ROUTING_EXPECTED_WX_VERSION)
     message(FATAL_ERROR

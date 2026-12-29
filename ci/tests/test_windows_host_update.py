@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock
 
 spec = importlib.util.spec_from_file_location(
-    'host_update', Path(__file__).parents[1] / 'update-windows-wx334-host.py')
+    'host_update', Path(__file__).parents[1] / 'update-windows-x64-host.py')
 host_update = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(host_update)
 
@@ -50,7 +50,7 @@ class WindowsHostUpdate(unittest.TestCase):
             struct.pack_into('<H', data, 88, 0x20b)
             data[128:143] = b'5.15.0 abcdef0\0\0'
             (root / 'opencpn.exe').write_bytes(data)
-            (root / 'wxbase334u_vc14x_x64.dll').touch()
+            (root / 'wxbase34u_vc14x_x64.dll').touch()
             self.assertEqual(host_update.verify_image(root, 'abcdef0' + 'a' * 33), '5.15.0')
             with self.assertRaisesRegex(ValueError, 'revision'):
                 host_update.verify_image(root, 'b' * 40)

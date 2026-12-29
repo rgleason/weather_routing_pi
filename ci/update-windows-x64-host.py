@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pin an official wx3.3.4 host only after it contains OpenCPN PR #5499."""
+"""Pin an official wx3.4.0 host only after it contains OpenCPN PR #5499."""
 import argparse
 import hashlib
 import json
@@ -58,9 +58,9 @@ def verify_image(host, revision):
         raise ValueError('Installer version does not identify the selected core revision')
     runtimes = list(host.glob('wx*.dll'))
     if not runtimes or any(not re.fullmatch(
-            r'wx(?:base|msw)334u(?:_[a-z0-9]+)?_vc14x_x64\.dll', p.name)
+            r'wx(?:base|msw)34u(?:_[a-z0-9]+)?_vc14x_x64\.dll', p.name)
             for p in runtimes):
-        raise ValueError('Installer does not exclusively contain the wxWidgets 3.3.4 x64 runtime')
+        raise ValueError('Installer does not exclusively contain the wxWidgets 3.4.0 x64 runtime')
     versions = re.findall(rb'5\.\d+\.\d+', data)
     if not versions:
         raise ValueError('Cannot identify the OpenCPN version in the installer')
@@ -103,7 +103,7 @@ def main():
             output.write(text)
             name = output.name
         os.replace(name, PIN)
-        print('Updated official host pin. Commit it and rerun both wx3.3.4 jobs; '
+        print('Updated official host pin. Commit it and rerun both wx3.4.0 jobs; '
               'their normal-shutdown checks remain required.')
 
 

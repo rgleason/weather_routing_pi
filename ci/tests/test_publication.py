@@ -47,7 +47,7 @@ class Publication(unittest.TestCase):
         archive = directory / f"{profile['package']}-1.30.1-{target}.tar.gz"
         library = (profile["package"] + ".dll" if target.startswith("windows") else
                    "lib" + profile["package"] + (".dylib" if target == "macos-arm64" else ".so"))
-        content = (pe_image(wx_family or ("32" if target.endswith("wx329") else "334"))
+        content = (pe_image(wx_family or "34")
                    if target.startswith("windows-x64") else b"original library bytes")
         with tarfile.open(archive, "w:gz") as output:
             for name, data in [("lib/" + library, content),
@@ -94,13 +94,13 @@ class Publication(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Wrong archive identity"):
             prepare.inspect_pair(directory, "xweather-alpha")
 
-    def test_wx329_dll_with_wx334_filename_and_valid_xml_cannot_be_staged(self):
+    def test_wx334_dll_with_wx340_filename_and_valid_xml_cannot_be_staged(self):
         for target in prepare.TARGETS:
             directory, archive, metadata = self.pair(
-                target, wx_family="32" if target == "windows-x64" else None)
+                target, wx_family="334" if target == "windows-x64" else None)
             if target == "windows-x64":
-                archive.rename(directory / "weather_routing_pi-1.30.1-msvc-64-x86_64-10.0-MSVC-x64-wx334.tar.gz")
-                metadata.rename(directory / "weather_routing_pi-1.30.1-msvc-64-x86_64-10.0-MSVC-x64-wx334.xml")
+                archive.rename(directory / "weather_routing_pi-1.30.1-msvc-64-x86_64-10.0-MSVC-x64-wx340.tar.gz")
+                metadata.rename(directory / "weather_routing_pi-1.30.1-msvc-64-x86_64-10.0-MSVC-x64-wx340.xml")
         output = self.root / "publication"
         with self.assertRaisesRegex(ValueError, "wxWidgets ABI"):
             prepare.prepare(self.root / "artifacts", output, "abcdef1", "42", "production")
@@ -264,12 +264,12 @@ class QualifiedWorkflow(unittest.TestCase):
                 for name in recover.EXPECTED_JOBS]
         return workflow, pipeline, jobs
 
-    def test_all_24_builds_can_qualify_even_when_publication_failed(self):
+    def test_all_22_builds_can_qualify_even_when_publication_failed(self):
         workflow, pipeline, jobs = self.source()
         workflow["status"] = "failed"
         _, revision, selected = recover.check_source(workflow, pipeline, jobs, "production")
         self.assertEqual(revision, "a" * 40)
-        self.assertEqual(len(selected), 24)
+        self.assertEqual(len(selected), 22)
 
     def test_github_app_production_uses_checkout_provenance(self):
         _, _, jobs = self.source()
@@ -282,7 +282,7 @@ class QualifiedWorkflow(unittest.TestCase):
         repository, revision, selected = recover.check_source(workflow, pipeline, jobs, "production")
         self.assertEqual(repository, "https://github.com/rgleason/weather_routing_pi")
         self.assertEqual(revision, "a" * 40)
-        self.assertEqual(len(selected), 24)
+        self.assertEqual(len(selected), 22)
         for key, value in [("branch", "pull/714"),
                            ("repo_url", "https://github.com/pob220/weather_routing_pi")]:
             git = pipeline["trigger_parameters"]["git"]
@@ -303,7 +303,7 @@ class QualifiedWorkflow(unittest.TestCase):
         repository, revision, selected = recover.check_source(workflow, pipeline, jobs, "xweather-alpha")
         self.assertEqual(repository, "https://github.com/pob220/xweather_routing_pi")
         self.assertEqual(revision, "b" * 40)
-        self.assertEqual(len(selected), 24)
+        self.assertEqual(len(selected), 22)
         for field, wrong in (("checkout_sha", ""), ("repo_url", "https://github.com/other/project")):
             git = pipeline["trigger_parameters"]["git"]
             previous = git[field]
@@ -314,8 +314,8 @@ class QualifiedWorkflow(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "master"):
             recover.check_source(workflow, pipeline, jobs, "production")
 
-    def test_missing_or_failed_legacy_wx329_build_prevents_promotion(self):
-        for name in recover.SUPPLEMENTAL_JOBS:
+    def test_both_windows_x64_header_builds_are_required(self):
+        for name in ("windows-x64", "windows-x64-api122"):
             for missing in (False, True):
                 workflow, pipeline, jobs = self.source()
                 candidate = next(job for job in jobs if job["name"] == name)

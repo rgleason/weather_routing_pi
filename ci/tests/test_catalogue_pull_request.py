@@ -102,7 +102,7 @@ class CataloguePullRequest(unittest.TestCase):
             archive = directory / f"{profile['package']}-{version}-{target}.tar.gz"
             library = (profile["package"] + ".dll" if target.startswith("windows") else
                        "lib" + profile["package"] + (".dylib" if target == "macos-arm64" else ".so"))
-            data = pe_image("334") if target.startswith("windows-x64") else b"library"
+            data = pe_image() if target.startswith("windows-x64") else b"library"
             with tarfile.open(archive, "w:gz") as output:
                 item = tarfile.TarInfo("lib/" + library)
                 item.size = len(data)

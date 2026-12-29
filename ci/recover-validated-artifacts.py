@@ -22,10 +22,7 @@ TARGETS = {
     "windows-x64": "windows-x64", "macos-universal": "macos-arm64",
     "android-arm64": "android-arm64",
 }
-# The supplemental wx ABI is qualified alongside catalogue builds, but its
-# packages are kept out of the ordinary msvc-64 catalogue/publication matrix.
-SUPPLEMENTAL_JOBS = {"windows-x64-wx329", "windows-x64-wx329-api122"}
-EXPECTED_JOBS = set(TARGETS) | {name + "-api122" for name in TARGETS} | SUPPLEMENTAL_JOBS
+EXPECTED_JOBS = set(TARGETS) | {name + "-api122" for name in TARGETS}
 
 
 def fetch_json(path):

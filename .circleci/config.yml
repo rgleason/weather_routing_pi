@@ -213,46 +213,41 @@ jobs:
   windows-x64:
     parameters:
       api_headers: {type: string, default: "1.21"}
-      wx_version: {type: string, default: "3.3.4"}
-      target: {type: string, default: windows-x64}
-      artifact_root: {type: string, default: artifacts}
-      work_dir: {type: string, default: .windows64}
-      sdk_pin: {type: string, default: ci/windows64-sdk.json}
     executor:
       name: win/server-2022
       shell: bash.exe
     environment:
       WEATHER_ROUTING_API_HEADER_VERSION: << parameters.api_headers >>
       WEATHER_ROUTING_CI_XWEATHER: << pipeline.parameters.build_xweather_identity >>
-      WEATHER_ROUTING_WINDOWS_WX_VERSION: << parameters.wx_version >>
+      WEATHER_ROUTING_WINDOWS_WX_VERSION: "3.4.0"
       WR_HEADLESS_LIFECYCLE_CONTRACT: "1"
     steps:
       - checkout
       - restore_cache:
           keys:
-            - windows64-upstream-v2-<< parameters.target >>-{{ checksum "<< parameters.sdk_pin >>" }}
+            - windows64-upstream-v2-windows-x64-{{ checksum "ci/windows64-sdk.json" }}
       - run:
           shell: cmd.exe
-          name: Matched OpenCPN x64 / wxWidgets << parameters.wx_version >> build and runtime tests
+          name: Matched OpenCPN x64 / wxWidgets 3.4.0 build and runtime tests
           command: ci\circleci-build-windows64.bat
           no_output_timeout: 45m
       - run:
           name: Verify Windows x64 package ABI
-          command: python ci/verify-package-abi.py << parameters.artifact_root >>/<< parameters.target >>/package --target << parameters.target >>
+          command: python ci/verify-package-abi.py artifacts/windows-x64/package --target windows-x64
       - save_cache:
-          key: windows64-upstream-v2-<< parameters.target >>-{{ checksum "<< parameters.sdk_pin >>" }}
-          paths: [<< parameters.work_dir >>/cache]
+          key: windows64-upstream-v2-windows-x64-{{ checksum "ci/windows64-sdk.json" }}
+          paths: [.windows64/cache]
       - store_test_results:
-          path: << parameters.artifact_root >>/<< parameters.target >>/tests
+          path: artifacts/windows-x64/tests
       - store_artifacts:
-          path: << parameters.artifact_root >>/<< parameters.target >>
+          path: artifacts/windows-x64
       - when:
           condition:
             equal: ["1.21", << parameters.api_headers >>]
           steps:
             - persist_to_workspace:
                 root: .
-                paths: [<< parameters.artifact_root >>/<< parameters.target >>]
+                paths: [artifacts/windows-x64]
 
   publication-contracts:
     docker:
@@ -511,14 +506,6 @@ workflows:
           filters: *validation-filters
       - windows-x64:
           filters: *validation-filters
-      - windows-x64:
-          name: windows-x64-wx329
-          wx_version: "3.2.9"
-          target: windows-x64-wx329
-          artifact_root: compatibility
-          work_dir: .windows64-wx329
-          sdk_pin: ci/windows64-wx329-sdk.json
-          filters: *validation-filters
       - macos-universal:
           filters: *validation-filters
       - android-arm64:
@@ -574,15 +561,6 @@ workflows:
           name: windows-x64-api122
           api_headers: "1.22"
           filters: *validation-filters
-      - windows-x64:
-          name: windows-x64-wx329-api122
-          api_headers: "1.22"
-          wx_version: "3.2.9"
-          target: windows-x64-wx329
-          artifact_root: compatibility
-          work_dir: .windows64-wx329
-          sdk_pin: ci/windows64-wx329-sdk.json
-          filters: *validation-filters
       - macos-universal:
           name: macos-universal-api122
           api_headers: "1.22"
@@ -610,7 +588,6 @@ workflows:
             - flatpak25.08-aarch64
             - windows-x86
             - windows-x64
-            - windows-x64-wx329
             - macos-universal
             - android-arm64
             - debian13-x86_64-api122
@@ -622,7 +599,6 @@ workflows:
             - flatpak25.08-aarch64-api122
             - windows-x86-api122
             - windows-x64-api122
-            - windows-x64-wx329-api122
             - macos-universal-api122
             - android-arm64-api122
           filters: *release-filters
@@ -649,22 +625,6 @@ workflows:
           requires: [catalogue-pr-dry-run]
           filters: *release-filters
 
-  windows_wx340_preview:
-    when:
-      and:
-        - not: << pipeline.parameters.run_catalogue_pr >>
-    jobs:
-      - windows-x64:
-          name: windows-x64-wx340
-          wx_version: "3.4.0"
-          target: windows-x64-wx340
-          artifact_root: compatibility
-          work_dir: .windows64-wx340
-          sdk_pin: ci/windows64-wx340-sdk.json
-          filters:
-            branches:
-              only: [master, /^release\/.*/]
-
   validate_windows_only:
     when:
       and:
@@ -676,14 +636,6 @@ workflows:
           filters: *validation-filters
       - windows-x64:
           filters: *validation-filters
-      - windows-x64:
-          name: windows-x64-wx329
-          wx_version: "3.2.9"
-          target: windows-x64-wx329
-          artifact_root: compatibility
-          work_dir: .windows64-wx329
-          sdk_pin: ci/windows64-wx329-sdk.json
-          filters: *validation-filters
       - windows-x86:
           name: windows-x86-api122
           api_headers: "1.22"
@@ -691,15 +643,6 @@ workflows:
       - windows-x64:
           name: windows-x64-api122
           api_headers: "1.22"
-          filters: *validation-filters
-      - windows-x64:
-          name: windows-x64-wx329-api122
-          api_headers: "1.22"
-          wx_version: "3.2.9"
-          target: windows-x64-wx329
-          artifact_root: compatibility
-          work_dir: .windows64-wx329
-          sdk_pin: ci/windows64-wx329-sdk.json
           filters: *validation-filters
 
   build_and_publish_reviewed:
@@ -737,15 +680,6 @@ workflows:
       - windows-x64:
           requires: [publication-preflight]
           filters: *validation-filters
-      - windows-x64:
-          requires: [publication-preflight]
-          name: windows-x64-wx329
-          wx_version: "3.2.9"
-          target: windows-x64-wx329
-          artifact_root: compatibility
-          work_dir: .windows64-wx329
-          sdk_pin: ci/windows64-wx329-sdk.json
-          filters: *validation-filters
       - macos-universal:
           requires: [publication-preflight]
           filters: *validation-filters
@@ -812,16 +746,6 @@ workflows:
           name: windows-x64-api122
           api_headers: "1.22"
           filters: *validation-filters
-      - windows-x64:
-          requires: [publication-preflight]
-          name: windows-x64-wx329-api122
-          api_headers: "1.22"
-          wx_version: "3.2.9"
-          target: windows-x64-wx329
-          artifact_root: compatibility
-          work_dir: .windows64-wx329
-          sdk_pin: ci/windows64-wx329-sdk.json
-          filters: *validation-filters
       - macos-universal:
           requires: [publication-preflight]
           name: macos-universal-api122
@@ -843,7 +767,6 @@ workflows:
             - flatpak25.08-aarch64
             - windows-x86
             - windows-x64
-            - windows-x64-wx329
             - macos-universal
             - android-arm64
             - debian13-x86_64-api122
@@ -855,7 +778,6 @@ workflows:
             - flatpak25.08-aarch64-api122
             - windows-x86-api122
             - windows-x64-api122
-            - windows-x64-wx329-api122
             - macos-universal-api122
             - android-arm64-api122
       - catalogue-precheck:

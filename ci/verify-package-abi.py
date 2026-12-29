@@ -15,10 +15,7 @@ ALIASES = {"macos": "macos-arm64", "MSVC": "windows-x86",
            "MSVC-x64": "windows-x64"}
 
 
-# Preview archives are imported manually. They use the same catalogue ABI
-# label as the published x64 build, so they must not enter its target matrix.
-EXPECTED_TARGETS = {**targets.EXPECTED_TARGETS,
-                    "windows-x64-wx340": ("msvc-64", "10", "x86_64")}
+EXPECTED_TARGETS = targets.EXPECTED_TARGETS
 
 
 def validate(root, target):

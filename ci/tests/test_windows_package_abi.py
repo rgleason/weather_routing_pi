@@ -12,14 +12,13 @@ spec.loader.exec_module(abi)
 
 
 class WindowsPackageAbi(unittest.TestCase):
-    def test_x64_packages_require_their_own_runtime(self):
-        for target, family, wrong in (("windows-x64", "334", "34"),
-                                      ("windows-x64-wx329", "32", "334"),
-                                      ("windows-x64-wx340", "34", "334")):
-            with self.subTest(target=target):
-                abi.validate(pe_image(family), target)
-                with self.assertRaisesRegex(ValueError, "wxWidgets ABI"):
-                    abi.validate(pe_image(wrong), target)
+    def test_x64_packages_must_exclusively_use_wx34(self):
+        abi.validate(pe_image("34"), "windows-x64")
+        for family in ("32", "334", "33", "35"):
+            with self.subTest(family=family), self.assertRaisesRegex(ValueError, "wxWidgets ABI"):
+                abi.validate(pe_image(family), "windows-x64")
+        with self.assertRaisesRegex(ValueError, "wxWidgets ABI"):
+            abi.validate(pe_image("34").replace(b"wxbase34", b"wxbase32"), "windows-x64")
 
     def test_x86_binary_cannot_be_published_as_x64(self):
         with self.assertRaisesRegex(ValueError, "AMD64"):
