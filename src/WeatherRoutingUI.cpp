@@ -1777,7 +1777,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
 
   m_cbDetectLand =
       new wxCheckBox(sbOptions->GetStaticBox(), wxID_ANY,
-                     _("Detect Land (GSHHG shoreline check)"),
+                     _("Detect Land"),
                      wxDefaultPosition, wxDefaultSize, wxCHK_3STATE);
   m_cbDetectLand->SetToolTip(_("Detect land crossings and avoid them"));
   m_cbDetectLand->SetValue(true);
@@ -2696,6 +2696,14 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   fgSizer11511->SetFlexibleDirection(wxBOTH);
   fgSizer11511->SetNonFlexibleGrowMode(wxFLEX_GROWMODE_SPECIFIED);
 
+  m_tShorelineSource = new wxStaticText(sbOptions1->GetStaticBox(), wxID_ANY,
+                                        _("Land check source"));
+  fgSizer11511->Add(m_tShorelineSource, 0, wxALIGN_CENTER_VERTICAL | wxALL, 5);
+  m_cShorelineSource = new wxChoice(sbOptions1->GetStaticBox(), wxID_ANY);
+  m_cShorelineSource->SetMinSize(wxSize(WR_FromDIP(this, 220), -1));
+  fgSizer11511->Add(m_cShorelineSource, 0, wxALL | wxALIGN_CENTER_VERTICAL, 5);
+  fgSizer11511->Add(0, 0);
+
   m_tShorelineResolution = new wxStaticText(sbOptions1->GetStaticBox(), wxID_ANY,
                                           _("Shoreline resolution"));
   fgSizer11511->Add(m_tShorelineResolution, 0, wxALIGN_CENTER_VERTICAL | wxALL, 5);
@@ -2780,7 +2788,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
       sbOptions1->GetStaticBox(), wxID_ANY,
       _("Shoreline data..."));
   m_bShorelineData->SetToolTip(
-      _("Install or verify optional GSHHG High and Full datasets. "
+      _("Install or verify shoreline datasets. "
         "The approved files are downloaded only when requested and work offline afterwards."));
   auto shorelineRow = new wxBoxSizer(wxHORIZONTAL);
   shorelineRow->Add(m_bShorelineData, 0, wxALL, 5);
@@ -3092,6 +3100,7 @@ ConfigurationDialogBase::ConfigurationDialogBase(wxWindow* parent,
   fgSizer1121->SetCols(1);
   fgSizer59->SetCols(1);
   fgSizer961->SetCols(1);
+  m_cShorelineSource->SetMinSize(wxSize(430, 62));
   m_cShorelineResolution->SetMinSize(wxSize(430, 62));
   safetyPage->Bind(wxEVT_SIZE, [=](wxSizeEvent& event) {
     const int width = wxMax(200, event.GetSize().x - 90);

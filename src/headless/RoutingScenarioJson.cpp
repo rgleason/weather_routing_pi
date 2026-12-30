@@ -224,6 +224,17 @@ bool LoadRoutingScenarioJson(const wxString& path,
       error = "route.chartShorelineResolution must be an integer from 0 to 4";
       return false;
     }
+    if (route.isMember("shorelineSource") || route.isMember("osmGeneration202612")) {
+      auto& selection = scenario.route.shorelineSource;
+      selection.source = JsonString(route, "shorelineSource").ToStdString();
+      selection.generation = JsonString(route, "osmGeneration202612").ToStdString();
+      if (!selection.ValidOsm() && (route.isMember("osmGeneration202612") ||
+          (selection.source != "gshhg" && selection.source != "charts"))) {
+        error = "Choose gshhg, charts or osm with a valid osmGeneration202612";
+        return false;
+      }
+      scenario.route.hasShorelineSource = true;
+    }
     scenario.route.hasShorelineResolution = JsonInt(route, "shorelineResolution", scenario.route.shorelineResolution);
     if (route.isMember("shorelineResolution") &&
         (!scenario.route.hasShorelineResolution || scenario.route.shorelineResolution < 0 || scenario.route.shorelineResolution > 4)) {
@@ -479,6 +490,7 @@ bool SaveRoutingResultJson(const wxString& path,
     if (!candidate.engine.IsEmpty()) value["engine"] = candidate.engine.ToUTF8().data();
     if (!candidate.selectedEngine.IsEmpty()) value["selectedEngine"] = candidate.selectedEngine.ToUTF8().data();
     if (!candidate.portfolioEngine.IsEmpty()) value["portfolioEngine"] = candidate.portfolioEngine.ToUTF8().data();
+    value["shoreline"]["source"] = candidate.shorelineSource.ToStdString();
     value["shoreline"]["resolution"] = candidate.shorelineResolution;
     value["shoreline"]["enabled"] = candidate.detectLand;
     value["shoreline"]["dataset"] = candidate.shorelineDataset.ToStdString();
@@ -595,6 +607,7 @@ bool SaveRoutingResultJson(const wxString& path,
         entry["motorSeconds"] = Json::Int64(r.motorSeconds);
         entry["distanceNm"] = r.distanceNm;
         entry["finalSafety"] = "pass";
+        entry["shoreline"]["source"] = r.shorelineSource.ToStdString();
         entry["shoreline"]["resolution"] = r.shorelineResolution;
         entry["shoreline"]["dataset"] = r.shoreline.ToStdString();
         entry["processingMilliseconds"] = r.processingMilliseconds;

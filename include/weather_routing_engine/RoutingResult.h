@@ -36,6 +36,7 @@ struct RoutingResultPoint {
 
 struct RetainedRouteReport {
   wxString id, engine, shoreline, searchVariant;
+  wxString shorelineSource;
   int shorelineResolution{};
   long elapsedSeconds{};
   long motorSeconds{};
@@ -60,7 +61,7 @@ struct RoutingCandidateResult {
   int searchEffortPercent{0};
   int shorelineResolution{4};
   bool detectLand{false};
-  wxString shorelineDataset;
+  wxString shorelineDataset, shorelineSource;
   wxDateTime departure;
   wxString state;
   wxDateTime eta;

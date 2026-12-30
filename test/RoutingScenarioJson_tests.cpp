@@ -531,3 +531,26 @@ TEST(HeadlessRoutePoint, PreservesCrossingAndTimedWait) {
   EXPECT_TRUE(points[1].time < points[2].time);
   EXPECT_NEAR(-179.9, points.back().longitudeDegrees, 1e-10);
 }
+
+TEST(RoutingScenarioJson, ExplicitShorelineSourceMustIdentifyItsDataset) {
+  const wxString path = wxFileName::CreateTempFileName("wr-source-json-");
+  const auto key = std::string(64, 'a') + ":" + std::string(648, '1');
+  const auto load = [&](const std::string& fields) {
+    {
+      std::ofstream file(path.mb_str());
+      file << R"({"schemaVersion":1,"name":"test","start":{"lat":50,"lon":-5},"end":{"lat":51,"lon":-4},"route":{)"
+           << fields << "}}";
+    }
+    weather_routing_engine::RoutingScenario scenario;
+    wxString error;
+    return weather_routing_headless::LoadRoutingScenarioJson(path, scenario, error) &&
+           scenario.route.hasShorelineSource;
+  };
+  EXPECT_TRUE(load(R"("shorelineSource":"charts")"));
+  EXPECT_TRUE(load(R"("shorelineSource":"gshhg")"));
+  EXPECT_TRUE(load("\"shorelineSource\":\"osm\",\"osmGeneration202612\":\"" + key + "\""));
+  EXPECT_FALSE(load(R"("shorelineSource":"osm")"));
+  EXPECT_FALSE(load(R"("shorelineSource":"gshhg","osmGeneration202612":"bad")"));
+  EXPECT_FALSE(load(R"("shorelineSource":"other")"));
+  wxRemoveFile(path);
+}

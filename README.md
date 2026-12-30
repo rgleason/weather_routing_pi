@@ -105,9 +105,9 @@ customized boat and polar files without prompting to replace them.
 
 ## Optional OSM shoreline areas
 
-See [downloadable OSM shorelines](docs/osm-shoreline.md) for the experimental
-Low shoreline option, data attribution, offline use and test instructions.
-The option is disabled by default.
+Weather Routing 1.53.0 can save a [regional OpenStreetMap shoreline](docs/osm-shoreline.md)
+with each passage. Downloads are optional. Existing GSHHG selections and
+enforced chart checks keep their meaning.
 
 ## Building
 

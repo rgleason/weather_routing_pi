@@ -1,8 +1,28 @@
 # Downloadable OSM shorelines for Weather Routing
 
-This experimental option uses OpenStreetMap land polygons for the **Low** passage shoreline in selected areas. Outside those areas Weather Routing uses its bundled GSHHG Low data. Other resolutions keep their usual data. This setting affects the routing engine's land checks. It does not change the chart display in OpenCPN.
+In 1.53.0, turn on **Detect Land** and choose **Land check source** in
+**Advanced**. All routing methods for a passage use its saved selection.
 
-The feature is off by default. To try it, add `-DWR_OSM_SHORELINE=ON` to the normal CMake configuration and build the plugin. No OSM polygons ship in the plugin package.
+| Selection | Behaviour |
+| --- | --- |
+| GSHHG | Uses the saved GSHHG resolution. All five choices remain available. Older passages retain their original meaning, including Low. |
+| OpenStreetMap | Uses experimental land polygons from the selected 2026.12 blocks and GSHHG Low in every unselected block. The GSHHG resolution setting is preserved. |
+| Require OpenCPN charts | Requires Detect Land and enforced checks on a compatible host. Computation stops if these prerequisites are missing. |
+
+With both **Check loaded charts** and **Require chart/depth checks for routing**
+enabled, charts take priority for every passage. The resolution control then
+sets the GSHHG scout used in the preliminary search. A saved OSM area cannot
+override a chart rejection or fill a gap in chart coverage. Selecting a
+source never changes global chart settings.
+
+Use **View → Show selected passage shoreline** to see the shoreline snapshot
+or scout. The OpenCPN background map is independent. Check the route diagnostics
+for the data version, digest, extent and any gaps. When sharing a passage,
+use 1.53.0 or newer. Older plugins ignore the new source and chart requirement.
+
+Downloads are opt-in. No OSM polygons ship in the package. Build with
+`-DWR_OSM_SHORELINE=OFF` to omit the downloader and OSM reader. Such a build
+will report an error if a calculation needs an OSM area.
 
 ## Choose a sailing area
 
@@ -10,8 +30,16 @@ The feature is off by default. To try it, add `-DWR_OSM_SHORELINE=ON` to the nor
 2. Enter whole degrees. Use negative values for west and south. West must be less than east and south less than north.
 3. Choose **Replace area** to start a new selection, **Extend downloaded area** to add blocks to the current selection, or **World** for global coverage.
 4. Review the rounded boundaries, missing files and download size. Confirm to fetch the missing blocks and build a local shoreline file.
-5. Check the boundaries and any gaps in **Shoreline data**. Choose **Verify installed data** to check the file. Click **OK** to save. **Cancel** retains the previous selection. Files already downloaded may remain in the cache.
-6. In the passage settings select **Low** and enable land detection. Existing passages using Low share the saved selection. Recalculate to test the change.
+5. Check the boundaries and any gaps in **Shoreline data**. Choose **Verify OSM area** to check the file. Click **OK** to save. **Cancel** retains the previous selection. Files already downloaded may remain in the cache.
+6. In Advanced, select **OpenStreetMap** with the displayed file identifier. Recalculate the passage. Downloading alone leaves passages unchanged.
+
+The first eight characters of the assembled file's SHA-256 identify the area
+in the list. Each passage stores the full digest and block selection. After
+you replace or extend an area, existing passages show **Saved OSM** and keep
+using their earlier file. To update a passage, choose the current OpenStreetMap
+entry. If a saved file is missing or damaged, restore the matching file, rebuild
+the same blocks from the cache, or explicitly select another source. Move a
+damaged file aside before rebuilding. Close active calculations first.
 
 ![Area selection dialog with signed coordinates](images/osm-area.png)
 
@@ -27,7 +55,17 @@ The 2026.12 catalog identifies 648 blocks, 472 with files and 176 marked as wate
 
 The cache and assembled files live in `weather_routing/shoreline/2.3.7/osm-2026.12` under the plugin's user data directory. Each assembled file is named after its SHA-256. Replacing an area can retain previous files and requires room for a new file. The full world needs about 566 MB of compressed tiles and a 1.28 GB assembled file, plus working space. The dialog reports transfer size only.
 
-To return to standard GSHHG Low, clear the OSM checkbox and save. If verification fails, keep OSM disabled until the affected file has been restored or rebuilt. Back up user data before removing any files.
+To return to GSHHG, select **GSHHG** in Advanced. Back up the directory before
+removing files. Older passages can still reference any of these files.
+
+## Headless scenarios
+
+The optional `route.shorelineSource` accepts `gshhg`, `charts` or `osm`.
+For OSM, also set `route.osmGeneration202612` to the saved XML
+`OsmGeneration202612` value and provide the matching file. Use the existing
+`safety.mode` of `gshhs` for ordinary land checks, or `chart` with
+`enforce` enabled for chart checks. A legacy `shorelineResolution` without
+a source selects GSHHG. The separate `chartShorelineResolution` sets scout detail.
 
 ## Interpreting land checks
 

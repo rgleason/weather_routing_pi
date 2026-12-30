@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "OsmTiles.h"
+#include "ChartSafetyPolicy.h"
+#include "PassageShoreline.h"
+#include "RouteSafetyCheck.h"
 
 #include <gtest/gtest.h>
 #include <cstdlib>
@@ -109,6 +112,43 @@ TEST_F(OsmCache, WaterRequiresNoFileOrNetwork) {
   EXPECT_TRUE(dataset.CrossesLand(48, 9, 48.2, 9.2));
 }
 
+TEST_F(OsmCache, MissingOrChangedSavedAreaStopsRouting) {
+  auto base = low(), dest = dir / "area.dat";
+  const auto hash = osm::assemble(water, dir, base, dest, tick);
+  EXPECT_NO_THROW(osm::openVerified(dest, hash, 16777216));
+  std::ofstream(dest, std::ios::app) << "corrupt";
+  EXPECT_THROW(osm::openVerified(dest, hash, 16777216), std::runtime_error);
+  EXPECT_THROW(osm::openVerified(dir / "missing.dat", hash, 16777216), std::runtime_error);
+}
+
+TEST_F(OsmCache, OpenWaterCannotOverrideMissingChartsOrHazards) {
+  using namespace weather_routing;
+  auto base = low(), dest = dir / "water.dat";
+  const auto hash = osm::assemble(water, dir, base, dest, tick);
+  const PassageShoreline selection{"osm", hash + ":" + water.to_string()};
+  ShorelineDataset osmWater(dest);
+  ASSERT_FALSE(osmWater.CrossesLand(34, -56, 34, -55.99));
+  ASSERT_EQ(selection.Dataset(true, true).source, "gshhg");  // scout
+  for (int status : {PI_SEGMENT_SAFETY_NO_DATA, PI_SEGMENT_SAFETY_UNSAFE_AREA,
+                     PI_SEGMENT_SAFETY_TOO_SHALLOW}) {
+    RouteSafetyCheck check({{"a", "start", 34, -56}, {"b", "end", 34, -55.99}},
+        MakeFinalRouteSegmentSafetyOptions(0, 3),
+        [status](double, double, double, double, const auto* options, auto* result) {
+          EXPECT_FALSE(options->allow_gshhs_fallback);
+          EXPECT_TRUE(options->check_depth);
+          result->status = status;
+          result->source = PI_SEGMENT_SAFETY_SOURCE_VECTOR_CHART;
+          return true;
+        });
+    for (int i = 0; i < 100 && check.State() == RouteCheckState::Running; ++i)
+      check.Advance();
+    ASSERT_EQ(check.State(), RouteCheckState::Complete);
+    EXPECT_FALSE(check.Clear());
+    ASSERT_FALSE(check.Findings().empty());
+    EXPECT_EQ(check.Findings().front().status, status);
+  }
+}
+
 TEST_F(OsmCache, DamagedDownloadIsNotPublished) {
   int requests = 0;
   auto bad = [&](const std::string&, const fs::path& p) {
@@ -160,10 +200,19 @@ TEST_F(OsmCache, OfflineCaribbeanReference) {
   auto dest = dir / "caribbean.dat";
   EXPECT_EQ(osm::assemble(area, dir, low(), dest, tick),
             "298479062a6062da3964dc9b1c8c9d757c603841559fb06d6795f3062463dddd");
-  weather_routing::ShorelineDataset dataset(dest);
-  EXPECT_FALSE(
-      dataset.CrossesLand(14.751449, -61.183588, 14.751449, -61.183588));
-  EXPECT_FALSE(
-      dataset.CrossesLand(15.290733, -61.400248, 15.290733, -61.400248));
+  weather_routing::ShorelineDataset dataset(dest), lowData(dir / "low.dat");
+  for (auto [lat, lon] : {std::pair{14.751449, -61.183588},
+                         std::pair{15.290733, -61.400248}}) {
+    EXPECT_FALSE(dataset.CrossesLand(lat, lon, lat, lon));
+    EXPECT_TRUE(dataset.WithinLandMargin(lat, lon, lat, lon, 1.0));
+    EXPECT_TRUE(lowData.CrossesLand(lat, lon, lat, lon));
+  }
+  // Cross the western boundary through the Gulf of Mexico and through
+  // Guatemala. Both directions must see the same land/water classification.
+  for (double delta : {-0.2, 0.2}) {
+    EXPECT_FALSE(dataset.CrossesLand(25, -90 - delta, 25, -90 + delta));
+    EXPECT_TRUE(dataset.CrossesLand(15, -90 - delta, 15, -90 + delta));
+  }
+  EXPECT_TRUE(dataset.CrossesLand(48, 9, 48.2, 9.2));
 }
 }  // namespace

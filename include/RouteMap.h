@@ -24,6 +24,7 @@
 #include "RoutingEngineSettings.h"
 
 #include "ShorelineDataset.h"
+#include "PassageShoreline.h"
 #include "wx/datetime.h"
 #include <wx/object.h>
 #include <wx/weakref.h>
@@ -239,6 +240,7 @@ struct RouteMapConfiguration {
   std::array<wxString, 5> engine_shoreline_errors;
   std::array<wxString, 5> engine_shoreline_descriptions;
   wxString shoreline_description;
+  weather_routing::PassageShoreline passageShoreline;
   int ShorelineResolution{2};  // Offline base default; saved route choices are preserved.
   int QuickShorelineResolution{weather_routing::kDefaultQuickShorelineResolution};
   int ChartShorelineResolution{0};  // Preliminary shoreline work in enforced chart mode.

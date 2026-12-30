@@ -27,6 +27,12 @@ using Area = std::bitset<648>;
 inline void check(bool ok, const char* why) {
   if (!ok) throw std::runtime_error(why);
 }
+inline std::shared_ptr<ShorelineDataset> openVerified(
+    const fs::path& path, const std::string& hash, std::size_t budget) {
+  check(fs::is_regular_file(path) && ShorelineSha256(path) == hash,
+        "Saved OSM file missing or damaged. Restore the area or explicitly select a different source.");
+  return std::make_shared<ShorelineDataset>(path, budget);
+}
 // Longitude-major, starting at 180 W, 90 S. East and north edges are exclusive.
 // A dateline crossing can be built by extending with a second rectangle.
 inline Area selectArea(int w, int s, int e, int n) {

@@ -546,6 +546,8 @@ protected:
   wxSpinCtrl* m_sSailPlanChangeTime;
   wxStaticText* m_staticText141;  // "seconds" label for sail plan change time
   wxStaticText* m_staticText241;
+  wxStaticText* m_tShorelineSource;
+  wxChoice* m_cShorelineSource;
   wxStaticText* m_tShorelineResolution;
   wxChoice* m_cShorelineResolution;
   wxButton* m_bShorelineData;

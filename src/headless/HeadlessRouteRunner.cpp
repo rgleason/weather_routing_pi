@@ -60,7 +60,13 @@ weather_routing_engine::RoutingCandidateResult CandidateFromRoute(
   candidate.searchEffortPercent = search.effortPercent;
   candidate.shorelineResolution = search.shorelineResolution;
   candidate.detectLand = search.detectLand;
-  candidate.shorelineDataset = configuration.shoreline_description;
+  const auto source = [](const RouteMapConfiguration& c) -> wxString {
+    if (!c.DetectLand) return "off";
+    if (c.chart_safety_runtime_available && c.chart_safety_runtime_enforced) return "charts";
+    return wxString::FromUTF8(c.passageShoreline.source.c_str());
+  };
+  candidate.shorelineSource = source(configuration);
+  if (candidate.detectLand) candidate.shorelineDataset = configuration.shoreline_description;
   candidate.departure = configuration.StartTime;
   candidate.offsetMinutes = configuration.DepartureTimeOptimizationOffsetMinutes;
   candidate.failureReason = route->GetDiagnosticError();
@@ -109,7 +115,8 @@ weather_routing_engine::RoutingCandidateResult CandidateFromRoute(
     report.id = wxString::FromUTF8(retained.id.c_str());
     report.engine = wxString::FromUTF8(retained.result->engineIdentity.c_str());
     report.searchVariant = wxString::FromUTF8(retained.result->searchVariant.c_str());
-    report.shoreline = retained.configuration.shoreline_description;
+    report.shorelineSource = source(retained.configuration);
+    if (retained.configuration.DetectLand) report.shoreline = retained.configuration.shoreline_description;
     report.shorelineResolution = retained.configuration.EffectiveShorelineResolution();
     report.elapsedSeconds = retained.result->metrics.elapsed.count();
     report.motorSeconds = (retained.result->metrics.motorOnlyTime +

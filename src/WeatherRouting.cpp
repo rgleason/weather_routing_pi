@@ -3313,9 +3313,19 @@ bool WeatherRouting::ValidateRoutingEndpoints(
     bool useChartSafety, bool enforceChartSafety, int departureCount) {
   using weather_routing::EndpointSurface;
   using weather_routing::RoutingEndpointProbe;
-  if (!route || configuration.chart_safety_scout_preview ||
-      !configuration.DetectLand)
-    return true;
+  if (!route || configuration.chart_safety_scout_preview) return true;
+  const bool charts = useChartSafety && enforceChartSafety;
+  weather_routing::PassageShoreline dataset;
+  try {
+    if (configuration.DetectLand || configuration.passageShoreline.source == "charts")
+      dataset = configuration.passageShoreline.Dataset(configuration.DetectLand, charts);
+  } catch (const std::exception& error) {
+    const auto reason = wxString::FromUTF8(error.what());
+    route->SetError(reason);
+    RecordChartSafetyPreparationFailure(route, reason);
+    return false;
+  }
+  if (!configuration.DetectLand) return true;
 
   auto endpoints = configuration;
   if (endpoints.StartType == RouteMapConfiguration::START_FROM_BOAT) {
@@ -3331,7 +3341,6 @@ bool WeatherRouting::ValidateRoutingEndpoints(
     RecordChartSafetyPreparationFailure(route, invalid);
     return false;
   }
-  const bool charts = useChartSafety && enforceChartSafety;
   std::shared_ptr<weather_routing::ShorelineDataset> shoreline;
   wxString shorelineSource, shorelineError;
   if (charts) {
@@ -3355,10 +3364,10 @@ bool WeatherRouting::ValidateRoutingEndpoints(
   } else {
     try {
       const int resolution = endpoints.SelectedShorelineResolution();
-      shoreline = weather_routing::ShorelineManager::Prepare(resolution);
-      shorelineSource = weather_routing::ShorelineManager::Description(resolution);
+      shoreline = weather_routing::ShorelineManager::Prepare(resolution, dataset);
+      shorelineSource = weather_routing::ShorelineManager::Description(resolution, dataset);
     } catch (const std::exception& error) {
-      shorelineSource = _("Selected GSHHG shoreline dataset");
+      shorelineSource = _("Selected passage shoreline dataset");
       shorelineError = wxString::FromUTF8(error.what());
     }
   }
@@ -5631,6 +5640,10 @@ void WeatherRouting::RunHeadlessRouteTestFromEnv() {
                   scenario.route.gribTimelineCacheMiB;
           }
           if (scenario.route.hasChartShorelineResolution) configuration.ChartShorelineResolution = scenario.route.chartShorelineResolution;
+          if (scenario.route.hasShorelineSource)
+            configuration.passageShoreline = scenario.route.shorelineSource;
+          else if (scenario.route.hasShorelineResolution)
+            configuration.passageShoreline = {};
           if (scenario.route.hasShorelineResolution) {
             if (configuration.IsFastEngine()) configuration.FastShorelineResolution() = scenario.route.shorelineResolution;
             else configuration.ShorelineResolution = scenario.route.shorelineResolution;
@@ -9428,7 +9441,12 @@ void WeatherRouting::OnViewPassageShoreline(wxCommandEvent& event) {
     auto* route = routes.front();
     auto configuration = route->GetConfiguration();
     bool useCharts = false, enforceCharts = false;
-    ReadExperimentalChartSafetySettings(useCharts, enforceCharts);
+    if (route->Running()) {
+      useCharts = configuration.chart_safety_runtime_available;
+      enforceCharts = configuration.chart_safety_runtime_enforced;
+    } else {
+      ReadExperimentalChartSafetySettings(useCharts, enforceCharts);
+    }
     configuration.chart_safety_runtime_available = useCharts;
     configuration.chart_safety_runtime_enforced = enforceCharts;
     const int resolution = configuration.EffectiveShorelineResolution();
@@ -9437,11 +9455,13 @@ void WeatherRouting::OnViewPassageShoreline(wxCommandEvent& event) {
       // Otherwise verify the selected setup once, never during chart repaint.
       m_shorelinePreviewDataset = route->Running() && configuration.shoreline_dataset
           ? configuration.shoreline_dataset
-          : weather_routing::ShorelineManager::Prepare(resolution);
+          : weather_routing::ShorelineManager::Prepare(resolution,
+                configuration.passageShoreline.Dataset(configuration.DetectLand,
+                    useCharts && enforceCharts));
       m_shorelinePreviewLabel = _("Shoreline snapshot: ") + configuration.Start +
           _(" to ") + configuration.End + " / " +
           weather_routing::PassageShorelineSummary(resolution,
-              configuration.DetectLand, useCharts && enforceCharts);
+              configuration.DetectLand, useCharts && enforceCharts, configuration.passageShoreline);
     } catch (const std::exception& error) {
       m_mPassageShorelineView->Check(false);
       WR_MessageBox(wxString::FromUTF8(error.what()), _("Routing shoreline"),
@@ -9506,7 +9526,7 @@ void WeatherRouting::OnChartAwarenessSettings(wxCommandEvent& event) {
   if (!m_weather_routing_pi.HasEnhancedChartSafety()) {
     WR_MessageBox(
         _("This OpenCPN Android build does not provide enhanced chart "
-          "safety. Weather Routing can still check land using GSHHG "
+          "safety. Weather Routing can still check land using the selected "
           "shoreline data. Chart and depth enforcement requires a "
           "compatible OpenCPN build."),
         _("Chart Awareness Settings"), wxOK | wxICON_INFORMATION, this);
@@ -9547,9 +9567,8 @@ void WeatherRouting::OnChartAwarenessSettings(wxCommandEvent& event) {
               "OpenCPN caches certified safe-area proofs.")
           : _("This OpenCPN build does not provide the optional enhanced "
               "chart-safety capability. The plugin remains usable with "
-              "standard GSHHS land checks. If chart safety is explicitly "
-              "enforced, routing fails closed instead of silently "
-              "downgrading."));
+              "shoreline land checks. If the passage requires charts and checks are "
+              "unavailable, routing stops."));
   capability->Wrap(470);
   top->Add(capability, 0, wxALL | wxEXPAND, 10);
 
@@ -10842,6 +10861,7 @@ bool WeatherRouting::OpenXML(wxString filename, bool reportfailure) {
             std::clamp(AttributeInt(e, "ComfortAdditionalPercent", 200), 0, 400);
         configuration.ComfortMaximumSeconds =
             std::clamp(AttributeInt(e, "ComfortMaximumSeconds", 20), 0, 3600);
+        configuration.passageShoreline = weather_routing::ReadPassageSource(*e);
         configuration.ShorelineResolution = weather_routing::ReadPassageShorelineResolution(*e, weather_routing::ShorelineManager::DefaultResolution());
         configuration.QuickShorelineResolution = weather_routing::ReadShorelineResolution(*e, weather_routing::kDefaultQuickShorelineResolution, "QuickShorelineResolution");
         configuration.ChartShorelineResolution = weather_routing::ReadShorelineResolution(*e, 0, "ChartShorelineResolution");
@@ -11087,6 +11107,7 @@ void WeatherRouting::SaveXML(wxString filename) {
     c->SetAttribute("ExploreComfortAlternatives", configuration.ExploreComfortAlternatives);
     c->SetAttribute("ComfortAdditionalPercent", configuration.ComfortAdditionalPercent);
     c->SetAttribute("ComfortMaximumSeconds", configuration.ComfortMaximumSeconds);
+    weather_routing::WritePassageSource(*c, configuration.passageShoreline);
     weather_routing::WritePassageShorelineResolution(*c, configuration.ShorelineResolution);
     c->SetAttribute("ChartShorelineResolution", configuration.ChartShorelineResolution);
     c->SetAttribute("MainGribTimelineCacheMiB",
@@ -14122,7 +14143,8 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
       : _("Maximum passage duration: off"));
   setupDiagnostics.context += "\n" + _("Selected passage shoreline: ") +
       weather_routing::PassageShorelineSummary(
-          configuration.SelectedShorelineResolution(), configuration.DetectLand);
+          configuration.SelectedShorelineResolution(), configuration.DetectLand,
+          false, configuration.passageShoreline);
   routemapoverlay->BeginDiagnosticRun(std::move(setupDiagnostics));
   if (!routemapoverlay->Valid()) {
     RouteMapConfiguration::EndpointAvailability available;
@@ -14404,12 +14426,8 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
   /* initialize crossing land routine from main thread as it is
      not re-entrant, and cannot be done by worker-threads later */
   if (configuration.DetectLand) {
-    bool use_experimental_chart_safety = false;
-    bool enforce_experimental_chart_safety = false;
-    ReadExperimentalChartSafetySettings(use_experimental_chart_safety,
-                                        enforce_experimental_chart_safety);
-    ConstraintChecker::ResetSegmentSafetyDiagnostics(
-        use_experimental_chart_safety, enforce_experimental_chart_safety);
+    // Keep the policy used by endpoint checks for this entire calculation.
+    ConstraintChecker::ResetSegmentSafetyDiagnostics(use_chart_safety, enforce_chart_safety);
     ConstraintChecker::SetSegmentSafetyDiagnosticContext(wxString::Format(
         _("route=\"%s to %s\" group=%s candidate_offset=%d leg=%d/%d"),
         configuration.Start, configuration.End, configuration.MultiLegGroupId,
@@ -14421,6 +14439,8 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
           UpdateRoutingProgress(_("Preparing shoreline data"),
                                 _("Verifying the selected shoreline dataset"),
                                 -1, -1);
+        const auto dataset = configuration.passageShoreline.Dataset(true,
+            configuration.chart_safety_scout_preview || (use_chart_safety && enforce_chart_safety));
         const bool combined = weather_routing::IsCombinedEngine(configuration.EngineSettings.engine);
         if (combined) {
           configuration.engine_shorelines = {};
@@ -14440,12 +14460,12 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
                 !configuration.engine_shoreline_errors[resolution].empty()) continue;
             try {
               configuration.engine_shorelines[resolution] =
-                  weather_routing::ShorelineManager::Prepare(resolution);
+                  weather_routing::ShorelineManager::Prepare(resolution, dataset);
               configuration.engine_shoreline_descriptions[resolution] =
-                  weather_routing::ShorelineManager::Description(resolution);
+                  weather_routing::ShorelineManager::Description(resolution, dataset);
               if (!configuration.shoreline_dataset) {
                 configuration.shoreline_dataset = configuration.engine_shorelines[resolution];
-                configuration.shoreline_description = weather_routing::ShorelineManager::Description(resolution);
+                configuration.shoreline_description = configuration.engine_shoreline_descriptions[resolution];
               }
             } catch (const std::bad_alloc&) { throw; }
             catch (const std::exception& error) {
@@ -14455,19 +14475,20 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
           if (!configuration.shoreline_dataset)
             throw std::runtime_error("No routing engine's selected shoreline dataset is available");
         } else {
+          const int resolution = configuration.EffectiveShorelineResolution();
           configuration.shoreline_dataset =
-              weather_routing::ShorelineManager::Prepare(configuration.EffectiveShorelineResolution());
+              weather_routing::ShorelineManager::Prepare(resolution, dataset);
           configuration.shoreline_description =
-              weather_routing::ShorelineManager::Description(configuration.EffectiveShorelineResolution());
+              weather_routing::ShorelineManager::Description(resolution, dataset);
         }
         configuration.shoreline_error.clear();
         routemapoverlay->AddDiagnostic({"source.shoreline",
             weather_routing::DiagnosticSeverity::Notice,
             weather_routing::PassageShorelineSummary(
                 configuration.EffectiveShorelineResolution(), true,
-                use_experimental_chart_safety && enforce_experimental_chart_safety),
+                use_chart_safety && enforce_chart_safety, dataset),
             configuration.shoreline_description,
-            _("View > Show selected passage shoreline displays the actual GSHHG outlines. The OpenCPN background map uses separate OSM data."), {}, true});
+            _("View > Show selected passage shoreline displays the selected outlines. The OpenCPN background map uses separate OSM data."), {}, true});
         routemapoverlay->SetConfiguration(configuration);
         wxLogMessage("WR_ROUTE_SHORELINE route=\"%s to %s\" %s",
                      configuration.Start, configuration.End,
@@ -14485,8 +14506,7 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
             if (m_RoutingProgressDialog && m_RoutingProgressDialog->IsShown())
               UpdateRoutingProgress(stage, detail, value, range);
           });
-    } else if (use_experimental_chart_safety &&
-               enforce_experimental_chart_safety) {
+    } else if (use_chart_safety && enforce_chart_safety) {
       wxLogMessage(
           "WR_ROUTE_MASK_PREWARM_DEFERRED context=route start "
           "route=\"%s to %s\" policy=scout-or-bounded-tile-refinement",
@@ -14494,8 +14514,8 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
     }
     if (!s_loggedDetectLandGshhsWarning) {
       wxLogMessage(
-          use_experimental_chart_safety
-              ? (enforce_experimental_chart_safety
+          use_chart_safety
+              ? (enforce_chart_safety
                      ? "WeatherRouting Detect Land: initializing "
                        "experimental OpenCPN chart-backed segment safety "
                        "checks with propagation and final-route enforcement "
@@ -14503,8 +14523,8 @@ void WeatherRouting::Start(RouteMapOverlay* routemapoverlay) {
                        "main thread before worker propagation."
                      : "WeatherRouting Detect Land: initializing "
                        "experimental OpenCPN chart-backed segment safety "
-                       "diagnostics. GSHHS remains the enforcement path.")
-              : "WeatherRouting Detect Land: initializing GSHHS shoreline "
+                       "diagnostics. The selected shoreline supplies land checks.")
+              : "WeatherRouting Detect Land: initializing selected shoreline "
                 "checks.");
       s_loggedDetectLandGshhsWarning = true;
     }
@@ -15113,6 +15133,7 @@ void WeatherRouting::SaveLastUsedConfigurationDefaults(
   pConf->Write("ExploreComfortAlternatives", configuration.ExploreComfortAlternatives);
   pConf->Write("ComfortAdditionalPercent", configuration.ComfortAdditionalPercent);
   pConf->Write("ComfortMaximumSeconds", configuration.ComfortMaximumSeconds);
+  weather_routing::WritePassageSource(*pConf, configuration.passageShoreline);
   weather_routing::WritePassageShorelineResolution(*pConf, configuration.ShorelineResolution);
   pConf->Write("ChartShorelineResolution", configuration.ChartShorelineResolution);
   pConf->Write("MainGribTimelineCacheMiB",
@@ -15302,6 +15323,7 @@ void WeatherRouting::ApplyLastUsedConfigurationDefaults(
       std::clamp(static_cast<int>(pConf->ReadLong("ComfortAdditionalPercent", 200)), 0, 400);
   configuration.ComfortMaximumSeconds =
       std::clamp(static_cast<int>(pConf->ReadLong("ComfortMaximumSeconds", 20)), 0, 3600);
+  configuration.passageShoreline = weather_routing::ReadPassageSource(*pConf);
   configuration.ShorelineResolution = weather_routing::ReadPassageShorelineResolution(*pConf, weather_routing::ShorelineManager::DefaultResolution());
   configuration.QuickShorelineResolution = weather_routing::ReadShorelineResolution(*pConf, weather_routing::kDefaultQuickShorelineResolution, "QuickShorelineResolution");
   configuration.ChartShorelineResolution = weather_routing::ReadShorelineResolution(*pConf, 0, "ChartShorelineResolution");
