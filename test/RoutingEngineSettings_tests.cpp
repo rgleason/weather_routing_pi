@@ -711,6 +711,10 @@ TEST(RoutingEngineSettings, ToolkitUpgradeRetains134DataWithoutSkippingOlderData
   EXPECT_TRUE(wr::CanSkipBundledDataUpdate(151, 1, 52));
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(0, 1, 52));
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(149, 1, 52));
+  for (int previous : {150, 151, 152})
+    EXPECT_TRUE(wr::CanSkipBundledDataUpdate(previous, 1, 53));
+  for (int previous : {0, 149, 153})
+    EXPECT_FALSE(wr::CanSkipBundledDataUpdate(previous, 1, 53));
 }
 
 TEST(PassageShorelineSettings, LegacyMigrationRetainsFinestExplicitChoice) {
