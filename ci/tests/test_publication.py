@@ -13,7 +13,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 import xml.etree.ElementTree as ET
 
-from windows_pe_fixture import pe_image
+from plugin_fixture import plugin_image
 
 
 def module(name, filename):
@@ -47,8 +47,7 @@ class Publication(unittest.TestCase):
         archive = directory / f"{profile['package']}-1.30.1-{target}.tar.gz"
         library = (profile["package"] + ".dll" if target.startswith("windows") else
                    "lib" + profile["package"] + (".dylib" if target == "macos-arm64" else ".so"))
-        content = (pe_image(wx_family or "34")
-                   if target.startswith("windows-x64") else b"original library bytes")
+        content = plugin_image(target, wx_family)
         with tarfile.open(archive, "w:gz") as output:
             for name, data in [("lib/" + library, content),
                                ("share/nested/polar.pol", b"original polar bytes")]:

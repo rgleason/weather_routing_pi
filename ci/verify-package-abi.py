@@ -58,12 +58,13 @@ def verify(directory, target):
                 raise ValueError(f"Missing/duplicate embedded metadata: {path}")
             root = ET.fromstring(package.extractfile("metadata.xml").read())
             selected = ALIASES.get(target, target)
-            if selected.startswith("windows-x64"):
-                libraries = [m for m in package if m.isfile() and
-                             Path(m.name).name.endswith("weather_routing_pi.dll")]
-                if len(libraries) != 1:
-                    raise ValueError("Expected exactly one Windows plugin DLL")
-                targets.windows_abi.validate(package.extractfile(libraries[0]).read(), selected)
+            names = {"libweather_routing_pi.so", "libweather_routing_pi.dylib",
+                     "weather_routing_pi.dll", "libxweather_routing_pi.so",
+                     "libxweather_routing_pi.dylib", "xweather_routing_pi.dll"}
+            libraries = [m for m in package if m.isfile() and Path(m.name).name in names]
+            if len(libraries) != 1:
+                raise ValueError("Expected exactly one routing plugin library")
+            targets.validate_binary(package.extractfile(libraries[0]).read(), selected)
         validate(root, target)
         if ET.tostring(root) not in metadata:
             raise ValueError(f"Embedded metadata differs from generated metadata: {path}")

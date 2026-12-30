@@ -103,6 +103,12 @@ existing users are preserved. The established `/PlugIns/WeatherRouting`
 settings and user-data layout remain unchanged. Upgrading from v1.24 preserves
 customized boat and polar files without prompting to replace them.
 
+## Optional OSM shoreline areas
+
+Weather Routing 1.53.0 can save a [regional OpenStreetMap shoreline](docs/osm-shoreline.md)
+with each passage. Downloads are optional. Existing GSHHG selections and
+enforced chart checks keep their meaning.
+
 ## Building
 
 For a clean standalone build against the vendored stock OpenCPN 1.21 API:

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <wx/intl.h>
 #include "ShorelineSpec.h"
+#include "PassageShoreline.h"
 namespace weather_routing {
 inline int ParseShorelineResolution(const wxString& value, int fallback = 4) {
   long parsed;
@@ -65,9 +66,44 @@ inline void WritePassageShorelineResolution(wxConfigBase& c, int resolution) {
     c.Write(key, value);
   });
 }
+// Missing keys always mean historical GSHHG, even when importing a passage
+// into a profile whose most recently used source is OSM.
+inline PassageShoreline ReadPassageSource(const TiXmlElement& e) {
+  const auto* source = e.Attribute("PassageShorelineSource");
+  const auto* key = e.Attribute("OsmGeneration202612");
+  return {source ? source : "gshhg", source && std::string(source) == "osm" && key ? key : ""};
+}
+inline PassageShoreline ReadPassageSource(wxConfigBase& config) {
+  const auto source = config.Read("PassageShorelineSource", "gshhg").ToStdString();
+  return {source, source == "osm" ? config.Read("OsmGeneration202612", "").ToStdString() : ""};
+}
+inline void WritePassageSource(TiXmlElement& e, const PassageShoreline& choice) {
+  e.SetAttribute("PassageShorelineSource", choice.source.c_str());
+  if (choice.source == "osm")
+    e.SetAttribute("OsmGeneration202612", choice.generation.c_str());
+  else
+    e.RemoveAttribute("OsmGeneration202612");
+}
+inline void WritePassageSource(wxConfigBase& config, const PassageShoreline& choice) {
+  config.Write("PassageShorelineSource", wxString::FromUTF8(choice.source.c_str()));
+  config.Write("OsmGeneration202612", wxString::FromUTF8(choice.generation.c_str()));
+}
 inline wxString PassageShorelineSummary(int resolution, bool detect_land,
-                                       bool chart_authoritative = false) {
+                                       bool chart_authoritative = false,
+                                       const PassageShoreline& choice = {}) {
   if (!detect_land) return _("Land avoidance off");
+  if (!chart_authoritative && choice.source == "charts")
+    return _("OpenCPN chart/depth checks required");
+  if (!chart_authoritative && choice.source == "osm") {
+    if (!choice.ValidOsm()) return _("Invalid OpenStreetMap area");
+    const auto count = std::count(choice.generation.begin() + 65, choice.generation.end(), '1');
+    const auto area = count == 648 ? _("World") :
+        wxString::Format(wxPLURAL("%d block", "%d blocks", count), int(count));
+    return wxString::Format(_("OpenStreetMap 2026.12 / %s / %s"), area,
+        wxString::FromUTF8(choice.generation.substr(0, 8).c_str())) +
+        (count == 648 ? wxString() : _(" / GSHHG Low elsewhere"));
+  }
+  if (!chart_authoritative && choice.source != "gshhg") return _("Unknown shoreline source");
   const auto quality = wxGetTranslation(ShorelineSpecFor(resolution).quality);
   return chart_authoritative
       ? wxString::Format(_("Chart/depth checks enforced; GSHHG %s scout"), quality)

@@ -10,6 +10,7 @@
 #ifndef _WEATHER_ROUTING_ENGINE_ROUTING_SCENARIO_H_
 #define _WEATHER_ROUTING_ENGINE_ROUTING_SCENARIO_H_
 
+#include "PassageShoreline.h"
 #include <wx/datetime.h>
 #include <wx/string.h>
 
@@ -68,6 +69,8 @@ struct RoutingScenarioRouteSettings {
   bool hasAnchoring{false};
   int chartShorelineResolution{0};
   bool hasChartShorelineResolution{false};
+  weather_routing::PassageShoreline shorelineSource;
+  bool hasShorelineSource{false};
   int shorelineResolution{4};
   bool hasShorelineResolution{false};
   wxString routingEngine;

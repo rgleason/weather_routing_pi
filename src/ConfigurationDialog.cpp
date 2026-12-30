@@ -402,6 +402,24 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
     SaveReadOnlyGribForecastSettings();
     event.Skip();
   });
+  m_cShorelineSource->Bind(wxEVT_CHOICE, [this](wxCommandEvent& event) {
+    const auto source = m_cShorelineSource->GetSelection();
+    if (source == 1 && !(m_WeatherRouting.HasEnhancedChartSafety() &&
+        m_cbUseExperimentalChartSafety->GetValue() &&
+        m_cbEnforceExperimentalChartSafety->GetValue())) {
+      WR_MessageBox(_("Enable Check loaded charts and Require chart/depth checks "
+                      "on a chart-aware OpenCPN host first. This affects all passages."),
+                    _("OpenCPN charts"), wxOK | wxICON_INFORMATION, this);
+      UpdateEngineControls();
+      return;
+    }
+    if (source == 2 && m_currentOsmKey.empty()) {
+      weather_routing::ShorelineManager::Show(this);
+      UpdateEngineControls();
+      return;  // Downloading alone never changes a passage.
+    }
+    HandleEngineEdit(event.GetEventObject());
+  });
   m_cShorelineResolution->Bind(wxEVT_CHOICE,
       [this](wxCommandEvent& event) {
         const int selection = m_cShorelineResolution->GetSelection();
@@ -430,7 +448,7 @@ ConfigurationDialog::ConfigurationDialog(WeatherRouting& weatherrouting)
   m_cbEnforceExperimentalChartSafety->Bind(
       wxEVT_CHECKBOX, &ConfigurationDialog::OnChartSafetyChanged, this);
   const wxString detect_land_note =
-      _("Detect Land uses the selected GSHHG shoreline when chart enforcement "
+      _("Detect Land uses the selected shoreline when chart enforcement "
         "is off. Crude, Low and Intermediate are bundled; High and Full can be "
         "installed from Shoreline data. With both chart options "
         "enabled on a compatible host, loaded charts decide route land and "
@@ -1619,7 +1637,8 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
       control != m_sQuickMemoryBudgetMiB && control != m_cbExploreComfortAlternatives &&
       control != m_sComfortAdditionalPercent && control != m_sComfortMaximumSeconds &&
       control != m_sMainGribTimelineCacheMiB && control != m_sQuickGribTimelineCacheMiB &&
-      control != m_cShorelineResolution && control != m_cbAllowSpatialWindFallback)
+      control != m_cShorelineSource && control != m_cShorelineResolution &&
+      control != m_cbAllowSpatialWindFallback)
     return false;
   if (m_bBlockUpdate || !CanEditSelection()) return true;
   // A text/spin event queued before a mode change must not overwrite saved
@@ -1645,6 +1664,17 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
       m_sPassageDurationDays->SetForegroundColour(
           wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT));
     }
+    if (control == m_cShorelineSource) {
+      switch (m_cShorelineSource->GetSelection()) {
+        case 0: config.passageShoreline = {}; break;
+        case 1: config.passageShoreline = {"charts", {}}; break;
+        case 2:
+          if (m_currentOsmKey.empty()) continue;
+          config.passageShoreline = {"osm", m_currentOsmKey};
+          break;
+        default: continue;  // Display-only entry for an older saved area.
+      }
+    }
     if (control == m_cShorelineResolution) {
       const int selection = m_cShorelineResolution->GetSelection();
       if (selection < 0 || selection >=
@@ -1655,6 +1685,11 @@ bool ConfigurationDialog::HandleEngineEdit(wxObject* control) {
           m_cbUseExperimentalChartSafety->GetValue() && m_cbEnforceExperimentalChartSafety->GetValue();
       if (chartMode) config.ChartShorelineResolution = resolution;
       else config.ShorelineResolution = resolution;
+    }
+    if (control == m_cShorelineSource || control == m_cShorelineResolution) {
+      config.engine_shorelines = {};
+      config.engine_shoreline_descriptions = {};
+      config.engine_shoreline_errors = {};
       config.shoreline_dataset.reset();
       config.shoreline_description.clear();
       config.shoreline_error.clear();
@@ -1828,15 +1863,49 @@ void ConfigurationDialog::UpdateEngineControls() {
   const bool chartAuthoritative = m_WeatherRouting.HasEnhancedChartSafety() &&
       m_cbUseExperimentalChartSafety->GetValue() && m_cbEnforceExperimentalChartSafety->GetValue();
   int shoreline = wxNOT_FOUND;
+  weather_routing::PassageShoreline source;
+  bool mixed = false;
   bool first = true;
   for (auto* route : m_WeatherRouting.CurrentRouteMaps(false)) {
     const auto config = route->GetConfiguration();
     const int value = chartAuthoritative ? config.ChartShorelineResolution : config.SelectedShorelineResolution();
-    if (first) shoreline = value;
-    else if (shoreline != value) { shoreline = wxNOT_FOUND; break; }
+    if (first) {
+      shoreline = value;
+      source = config.passageShoreline;
+    } else {
+      if (shoreline != value) shoreline = wxNOT_FOUND;
+      if (!(source == config.passageShoreline)) mixed = true;
+    }
     first = false;
   }
-  m_tShorelineResolution->SetLabel(chartAuthoritative ? _("Scout shoreline resolution") : _("Passage shoreline (all methods)"));
+  m_tShorelineSource->SetLabel(chartAuthoritative ? _("Saved source (charts enforced)")
+                                                   : _("Land check source"));
+  m_cShorelineSource->Clear();
+  m_cShorelineSource->Append(_("GSHHG"));
+  m_cShorelineSource->Append(_("Require OpenCPN charts"));
+  m_currentOsmKey = weather_routing::ShorelineManager::LatestOsmKey();
+  int selectedSource = wxNOT_FOUND;
+#ifdef WR_OSM_SHORELINE
+  m_cShorelineSource->Append(m_currentOsmKey.empty() ? _("OpenStreetMap (download...)") :
+      wxString::Format(_("OpenStreetMap / %s"), wxString::FromUTF8(m_currentOsmKey.substr(0, 8).c_str())));
+#endif
+  if (!mixed && !first) {
+    if (source.source == "gshhg") selectedSource = 0;
+    else if (source.source == "charts") selectedSource = 1;
+    else if (source.ValidOsm() && source.generation == m_currentOsmKey) selectedSource = 2;
+    else if (source.ValidOsm())
+      selectedSource = m_cShorelineSource->Append(wxString::Format(_("Saved OSM / %s"),
+          wxString::FromUTF8(source.generation.substr(0, 8).c_str())));
+    else selectedSource = m_cShorelineSource->Append(_("Invalid source"));
+  }
+  m_cShorelineSource->SetSelection(selectedSource);
+  m_cShorelineSource->Enable(!running);
+  wxString help = _("Enforced charts take priority for every passage. Require OpenCPN charts "
+                    "also prevents this passage running without enforcement.");
+  if (!mixed && source.ValidOsm())
+    help += "\n" + weather_routing::PassageShorelineSummary(shoreline, true, false, source);
+  m_cShorelineSource->SetToolTip(help);
+  m_tShorelineResolution->SetLabel(chartAuthoritative ? _("GSHHG scout") : _("GSHHG resolution"));
   m_cShorelineResolution->Clear();
   m_shorelineChoiceResolutions.clear();
   int selectedIndex = wxNOT_FOUND;
@@ -1856,7 +1925,8 @@ void ConfigurationDialog::UpdateEngineControls() {
     m_cShorelineResolution->Append(label);
   }
   m_cShorelineResolution->SetSelection(selectedIndex);
-  m_cShorelineResolution->Enable(!running);
+  m_cShorelineResolution->Enable(!running &&
+      (chartAuthoritative || (!mixed && source.source == "gshhg")));
   m_cShorelineResolution->SetToolTip(chartAuthoritative
       ? _("Chart geometry and depth checks are authoritative. This separately saved shoreline choice controls preliminary scouting. It starts at Crude; increase it for finer coastal detail.")
       : _("One GSHHG shoreline resolution applies to every routing method, including Auto and All. Install High or Full in Shoreline data, then select it for this passage. Lower resolutions omit small islands. The OpenCPN background map uses separate OSM data."));

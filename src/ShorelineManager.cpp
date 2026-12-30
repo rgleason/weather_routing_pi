@@ -2,6 +2,9 @@
 #include "WeatherRoutingMessageDialog.h"
 #include "ShorelineManager.h"
 #include "ShorelineSpec.h"
+#ifdef WR_OSM_SHORELINE
+#include "OsmTiles.h"
+#endif
 #include "WeatherRoutingWxCompat.h"
 #include "AndroidDialogHeader.h"
 #include <map>
@@ -123,6 +126,190 @@ void InstallBundled(const Spec& s) {
   InstallShorelineGzip(Archive(s), p, s.hash, s.bytes);
   Record(s, p);
 }
+#ifdef WR_OSM_SHORELINE
+wxString OsmBounds(const osm::Area& area) {
+  if (area.none()) return _("No OSM blocks selected.");
+  int w = 180, s = 90, e = -180, n = -90;
+  for (int i = 0; i < 648; i++)
+    if (area[i]) {
+      int x = i / 18 * 10 - 180, y = i % 18 * 10 - 90;
+      w = std::min(w, x);
+      s = std::min(s, y);
+      e = std::max(e, x + 10);
+      n = std::max(n, y + 10);
+    }
+  auto coordinate = [](int value, bool longitude) {
+    wxString result = wxString::Format("%d", std::abs(value));
+    result += wxUniChar(0x00b0);
+    if (value)
+      result +=
+          longitude ? (value < 0 ? " W" : " E") : (value < 0 ? " S" : " N");
+    return result;
+  };
+  wxString text = _("West") + wxString(" ") + coordinate(w, true) + "    " +
+                  _("East") + " " + coordinate(e, true) + "    " + _("South") +
+                  " " + coordinate(s, false) + "    " + _("North") + " " +
+                  coordinate(n, false);
+  const unsigned gaps =
+      unsigned((e - w) / 10 * ((n - s) / 10)) - unsigned(area.count());
+  if (gaps == 1)
+    text += _("\nGSHHG Low fills one gap inside these bounds.");
+  else if (gaps)
+    text += wxString::Format(
+        _("\nGSHHG Low fills gaps inside these bounds (%u blocks)."), gaps);
+  return text;
+}
+
+struct OsmChoice {
+  std::string hash;
+  osm::Area area;
+  std::filesystem::path path() const {
+    return Root() / "osm-2026.12" / (hash + ".dat");
+  }
+  wxString label() const {
+    if (area.all()) return "World 2026.12";
+    if (area.count() == 1) return _("2026.12 / 1 block + GSHHG Low");
+    return wxString::Format("2026.12 / %u blocks + GSHHG Low",
+                            unsigned(area.count()));
+  }
+  std::string key() const {
+    return hash.empty() ? "" : hash + ":" + area.to_string();
+  }
+  std::shared_ptr<ShorelineDataset> open() const {
+    return osm::openVerified(path(), hash, Budget());
+  }
+};
+OsmChoice ParseOsm(const std::string& key) {
+  const PassageShoreline choice{"osm", key};
+  osm::check(choice.ValidOsm(), "Invalid OSM area. Download or select an area again.");
+  return {key.substr(0, 64), osm::Area(key.substr(65))};
+}
+struct VerifiedOsm {
+  std::weak_ptr<ShorelineDataset> dataset;
+  std::filesystem::file_time_type modified;
+  std::uintmax_t size{};
+};
+std::map<std::pair<std::string, std::size_t>, VerifiedOsm> activeOsm;
+bool ChooseOsm(wxWindow* parent, OsmChoice& candidate) {
+  wxDialog dlg(parent, wxID_ANY, _("OSM shoreline area - 2026.12"));
+  auto box = new wxBoxSizer(wxVERTICAL);
+  auto note = new wxStaticText(
+      &dlg, wxID_ANY,
+      _("Whole 10-degree blocks. West and south are negative.\nOutside the "
+        "selected blocks: GSHHG Low. Experimental data."));
+  box->Add(note, 0, wxALL, 12);
+  auto grid = new wxFlexGridSizer(2, 6, 12);
+  wxSpinCtrl* fields[4];
+  int limits[] = {180, 90, 180, 90}, defaults[] = {-90, 8, -58, 28};
+  wxString names[] = {_("West"), _("South"), _("East"), _("North")};
+  for (int i = 0; i < 4; i++) {
+    grid->Add(new wxStaticText(&dlg, wxID_ANY, names[i]), 0,
+              wxALIGN_CENTER_VERTICAL);
+    fields[i] = new wxSpinCtrl(&dlg, wxID_ANY);
+    fields[i]->SetRange(-limits[i], limits[i]);
+    fields[i]->SetValue(defaults[i]);
+    grid->Add(fields[i]);
+  }
+  box->Add(grid, 0, wxLEFT | wxRIGHT, 12);
+  auto mode = new wxChoice(&dlg, wxID_ANY);
+  mode->Append(_("Replace area"));
+  mode->Append(_("Extend downloaded area"));
+  mode->Append(_("World"));
+  mode->SetSelection(0);
+  box->Add(mode, 0, wxALL | wxEXPAND, 12);
+  mode->Bind(wxEVT_CHOICE, [&](wxCommandEvent&) {
+    for (auto field : fields) field->Enable(mode->GetSelection() != 2);
+  });
+  box->Add(new wxStaticText(&dlg, wxID_ANY,
+                            "(c) OpenStreetMap contributors / ODbL "
+                            "1.0\nhttps://www.openstreetmap.org/copyright"),
+           0, wxLEFT | wxRIGHT, 12);
+  box->Add(dlg.CreateSeparatedButtonSizer(wxOK | wxCANCEL), 0, wxALL | wxEXPAND,
+           12);
+  dlg.SetSizerAndFit(box);
+  if (dlg.ShowModal() != wxID_OK) return false;
+  osm::Area area;
+  if (mode->GetSelection() == 2)
+    area.set();
+  else
+    area = osm::selectArea(fields[0]->GetValue(), fields[1]->GetValue(),
+                           fields[2]->GetValue(), fields[3]->GetValue());
+  if (mode->GetSelection() == 1) {
+    osm::check(candidate.area.any(), "Download an area before extending it.");
+    area |= candidate.area;
+  }
+  // An extension can leave gaps. Preview the combined selection before
+  // fetching.
+  const wxString extent = OsmBounds(area) + "\n";
+  auto dir = Root() / "osm-2026.12";
+  auto cache = dir / "cache";
+  unsigned missing = 0;
+  double bytes = 0, expanded = 0;
+  {
+    wxBusyCursor cursor;
+    for (unsigned i = 0; i < 648; i++)
+      if (area[i] && osm::tiles[i].bytes) {
+        const auto& t = osm::tiles[i];
+        expanded += t.raw;
+        if (!osm::valid(osm::file(cache, t), t)) {
+          ++missing;
+          bytes += t.bytes;
+        }
+      }
+  }
+  if (WR_MessageBox(
+          extent +
+              wxString::Format(
+                  _("Blocks: %u. Missing files: %u. Download: %.2f MB.\nBuild "
+                    "a new file? Click OK to save, then select OpenStreetMap in Advanced."),
+                  unsigned(area.count()), missing, bytes / 1e6),
+          _("OSM shoreline"), wxYES_NO | wxICON_QUESTION, parent) != wxYES)
+    return false;
+  std::filesystem::create_directories(cache);
+  osm::check(
+      std::filesystem::space(dir).available > bytes + expanded + 16000000,
+      "Insufficient disk space.");
+  auto fetch = [&](const std::string& url,
+                   const std::filesystem::path& output) {
+    auto code =
+        OCPN_downloadFile(wxString::FromUTF8(url.c_str()), Wx(output),
+                          _("Downloading OSM shoreline"), Wx(output.filename()),
+                          wxNullBitmap, parent,
+                          OCPN_DLDS_ELAPSED_TIME | OCPN_DLDS_SIZE |
+                              OCPN_DLDS_CAN_ABORT | OCPN_DLDS_AUTO_CLOSE,
+                          1800);
+    osm::check(code == OCPN_DL_NO_ERROR, code == OCPN_DL_ABORTED
+                                             ? "Download cancelled."
+                                             : "OSM download failed.");
+  };
+  osm::obtain(cache, area, fetch, [](int, const std::string&) {});
+  const auto& low = ShorelineSpecFor(1);
+  auto path = Installed(low);
+  if (path.empty() || !std::filesystem::exists(path)) {
+    InstallBundled(low);
+    path = Installed(low);
+  }
+  wxProgressDialog progress(_("OSM shoreline"), _("Preparing blocks..."), 649,
+                            parent,
+                            wxPD_CAN_ABORT | wxPD_APP_MODAL | wxPD_AUTO_HIDE);
+  auto tick = [&](int i, const std::string& name) {
+    osm::check(progress.Update(i - 648, wxString::FromUTF8(name.c_str())),
+               "OSM assembly cancelled.");
+  };
+  // Generate a new immutable file. A running route may still hold the previous
+  // one.
+  osm::Temp temp{dir / Destination(low).filename()};
+  auto digest = osm::assemble(area, cache, path, temp.path, tick);
+  OsmChoice next{digest, area};
+  if (std::filesystem::exists(next.path())) {
+    osm::check(ShorelineSha256(next.path()) == digest,
+               "Existing generation damaged.");
+  } else
+    std::filesystem::rename(temp.path, next.path());
+  candidate = next;
+  return true;
+}
+#endif
 std::vector<std::string> Sources(const Spec& s) {
   const std::string name = std::string("poly-") + s.code + "-2.3.7.dat.gz";
   return {
@@ -282,7 +469,8 @@ void InstallOptional(const Spec& s, wxWindow* parent) {
         const auto result = OCPN_downloadFile(
             wxString::FromUTF8(source.c_str()), outputPath,
             _("Downloading shoreline data"),
-            wxString::Format(_("GSHHG 2.3.7 — %s"), wxGetTranslation(s.quality)),
+            wxString::Format(_("GSHHG 2.3.7 - %s"),
+                             wxGetTranslation(s.quality)),
             wxNullBitmap, parent,
             OCPN_DLDS_ELAPSED_TIME | OCPN_DLDS_ESTIMATED_TIME |
                 OCPN_DLDS_REMAINING_TIME | OCPN_DLDS_SPEED | OCPN_DLDS_SIZE |
@@ -310,9 +498,38 @@ bool ShorelineManager::Available(int resolution) {
 int ShorelineManager::DefaultResolution() {
   return static_cast<int>(&Selected() - kShorelineSpecs.data());
 }
-std::shared_ptr<ShorelineDataset> ShorelineManager::Prepare(int resolution) {
+std::string ShorelineManager::LatestOsmKey() {
+#ifdef WR_OSM_SHORELINE
+  const auto key = Config().Read("OsmGeneration202612").ToStdString();
+  if (PassageShoreline{"osm", key}.ValidOsm()) return key;
+#endif
+  return {};
+}
+std::shared_ptr<ShorelineDataset> ShorelineManager::Prepare(
+    int resolution, const PassageShoreline& datasetChoice) {
   if (busy) throw std::runtime_error("Close shoreline data management before computing a route.");
   const auto& s = ShorelineSpecFor(resolution);
+  if (datasetChoice.source != "gshhg") {
+#ifdef WR_OSM_SHORELINE
+    const auto choice = datasetChoice.Dataset(true, false);
+    const auto current = ParseOsm(choice.generation);
+    const auto key = std::make_pair(current.hash, Budget());
+    auto& entry = activeOsm[key];
+    const auto path = current.path();
+    if (!std::filesystem::is_regular_file(path))
+      throw std::runtime_error("Saved OSM file missing. Restore the area or select a different source.");
+    const auto modified = std::filesystem::last_write_time(path);
+    const auto size = std::filesystem::file_size(path);
+    if (auto data = entry.dataset.lock(); data && data->Error().empty() &&
+        entry.modified == modified && entry.size == size) return data;
+    auto data = current.open();
+    entry = {data, modified, size};
+    wxLogMessage("WR_SHORELINE_READY %s", Description(resolution, choice));
+    return data;
+#else
+    throw std::runtime_error("This build does not support OpenStreetMap shorelines.");
+#endif
+  }
   const auto key = std::make_pair(resolution, Budget());
   if (auto dataset = active[key].lock(); dataset && dataset->Error().empty()) return dataset;
   auto p = Installed(s);
@@ -337,7 +554,17 @@ std::shared_ptr<ShorelineDataset> ShorelineManager::Prepare(int resolution) {
   active[key] = dataset;
   return dataset;
 }
-wxString ShorelineManager::Description(int resolution) {
+wxString ShorelineManager::Description(int resolution, const PassageShoreline& dataset) {
+#ifdef WR_OSM_SHORELINE
+  if (dataset.source == "osm") {
+    const auto area = ParseOsm(dataset.generation);
+    return wxString::Format(
+        _("OpenStreetMap / %s / SHA256 %s / %s\n%s\n"
+          "© OpenStreetMap contributors, ODbL 1.0, openstreetmap.org/copyright"),
+        area.label(), wxString::FromUTF8(area.hash.c_str()), Wx(area.path()),
+        OsmBounds(area.area));
+  }
+#endif
   ShorelineSpecFor(resolution);
   return descriptions[resolution];
 }
@@ -358,27 +585,39 @@ void ShorelineManager::Show(wxWindow* parent) {
   auto main = new wxBoxSizer(wxVERTICAL);
   auto text =
       new wxStaticText(body, wxID_ANY,
-                       _("Installed datasets are available to all passages. Installing High or Full "
-                         "does not change saved passages: select the desired Passage shoreline "
-                         "in route setup. That choice applies to every routing method. "
-                         "Lower resolutions can omit entire small islands.\n\n"
-                         "OpenCPN 5.10 and later display a separate OSM background map. "
-                         "For a more detailed display, use Chart Downloader > OSM basemap "
-                         "and add its directory in Chart Files. GSHHG downloads here "
-                         "only supply Weather Routing's land checks."));
+                       _("Choose the land source for each passage in Advanced. "
+                         "Downloads leave saved passages unchanged. Lower resolutions "
+                         "can omit small islands. The OpenCPN background map is separate."));
 #ifdef __OCPN__ANDROID__
   text->SetMinSize(wxSize(0, 100));
 #else
   text->Wrap(WR_FromDIP(&dialog, 560));
 #endif
   main->Add(text, 0, wxEXPAND | wxALL, 12);
+#ifdef WR_OSM_SHORELINE
+  OsmChoice pending;
+  const auto savedKey = LatestOsmKey();
+  if (!savedKey.empty()) pending = ParseOsm(savedKey);
+  auto areaButton = new wxButton(body, wxID_ANY, _("Download OSM area..."));
+  auto verifyOsm = new wxButton(body, wxID_ANY, _("Verify OSM area"));
+  auto areaRow = new wxBoxSizer(wxHORIZONTAL);
+  areaRow->Add(areaButton, 0, wxRIGHT, 8);
+  areaRow->Add(verifyOsm);
+  main->Add(areaRow, 0, wxLEFT | wxRIGHT, 12);
+  main->Add(new wxStaticText(body, wxID_ANY,
+      _("© OpenStreetMap contributors / ODbL 1.0 / openstreetmap.org/copyright")),
+      0, wxLEFT | wxRIGHT, 12);
+  auto bounds = new wxStaticText(body, wxID_ANY, "");
+  main->Add(bounds, 0, wxEXPAND | wxALL, 12);
+#endif
   auto choice = new wxChoice(body, wxID_ANY);
   for (int q = 0; q < 5; ++q)
 #ifdef __OCPN__ANDROID__
     choice->Append(wxString::Format("%d - %s", q,
                                     wxGetTranslation(kShorelineSpecs[q].quality)));
 #else
-    choice->Append(wxString::Format("%d — %s", q, wxGetTranslation(kShorelineSpecs[q].quality)));
+    choice->Append(wxString::Format(
+        "%d - %s", q, wxGetTranslation(kShorelineSpecs[q].quality)));
 #endif
   choice->SetSelection(DefaultResolution());
   main->Add(choice, 0, wxEXPAND | wxLEFT | wxRIGHT, 12);
@@ -426,7 +665,7 @@ void ShorelineManager::Show(wxWindow* parent) {
 #ifdef __OCPN__ANDROID__
       _("Install High + Full..."));
 #else
-      _("Install / update High and Full (3–4)..."));
+                   _("Install / update High and Full (3-4)..."));
 #endif
   installHighRes->SetToolTip(_(
       "Download and verify both optional GSHHG resolutions. "
@@ -487,12 +726,24 @@ void ShorelineManager::Show(wxWindow* parent) {
         _("Approved dataset: GSHHG 2.3.7 / %s\n%s"),
         wxGetTranslation(s.quality), state));
 #else
-    status->SetLabel(wxString::Format(
-        _("Approved dataset: GSHHG 2.3.7 — %s\n%s"),
-        wxGetTranslation(s.quality), state));
+    status->SetLabel(
+        wxString::Format(_("Approved dataset: GSHHG 2.3.7 - %s\n%s"),
+                         wxGetTranslation(s.quality), state));
 #endif
     restore->SetLabel(Bundled(s) ? _("Restore selected bundled data")
                                  : _("Install / update selected data"));
+#ifdef WR_OSM_SHORELINE
+    verifyOsm->Enable(!pending.hash.empty());
+    const wxString description = pending.hash.empty()
+        ? _("Optional experimental OpenStreetMap data. No area installed.")
+        : pending.label() + " / " + wxString::FromUTF8(pending.hash.substr(0, 8).c_str()) +
+          "\n" + OsmBounds(pending.area);
+    bounds->SetLabel(description);
+#ifdef __OCPN__ANDROID__
+    WR_WrapAndroidText(bounds, description, scroll->GetClientSize().x - 48);
+#endif
+
+#endif
     installedFile->ChangeValue(Wx(p));
     installedFile->SetToolTip(Wx(p));
 #ifdef __OCPN__ANDROID__
@@ -511,13 +762,42 @@ void ShorelineManager::Show(wxWindow* parent) {
       work();
       verifiedPath = Installed(selected());
       refresh();
-      WR_MessageBox(_("Dataset installed and verified. To use it, select it as the Passage shoreline in route setup; saved passage choices have not changed."),
+      WR_MessageBox(_("Dataset installed and verified. To use it, select it in Advanced; saved passage choices have not changed."),
                    _("Shoreline data"), wxOK | wxICON_INFORMATION, &dialog);
     } catch (const std::exception& e) {
       WR_MessageBox(wxString::FromUTF8(e.what()), _("Shoreline data"),
                    wxOK | wxICON_ERROR, &dialog);
     }
   };
+#ifdef WR_OSM_SHORELINE
+  areaButton->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+    try {
+      if (!ChooseOsm(&dialog, pending)) return;
+      refresh();
+#ifndef __OCPN__ANDROID__
+      dialog.Fit();
+#endif
+      WR_MessageBox(_("OSM shoreline file ready.") + wxString("\n") +
+                        pending.label() + wxString("\n\n") +
+                        _("Click OK to save, then select OpenStreetMap in Advanced."),
+                    _("OSM shoreline"), wxOK | wxICON_INFORMATION, &dialog);
+    } catch (const std::exception& e) {
+      WR_MessageBox(wxString::FromUTF8(e.what()), _("OSM"), wxOK | wxICON_ERROR,
+                    &dialog);
+    }
+  });
+  verifyOsm->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+    try {
+      wxBusyCursor cursor;
+      pending.open();
+      WR_MessageBox(_("OSM area verified (SHA-256 and file format)."),
+                    _("OSM shoreline"), wxOK | wxICON_INFORMATION, &dialog);
+    } catch (const std::exception& e) {
+      WR_MessageBox(wxString::FromUTF8(e.what()), _("OSM shoreline"),
+                    wxOK | wxICON_ERROR, &dialog);
+    }
+  });
+#endif
   choice->Bind(wxEVT_CHOICE, [&](wxCommandEvent&) { refresh(); });
   verify->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
     action([&]() { Verify(selected(), Installed(selected())); });
@@ -568,14 +848,26 @@ void ShorelineManager::Show(wxWindow* parent) {
       [&](wxCommandEvent&) {
         try {
           const auto& s = selected();
-          if (Installed(s).empty()) {
-            if (Bundled(s)) InstallBundled(s);
-            else throw std::runtime_error(
-                "Install this optional resolution before selecting it.");
+#ifdef WR_OSM_SHORELINE
+          if (pending.key() != savedKey) pending.open();
+#endif
+          if (choice->GetSelection() != DefaultResolution()) {
+            if (Installed(s).empty()) {
+              if (Bundled(s))
+                InstallBundled(s);
+              else
+                throw std::runtime_error(
+                    "Install this optional resolution before selecting it.");
+            }
+            Verify(s, Installed(s));
           }
-          Verify(s, Installed(s));
           {
             Config c;
+#ifdef WR_OSM_SHORELINE
+            c.c->Write("OsmGeneration202612",
+                       wxString::FromUTF8(pending.key().c_str()));
+            activeOsm.clear();
+#endif
             c.c->Write("Resolution", wxString(s.id));
             c.c->Write("CacheMiB", cache->GetValue());
             c.c->Flush();

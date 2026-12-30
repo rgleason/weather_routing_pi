@@ -4,6 +4,8 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+
+from plugin_fixture import plugin_image
 import xml.etree.ElementTree as ET
 
 spec = importlib.util.spec_from_file_location(
@@ -23,6 +25,10 @@ class PackageAbi(unittest.TestCase):
                 member = tarfile.TarInfo("metadata.xml")
                 member.size = len(metadata)
                 archive.addfile(member, io.BytesIO(metadata))
+                content = plugin_image("macos-arm64")
+                member = tarfile.TarInfo("libxweather_routing_pi.dylib")
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
             staging = directory / "_CPack_Packages/Darwin/TGZ"
             staging.mkdir(parents=True)
             with tarfile.open(staging / (stem + ".tar.gz"), "w:gz"):
@@ -65,3 +71,23 @@ class PackageAbi(unittest.TestCase):
             abi.validate(self.metadata(label, version, arch), target)
         with self.assertRaisesRegex(ValueError, "ABI mismatch"):
             abi.validate(self.metadata("msvc-wx32", "10", "x86",), "MSVC-x64")
+
+    def test_matrix_rejects_wrong_wx_dependencies_even_with_correct_labels(self):
+        for target in abi.EXPECTED_TARGETS:
+            with self.subTest(target=target):
+                abi.targets.validate_binary(plugin_image(target), target)
+                wrong = "32" if target == "windows-x64" else "34"
+                with self.assertRaises(ValueError):
+                    abi.targets.validate_binary(plugin_image(target, wrong), target)
+                with self.assertRaises(ValueError):
+                    abi.targets.validate_binary(plugin_image(target)[:20], target)
+
+    def test_mixed_wx_and_wrong_architecture(self):
+        for target in ("macos-arm64", "bookworm", "flatpak-aarch64"):
+            mixed = plugin_image(target).replace(b"baseu-3.2", b"baseu-3.4")
+            with self.assertRaisesRegex(ValueError, "wxWidgets"):
+                abi.targets.validate_binary(mixed, target)
+        with self.assertRaises(ValueError):
+            abi.targets.validate_binary(plugin_image("bookworm"), "bookworm-arm64")
+        with self.assertRaises(ValueError):
+            abi.targets.validate_binary(plugin_image("windows-x64"), "windows-x86")

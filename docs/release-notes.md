@@ -1,5 +1,13 @@
 # Weather Routing release notes
 
+1.53.0 adds an optional [OpenStreetMap shoreline](osm-shoreline.md) based
+on haipule's contribution in [#789](https://github.com/rgleason/weather_routing_pi/pull/789).
+Choose the source in Advanced. Existing passages keep their GSHHG resolution.
+Each OpenStreetMap passage remembers the downloaded area it used. GSHHG Low
+fills unselected blocks. Enforced chart checks take priority. A passage set
+to require charts stops if those checks are unavailable. Windows x64 still
+requires wxWidgets 3.4.
+
 1.52.7 uses wxWidgets 3.4.0 for all Windows x64 packages. Use a 64-bit
 OpenCPN host built with wxWidgets 3.4. Windows x86 keeps wxWidgets 3.2.
 Routing behaviour is unchanged from 1.52.6.

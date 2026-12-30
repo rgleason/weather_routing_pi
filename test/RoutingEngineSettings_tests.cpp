@@ -711,6 +711,10 @@ TEST(RoutingEngineSettings, ToolkitUpgradeRetains134DataWithoutSkippingOlderData
   EXPECT_TRUE(wr::CanSkipBundledDataUpdate(151, 1, 52));
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(0, 1, 52));
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(149, 1, 52));
+  for (int previous : {150, 151, 152})
+    EXPECT_TRUE(wr::CanSkipBundledDataUpdate(previous, 1, 53));
+  for (int previous : {0, 149, 153})
+    EXPECT_FALSE(wr::CanSkipBundledDataUpdate(previous, 1, 53));
 }
 
 TEST(PassageShorelineSettings, LegacyMigrationRetainsFinestExplicitChoice) {
@@ -858,4 +862,54 @@ TEST(RoutingEngineSettings, WayfinderUpgradeKeepsInstalledData) {
   EXPECT_TRUE(wr::CanSkipBundledDataUpdate(148, 1, 49));
   EXPECT_TRUE(wr::CanSkipBundledDataUpdate(149, 1, 50));
   EXPECT_FALSE(wr::CanSkipBundledDataUpdate(0, 1, 49));
+}
+
+TEST(PassageShorelineSettings, RegionalAreaIsPinnedAndLegacyLowIsIndependent) {
+  TiXmlElement legacy("Configuration"), passage("Configuration");
+  legacy.SetAttribute("ShorelineResolution", 1);
+  wxStringInputStream input("RegionalSource=osm\nShorelineResolution=1\n");
+  wxFileConfig config(input);
+  EXPECT_EQ(wr::ReadPassageSource(config).source, "gshhg");
+  const wr::PassageShoreline area{"osm", std::string(64, 'a') + ":1" + std::string(647, '0')};
+  wr::WritePassageSource(config, area);
+  wr::WritePassageSource(passage, area);
+  wr::WritePassageShorelineResolution(passage, 4);
+  EXPECT_EQ(wr::ReadPassageSource(config), area);
+  EXPECT_EQ(wr::ReadPassageSource(legacy).source, "gshhg");
+  EXPECT_EQ(wr::ReadPassageShorelineResolution(legacy, 2), 1);
+  auto replacement = area;
+  replacement.generation[0] = 'b';
+  wr::WritePassageSource(config, replacement);
+  EXPECT_EQ(wr::ReadPassageSource(passage), area);
+  EXPECT_EQ(wr::ReadPassageSource(config), replacement);
+  EXPECT_EQ(wr::ReadPassageShorelineResolution(passage, 2), 4);
+  wr::WritePassageSource(passage, {"charts", {}});
+  EXPECT_FALSE(passage.Attribute("OsmGeneration202612"));
+  EXPECT_EQ(wr::ReadPassageSource(passage).source, "charts");
+}
+
+TEST(PassageShorelineSettings, ChartsAlwaysUseAnIndependentScoutAndNeverDowngrade) {
+  const wr::PassageShoreline area{"osm", std::string(64, 'a') + ":" + std::string(648, '1')};
+  EXPECT_EQ(area.Dataset(true, false), area);
+  EXPECT_EQ(area.Dataset(true, true).source, "gshhg");
+  const wr::PassageShoreline charts{"charts", {}};
+  EXPECT_THROW(charts.Dataset(true, false), std::runtime_error);
+  EXPECT_THROW(charts.Dataset(false, true), std::runtime_error);
+  EXPECT_THROW(charts.Dataset(false, false), std::runtime_error);
+  EXPECT_EQ(charts.Dataset(true, true).source, "gshhg");
+  EXPECT_TRUE(wr::PassageShorelineSummary(4, true, false, area).Contains("OpenStreetMap"));
+  EXPECT_FALSE(wr::PassageShorelineSummary(1, true, true, area).Contains("OpenStreetMap"));
+}
+
+TEST(PassageShorelineSettings, ImportedInvalidChoicesCannotSilentlyUseLow) {
+  const auto mask = std::string(648, '1');
+  const auto hash = std::string(64, 'c');
+  for (const auto& key : {std::string(), hash, hash + ":" + std::string(648, '0'),
+                          "/" + hash.substr(1) + ":" + mask, hash + "-" + mask,
+                          hash + ":" + mask.substr(1), hash + ":" + mask.substr(1) + "X"}) {
+    const wr::PassageShoreline invalid{"osm", key};
+    EXPECT_THROW(invalid.Dataset(true, false), std::runtime_error);
+  }
+  const wr::PassageShoreline unknown{"future", {}};
+  EXPECT_THROW(unknown.Dataset(true, false), std::runtime_error);
 }

@@ -199,6 +199,7 @@ private:
   WeatherRouting& m_WeatherRouting;
   bool m_bBlockUpdate;
   bool m_endpointLocked = false;
+  std::string m_currentOsmKey;
   std::vector<int> m_shorelineChoiceResolutions;
 
   std::vector<wxObject*> m_edited_controls;
