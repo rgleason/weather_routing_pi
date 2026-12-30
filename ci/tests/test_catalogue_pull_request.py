@@ -12,7 +12,7 @@ import unittest
 import unittest.mock
 import xml.etree.ElementTree as ET
 
-from windows_pe_fixture import pe_image
+from plugin_fixture import plugin_image
 
 
 def module(name, filename):
@@ -102,7 +102,7 @@ class CataloguePullRequest(unittest.TestCase):
             archive = directory / f"{profile['package']}-{version}-{target}.tar.gz"
             library = (profile["package"] + ".dll" if target.startswith("windows") else
                        "lib" + profile["package"] + (".dylib" if target == "macos-arm64" else ".so"))
-            data = pe_image() if target.startswith("windows-x64") else b"library"
+            data = plugin_image(target)
             with tarfile.open(archive, "w:gz") as output:
                 item = tarfile.TarInfo("lib/" + library)
                 item.size = len(data)

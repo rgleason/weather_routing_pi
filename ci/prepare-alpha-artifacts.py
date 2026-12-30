@@ -22,6 +22,10 @@ windows_spec = spec_from_file_location(
 windows_abi = module_from_spec(windows_spec)
 windows_spec.loader.exec_module(windows_abi)
 
+wx_spec = spec_from_file_location("wx_package_abi", Path(__file__).with_name("wx_package_abi.py"))
+wx_abi = module_from_spec(wx_spec)
+wx_spec.loader.exec_module(wx_abi)
+
 EXPECTED_TARGETS = {
     "trixie": ("debian-x86_64", "13", "x86_64"),
     "bookworm": ("debian-x86_64", "12", "x86_64"),
@@ -35,6 +39,13 @@ EXPECTED_TARGETS = {
     "macos-arm64": ("darwin-wx32", "15.3.2", "arm64"),
     "android-arm64": ("android-arm64", "16", "arm64"),
 }
+
+def validate_binary(data, target):
+    if target.startswith("windows-"):
+        windows_abi.validate(data, target)
+    else:
+        wx_abi.validate(data, target, EXPECTED_TARGETS[target][2])
+
 
 # Optional CircleCI API token for reading earlier workflows' jobs and artifacts.
 # Without it the requests are anonymous, which works while CircleCI serves this
@@ -161,10 +172,9 @@ def inspect_pair(directory, channel="xweather-alpha"):
             raise ValueError(f"Unsafe archive path: {archive}")
         if sum(item.isfile() and PurePosixPath(item.name).name in libraries for item in members) != 1:
             raise ValueError(f"Missing/duplicate {profile['name']} library: {archive}")
-        if matrix_name.startswith("windows-x64"):
-            library = next(item for item in members if item.isfile() and
-                           PurePosixPath(item.name).name == package_name + ".dll")
-            windows_abi.validate(package.extractfile(library).read(), matrix_name)
+        library = next(item for item in members if item.isfile() and
+                       PurePosixPath(item.name).name in libraries)
+        validate_binary(package.extractfile(library).read(), matrix_name)
         if any(
             re.fullmatch(
                 rf"(?:lib)?{other_package}\.(?:so|dylib|dll)",

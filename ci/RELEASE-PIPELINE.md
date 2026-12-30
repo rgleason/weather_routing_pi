@@ -151,3 +151,23 @@ build). A rebuild of an unchanged version therefore stops before uploading anyth
   3. Optional: delete the unused Cloudsmith packages `1.36.5+19369.88c905c` (keep
      `1.36.5+19290.802a388`), and re-pin `ci/catalogue/ocpn-plugin.xsd` to clear the
      dry-run warning.
+
+## Matching wxWidgets to OpenCPN
+
+Build each package for the runtime used by its target OpenCPN host. A
+successful build against a newer SDK does not establish binary compatibility.
+
+| Target | Required linkage |
+| --- | --- |
+| Windows x64 | wxMSW 3.4 only, using the pinned 3.4.0 SDK and matching host |
+| Windows x86 | wxMSW 3.2 |
+| macOS arm64 | wxOSX Cocoa 3.2 |
+| Debian 12 and 13, Ubuntu 22.04 and 24.04, Flatpak 25.08 | wxGTK 3.2 |
+| Android arm64 | OpenCPN Android support headers for wxQt 3.1 and the host's libgorp and Qt5 libraries |
+
+Each target job checks the packaged plugin's dependencies with
+`ci/verify-package-abi.py`. Publication preparation repeats this check for
+recovered builds. Android uses the core build support files, so there is no
+separate wx library version in its dynamic dependencies. If the upstream
+runtime changes, update the matching build environment, checks and fixtures
+together and rerun the installed-host tests.
